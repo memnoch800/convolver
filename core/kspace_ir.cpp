@@ -1,0 +1,214 @@
+#include "kspace_ir.h"
+
+#include <cmath>
+
+namespace kc {
+
+static const double kPi = 3.14159265358979323846;
+
+// Bessel J1 (Abramowitz & Stegun 9.4.4 and 9.4.6, |error| < 1e-7).
+// Implemented here because libc++ (used for the Windows build) lacks
+// std::cyl_bessel_j.
+static double bessel_j1(double x) {
+    const double ax = std::fabs(x);
+    if (ax <= 3.0) {
+        const double t = (x / 3.0) * (x / 3.0);
+        const double p = 0.5 + t * (-0.56249985 + t * (0.21093573 + t * (-0.03954289 +
+                         t * (0.00443319 + t * (-0.00031761 + t * 0.00001109)))));
+        return x * p;
+    }
+    const double t = 3.0 / ax;
+    const double f = 0.79788456 + t * (0.00000156 + t * (0.01659667 + t * (0.00017105 +
+                     t * (-0.00249511 + t * (0.00113653 + t * -0.00020033)))));
+    const double th = ax - 2.35619449 + t * (0.12499612 + t * (0.00005650 + t * (-0.00637879 +
+                      t * (0.00074348 + t * (0.00079824 + t * -0.00029166)))));
+    const double j = f * std::cos(th) / std::sqrt(ax);
+    return x < 0 ? -j : j;
+}
+
+void line_order(LineOrder o, int ny, int* order) {
+    if (o == LineOrder::Linear) {
+        for (int m = 0; m < ny; ++m) order[m] = m;
+        return;
+    }
+    // Centric: centre line first, then +1, -1, +2, -2, ...
+    const int c = ny / 2;
+    int m = 0;
+    order[m++] = c;
+    for (int d = 1; m < ny; ++d) {
+        if (c + d < ny && m < ny) order[m++] = c + d;
+        if (c - d >= 0 && m < ny) order[m++] = c - d;
+    }
+}
+
+int shape_ir(float* h, int len, int max_len, const ShapeParams& s) {
+    int pre = (int)(s.predelay_s * s.fs + 0.5f);
+    if (pre < 0) pre = 0;
+    if (pre > max_len) pre = max_len;
+    if (len + pre > max_len) len = max_len - pre;
+    if (pre > 0) {
+        for (int n = len - 1; n >= 0; --n) h[n + pre] = h[n];
+        for (int n = 0; n < pre; ++n) h[n] = 0.0f;
+    }
+    const int total = len + pre;
+    if (s.decay_s > 0.0f) {
+        const float k = 1.0f / (s.decay_s * s.fs);
+        for (int n = pre; n < total; ++n) h[n] *= std::exp(-(float)(n - pre) * k);
+    }
+    if (s.normalize) {
+        double e = 0.0;
+        for (int n = 0; n < total; ++n) e += (double)h[n] * h[n];
+        if (e > 0.0) {
+            const float g = (float)(1.0 / std::sqrt(e));
+            for (int n = 0; n < total; ++n) h[n] *= g;
+        }
+    }
+    return total;
+}
+
+int raster_ir(const KGrid& g, LineOrder o, const ShapeParams& s, float* out, int max_len,
+              int* order) {
+    line_order(o, g.ny, order);
+    int n = 0;
+    for (int m = 0; m < g.ny && n < max_len; ++m) {
+        const float* row = g.re + (std::size_t)order[m] * g.nx;
+        for (int kx = 0; kx < g.nx && n < max_len; ++kx) out[n++] = row[kx];
+    }
+    return shape_ir(out, n, max_len, s);
+}
+
+int additive_ir(const KGrid& g, const AdditiveParams& a, const ShapeParams& s, float* out,
+                int max_len) {
+    int len = (int)(a.duration_s * s.fs);
+    if (len > max_len) len = max_len;
+    if (len < 1) len = 1;
+    for (int n = 0; n < len; ++n) out[n] = 0.0f;
+
+    // Magnitude per cell, and its maximum.
+    float mmax = 0.0f;
+    for (int i = 0; i < g.nx * g.ny; ++i) {
+        float m = std::sqrt(g.re[i] * g.re[i] + g.im[i] * g.im[i]);
+        if (m > mmax) mmax = m;
+    }
+    if (mmax <= 0.0f) return shape_ir(out, len, max_len, s);
+
+    const double ratio = (double)a.f_max / a.f_min;
+    // Row ky = 0 is drawn at the top of the canvas, so the top row maps to
+    // f_max and the bottom row (ky = ny - 1) to f_min.
+    for (int ky = 0; ky < g.ny; ++ky) {
+        float rowmax = 0.0f;
+        for (int kx = 0; kx < g.nx; ++kx) {
+            const int i = ky * g.nx + kx;
+            float m = std::sqrt(g.re[i] * g.re[i] + g.im[i] * g.im[i]);
+            if (m > rowmax) rowmax = m;
+        }
+        if (rowmax < a.threshold * mmax) continue;
+        const double t = (double)(g.ny - 1 - ky) / (g.ny - 1);
+        double f = a.f_min * std::pow(ratio, t);
+        if (a.snap_semitones) {
+            const double semis = std::round(12.0 * std::log2(f / 440.0));
+            f = 440.0 * std::pow(2.0, semis / 12.0);
+        }
+        if (f >= 0.5 * s.fs) continue;
+        const double w = 2.0 * kPi * f / s.fs;
+        const double phase0 = 2.0 * kPi * (ky * 0.618033988749895);  // spread phases
+        for (int n = 0; n < len; ++n) {
+            // Linear interpolation of the row's magnitude along x (time).
+            const float xf = (float)n / (float)len * (float)(g.nx - 1);
+            const int x0 = (int)xf;
+            const int x1 = x0 + 1 < g.nx ? x0 + 1 : x0;
+            const float fr = xf - (float)x0;
+            const int i0 = ky * g.nx + x0, i1 = ky * g.nx + x1;
+            const float m0 = std::sqrt(g.re[i0] * g.re[i0] + g.im[i0] * g.im[i0]);
+            const float m1 = std::sqrt(g.re[i1] * g.re[i1] + g.im[i1] * g.im[i1]);
+            const float amp = (m0 + (m1 - m0) * fr) / mmax;
+            if (amp <= 0.0f) continue;
+            out[n] += amp * (float)std::sin(w * n + phase0);
+        }
+    }
+    return shape_ir(out, len, max_len, s);
+}
+
+bool KspaceImage::init(Arena& a, int nx, int ny) {
+    nx_ = nx;
+    ny_ = ny;
+    if (!fx_.init(a, nx) || !fy_.init(a, ny)) return false;
+    wr_ = a.alloc<float>((std::size_t)nx * ny);
+    wi_ = a.alloc<float>((std::size_t)nx * ny);
+    cr_ = a.alloc<float>(ny);
+    ci_ = a.alloc<float>(ny);
+    return !a.failed();
+}
+
+// With the k-space centre at (nx/2, ny/2), multiplying by (-1)^(x+y) before
+// and after a plain inverse FFT gives a centred image (fftshift/ifftshift).
+void KspaceImage::reconstruct(const KGrid& g, float* mag) {
+    const int nx = nx_, ny = ny_;
+    for (int y = 0; y < ny; ++y)
+        for (int x = 0; x < nx; ++x) {
+            const int i = y * nx + x;
+            const float s = ((x + y) & 1) ? -1.0f : 1.0f;
+            wr_[i] = s * g.re[i];
+            wi_[i] = s * g.im[i];
+        }
+    for (int y = 0; y < ny; ++y) fx_.inverse(wr_ + (std::size_t)y * nx, wi_ + (std::size_t)y * nx);
+    for (int x = 0; x < nx; ++x) {
+        for (int y = 0; y < ny; ++y) {
+            cr_[y] = wr_[y * nx + x];
+            ci_[y] = wi_[y * nx + x];
+        }
+        fy_.inverse(cr_, ci_);
+        for (int y = 0; y < ny; ++y) {
+            wr_[y * nx + x] = cr_[y];
+            wi_[y * nx + x] = ci_[y];
+        }
+    }
+    for (int i = 0; i < nx * ny; ++i) mag[i] = std::sqrt(wr_[i] * wr_[i] + wi_[i] * wi_[i]);
+}
+
+// Shepp-Logan: sum of ellipses. The analytic Fourier transform of a
+// uniform ellipse is used, so the k-space is exact (no image-domain
+// aliasing from an FFT of a rasterised phantom).
+void shepp_logan_kspace(KGrid& g, Arena&) {
+    // intensity, a, b, x0, y0, phi(deg) -- modified Shepp-Logan (Toft)
+    static const double E[10][6] = {
+        {1.0, 0.69, 0.92, 0.0, 0.0, 0},       {-0.8, 0.6624, 0.874, 0.0, -0.0184, 0},
+        {-0.2, 0.11, 0.31, 0.22, 0.0, -18},   {-0.2, 0.16, 0.41, -0.22, 0.0, 18},
+        {0.1, 0.21, 0.25, 0.0, 0.35, 0},      {0.1, 0.046, 0.046, 0.0, 0.1, 0},
+        {0.1, 0.046, 0.046, 0.0, -0.1, 0},    {0.1, 0.046, 0.023, -0.08, -0.605, 0},
+        {0.1, 0.023, 0.023, 0.0, -0.606, 0},  {0.1, 0.023, 0.046, 0.06, -0.605, 0}};
+    const int nx = g.nx, ny = g.ny;
+    // Field of view spans [-1, 1] in x and y; k in cycles per unit length.
+    for (int ky = 0; ky < ny; ++ky) {
+        for (int kx = 0; kx < nx; ++kx) {
+            const double u = (kx - nx / 2) / 2.0;  // cycles per unit (FOV = 2)
+            const double v = (ky - ny / 2) / 2.0;
+            double sr = 0.0, si = 0.0;
+            for (const auto& e : E) {
+                const double A = e[0], a = e[1], b = e[2], x0 = e[3], y0 = e[4];
+                const double ph = e[5] * kPi / 180.0;
+                const double ur = u * std::cos(ph) + v * std::sin(ph);
+                const double vr = -u * std::sin(ph) + v * std::cos(ph);
+                const double r = std::sqrt((a * ur) * (a * ur) + (b * vr) * (b * vr));
+                // FT of unit disc of radius 1 at radial frequency r: J1(2 pi r)/r
+                double amp;
+                if (r < 1e-9) {
+                    amp = kPi;
+                } else {
+                    amp = bessel_j1(2.0 * kPi * r) / r;
+                }
+                amp *= A * a * b;
+                const double shift = -2.0 * kPi * (u * x0 + v * y0);
+                sr += amp * std::cos(shift);
+                si += amp * std::sin(shift);
+            }
+            // Riemann sum: f(x) ~ sum F(k/2) e^{...} (1/2)^2, and the inverse FFT
+            // divides by nx*ny, so S = F * nx * ny / 4 gives image values ~ A.
+            const double scale = (double)nx * ny / 4.0;
+            g.r(kx, ky) = (float)(sr * scale);
+            g.i(kx, ky) = (float)(si * scale);
+        }
+    }
+}
+
+}  // namespace kc

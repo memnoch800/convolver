@@ -1,0 +1,4 @@
+#!/bin/sh
+# Wrapper so CMake can use zig as a Windows cross-compiler (see windows-zig.cmake).
+ZIG="${ZIG:-$(python3 -c "import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),'zig'))")}"
+exec "$ZIG" ranlib "$@"

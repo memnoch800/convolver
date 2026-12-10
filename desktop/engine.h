@@ -1,0 +1,76 @@
+// engine.h - audio host: miniaudio device -> fixed blocks -> IrSwitcher.
+#pragma once
+#include <atomic>
+#include <string>
+#include <vector>
+
+#include "../core/ir_switcher.h"
+#include "miniaudio.h"
+
+struct DeviceEntry {
+    std::string name;
+    ma_device_id id;
+};
+
+class Engine {
+public:
+    Engine();
+    ~Engine();
+
+    bool init_context();
+    void refresh_devices();
+    const std::vector<DeviceEntry>& capture_devices() const { return capture_; }
+    const std::vector<DeviceEntry>& playback_devices() const { return playback_; }
+
+    struct Config {
+        int capture_index = -1;   // -1 = system default
+        int playback_index = -1;
+        int block_size = 128;
+        bool exclusive = false;
+        bool use_file = false;    // play a file instead of the capture device
+        std::string file_path;
+        int input_channel = -1;   // -1 = average all capture channels
+        int max_ir_samples = 1 << 17;
+    };
+
+    // Stops any running device, reallocates, starts. Returns false and fills
+    // last_error() on failure.
+    bool start(const Config& c, const std::vector<float>& initial_ir);
+    void stop();
+    bool running() const { return running_; }
+    const std::string& last_error() const { return error_; }
+    std::string status() const;
+
+    // Writer side (one thread only): returns false if a fade is in progress.
+    bool try_load_ir(const float* h, int len);
+
+    int sample_rate() const { return (int)sample_rate_.load(); }
+
+    std::atomic<float> wet{1.0f}, dry{0.0f}, out_gain{0.7f}, in_gain{1.0f};
+    std::atomic<bool> bypass{false};
+    std::atomic<float> in_peak{0.0f}, out_peak{0.0f};
+    std::atomic<int> xruns{0};
+
+private:
+    static void callback(ma_device* d, void* out, const void* in, ma_uint32 frames);
+    void process(float* out, const float* in, ma_uint32 frames);
+
+    ma_context ctx_{};
+    bool ctx_ok_ = false;
+    ma_device dev_{};
+    ma_decoder dec_{};
+    bool dev_ok_ = false, dec_ok_ = false, running_ = false;
+    Config cfg_;
+    std::string error_;
+    std::vector<DeviceEntry> capture_, playback_;
+
+    // Real-time state, allocated in start().
+    std::vector<unsigned char> mem_;
+    kc::Arena arena_;
+    kc::IrSwitcher sw_;
+    int B_ = 128;
+    std::vector<float> in_fifo_, out_fifo_, blk_in_, blk_out_, dry_fifo_, dec_buf_;
+    std::size_t in_count_ = 0, out_count_ = 0, out_read_ = 0;
+    int cap_channels_ = 0, play_channels_ = 2;
+    std::atomic<float> sample_rate_{48000.0f};
+};
