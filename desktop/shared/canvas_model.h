@@ -71,8 +71,20 @@ struct Canvas {
 enum Tool : int {
     kToolRound = 0,  // soft or hard round brush
     kToolPencil,     // one cell, exact level; click again to remove
+    kToolSpatter,    // random dots inside the radius
+    kToolFadeLine,   // one cell wide, level falls by fade_db per cell
+    kToolHarmonic,   // rows for f0, 2 f0, 3 f0, ... (spectrogram)
+    kToolChord,      // rows for a chord or scale above the clicked pitch
+    kToolComb,       // parallel lines: echoes (raster) or pitch rows (spectrogram)
+    kToolStamp,      // an image, brightness = level
     kToolCount
 };
+extern const char* const kToolNames[kToolCount];
+
+constexpr int kNumChords = 10;  // the last is the custom list
+extern const char* const kChordNames[kNumChords];
+// Semitones of chord c (custom: parsed from Brush::chord_custom).
+std::vector<int> chord_semitones(int c, const char* custom);
 
 struct Brush {
     int tool = kToolRound;
@@ -85,6 +97,23 @@ struct Brush {
     bool erase_bg = false;    // erasing also removes the background
     bool snap_beats = false;  // spectrogram: snap strokes to beat columns
     float floor_db = 80.0f;   // levels below -floor_db count as empty
+    // Spatter
+    int sp_density = 8;       // dots per stroke step
+    float sp_dot = 0.5f;      // dot radius, cells
+    float sp_jitter_db = 6.0f;
+    int sp_seed = 1;
+    // Fading line
+    float fade_db = 3.0f;     // per cell along the stroke
+    // Harmonic
+    float harm_p = 1.0f;      // roll-off a_k = k^-p
+    bool harm_odd = false;
+    int harm_max = 64;        // most harmonics painted
+    // Chord / scale
+    int chord = 0;
+    char chord_custom[64] = "0 3 7 10 14";
+    // Comb
+    int comb_count = 4;
+    int comb_spacing = 8;     // cells of the cell grid
 };
 
 // One painted event in the echo list. Raster and sonified mappings list
@@ -133,6 +162,13 @@ public:
     void load_phantom();                 // into the background
     void set_background(const std::vector<float>& re, const std::vector<float>& im);
 
+    // Rows the harmonic or chord brush would paint for a click at row gy.
+    std::vector<int> brush_rows(float gy) const;
+
+    // Image stamp brush: brightness 0..1, row-major w x h.
+    void set_stamp(const std::vector<float>& img, int w, int h);
+    bool has_stamp() const { return stamp_w_ > 0; }
+
     // Echo list: painted events, the `max` strongest, sorted by time.
     std::vector<Event> events(float fs, int max = 500) const;
     void event_set_time(const Event& e, double time_s, float fs);
@@ -157,7 +193,11 @@ public:
     bool deserialize(const std::uint8_t* data, std::size_t size);
 
 private:
+    float stroke_step() const;
     void stamp(float gx, float gy);
+    void stamp_round(float gx, float gy, float r, float w, float level_db, bool hard);
+    void stamp_rows(float gx, const std::vector<int>& rows, const std::vector<float>& levels);
+    void fill_cell(int grid, int cx, int cy, float w, float level_db);
     void apply_cell(int x, int y, float w, float level_db);
     float stroke_phase(int i) const;
     void set_block(int grid, int cx, int cy, float re, float im);
@@ -170,6 +210,13 @@ private:
     std::uint32_t stroke_seed_ = 0;
     std::vector<float> stroke_w_;  // largest weight applied this stroke, per cell
     Canvas base_;                  // the canvas at stroke start
+    bool zero_phase_ = false;      // line tools paint phase 0 (exact impulses)
+    double f0_ = 0.0;              // harmonic / chord: pitch at stroke start
+    int fade_k_ = 0;
+    std::vector<int> fade_seen_;   // cells the fading line has painted this stroke
+    std::uint32_t step_ = 0;       // stamps so far in this stroke (spatter seed)
+    std::vector<float> stamp_img_;
+    int stamp_w_ = 0, stamp_h_ = 0;
     std::uint64_t version_ = 1;
 };
 

@@ -499,8 +499,39 @@ void Painter::draw_canvas(float fs, float side) {
         const ImVec2 a(p0.x + (cx / NX - u0) / (2 * h) * side, p0.y + (cy / NY - v0) / (2 * h) * side);
         dl->AddRect(a, ImVec2(a.x + b * cell_px, a.y + b * cell_px), IM_COL32(255, 255, 255, 200));
     } else {
-        dl->AddCircle(mp, std::max(2.0f, m_.brush.radius * cell_px), IM_COL32(255, 255, 255, 160), 32,
-                      1.5f);
+        const Brush& B = m_.brush;
+        const ImU32 white = IM_COL32(255, 255, 255, 160);
+        auto to_sx = [&](float x) { return p0.x + ((x + 0.5f) / NX - u0) / (2 * h) * side; };
+        auto to_sy = [&](float y) { return p0.y + ((y + 0.5f) / NY - v0) / (2 * h) * side; };
+        if ((B.tool == kToolHarmonic || B.tool == kToolChord) && brush_mode_ == 0 && !rmb) {
+            // Preview the rows a click here would paint.
+            const float half = std::max(3.0f, B.radius * cell_px);
+            for (int r : m_.brush_rows(gy)) {
+                const float y = to_sy((float)r);
+                dl->AddLine(ImVec2(mp.x - half, y), ImVec2(mp.x + half, y), IM_COL32(255, 200, 90, 220), 2.0f);
+            }
+        } else if (B.tool == kToolComb && brush_mode_ == 0 && !rmb) {
+            const int b = m_.prm.mapping == 2 ? 1 : m_.cell_size();
+            const int grid = NX / b;
+            const int cx = (int)std::floor((gx + 0.5f) / b), cy = (int)std::floor((gy + 0.5f) / b);
+            for (int t = 0; t < B.comb_count; ++t) {
+                const int x = m_.prm.mapping == 2 ? cx : cx + t * B.comb_spacing;
+                const int y = m_.prm.mapping == 2 ? cy - t * B.comb_spacing : cy;
+                if (x < 0 || y < 0 || x >= grid || y >= grid) continue;
+                const ImVec2 a(to_sx(x * b - 0.5f), to_sy(y * b - 0.5f));
+                dl->AddRect(a, ImVec2(a.x + b * cell_px, a.y + b * cell_px), IM_COL32(255, 200, 90, 220));
+            }
+        } else if (B.tool == kToolFadeLine && brush_mode_ == 0 && !rmb) {
+            const int b = m_.prm.mapping == 2 ? 1 : m_.cell_size();
+            const float cx = std::floor((gx + 0.5f) / b) * b, cy = std::floor((gy + 0.5f) / b) * b;
+            const ImVec2 a(to_sx(cx - 0.5f), to_sy(cy - 0.5f));
+            dl->AddRect(a, ImVec2(a.x + b * cell_px, a.y + b * cell_px), white);
+        } else if (B.tool == kToolStamp && brush_mode_ == 0 && !rmb) {
+            const float half = std::max(1.0f, B.radius) * cell_px;
+            dl->AddRect(ImVec2(mp.x - half, mp.y - half), ImVec2(mp.x + half, mp.y + half), white);
+        } else {
+            dl->AddCircle(mp, std::max(2.0f, B.radius * cell_px), white, 32, 1.5f);
+        }
     }
     const int ix = (int)std::lround(gx), iy = (int)std::lround(gy);
     if (ix < 0 || iy < 0 || ix >= NX || iy >= NY) return;
@@ -758,15 +789,59 @@ void Painter::draw_panels(float fs) {
         }
     }
     if (ImGui::CollapsingHeader("Brush", ImGuiTreeNodeFlags_DefaultOpen)) {
-        const char* tools[] = {"Round", "Pencil"};
-        ImGui::Combo("Tool", &br.tool, tools, kToolCount);
+        ImGui::Combo("Tool", &br.tool, kToolNames, kToolCount);
         ImGui::RadioButton("Paint", &brush_mode_, 0);
         ImGui::SameLine();
         ImGui::RadioButton("Erase", &brush_mode_, 1);
-        if (br.tool == kToolPencil) {
-            ImGui::TextWrapped("One cell at the exact paint level; click a painted cell to remove it.");
-        } else {
-            ImGui::SliderFloat("Radius (cells)", &br.radius, 0.5f, 40.0f, "%.1f");
+        ImGui::SameLine();
+        ImGui::TextDisabled("(right button erases)");
+        const bool spec = prm.mapping == 2;
+        switch (br.tool) {
+            case kToolPencil:
+                ImGui::TextWrapped("One cell of the cell grid at the exact paint level; click a "
+                                   "painted cell to remove it.");
+                break;
+            case kToolSpatter:
+                ImGui::SliderInt("Dots per step", &br.sp_density, 1, 64);
+                ImGui::SliderFloat("Dot size (cells)", &br.sp_dot, 0.5f, 6.0f, "%.1f");
+                ImGui::SliderFloat("Level jitter (dB)", &br.sp_jitter_db, 0.0f, 30.0f, "%.0f");
+                ImGui::InputInt("Seed", &br.sp_seed);
+                ImGui::TextDisabled(spec ? "Spectrogram: granular texture." : "Raster: sparse random echoes.");
+                break;
+            case kToolFadeLine:
+                ImGui::SliderFloat("Fade per cell (dB)", &br.fade_db, 0.0f, 24.0f, "%.1f");
+                ImGui::TextWrapped("Drag along a row: h(t) = sum g^n d(t - n D), g = %.3f per cell, "
+                                   "a feedback-delay echo train.",
+                                   std::pow(10.0, -br.fade_db / 20.0));
+                break;
+            case kToolHarmonic:
+                ImGui::SliderFloat("Roll-off p (a_k = k^-p)", &br.harm_p, 0.0f, 3.0f, "%.2f");
+                ImGui::Checkbox("Odd harmonics only", &br.harm_odd);
+                ImGui::SliderInt("Most harmonics", &br.harm_max, 1, 64);
+                if (!spec) ImGui::TextDisabled("Meant for the spectrogram mapping.");
+                break;
+            case kToolChord:
+                ImGui::Combo("Chord / scale", &br.chord, kChordNames, kNumChords);
+                if (br.chord == kNumChords - 1)
+                    ImGui::InputText("Semitones", br.chord_custom, sizeof br.chord_custom);
+                if (!spec) ImGui::TextDisabled("Meant for the spectrogram mapping.");
+                break;
+            case kToolComb:
+                ImGui::SliderInt("Lines", &br.comb_count, 2, 32);
+                ImGui::SliderInt("Spacing (cells)", &br.comb_spacing, 1, 64);
+                ImGui::TextDisabled(spec ? "Spectrogram: evenly spaced pitch rows." : "Raster: a regular echo pattern.");
+                break;
+            case kToolStamp:
+                if (!m_.has_stamp()) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.4f, 1.0f), "Load an image under Image first.");
+                ImGui::TextDisabled("The image's brightness sets the level, scaled to the brush size.");
+                break;
+            default:
+                break;
+        }
+        if (br.tool != kToolPencil) {
+            if (br.tool != kToolFadeLine && br.tool != kToolComb)
+                ImGui::SliderFloat(br.tool == kToolStamp ? "Size (half, cells)" : "Radius (cells)", &br.radius,
+                                   0.5f, 40.0f, "%.1f");
             ImGui::SliderFloat("Strength", &br.strength, 0.01f, 1.0f, "%.2f");
             ImGui::SetItemTooltip("Applied once per stroke to each cell, however long you hold.");
         }

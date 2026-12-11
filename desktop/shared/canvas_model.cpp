@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <random>
+#include <sstream>
 
 namespace kcui {
 
@@ -13,6 +15,28 @@ const char* const kCellNoteNames[kNumCellNotes] = {"1/4",   "1/8",   "1/16",   "
 const double kCellNoteBeats[kNumCellNotes] = {1.0,       0.5,       0.25,       0.125,
                                               2.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0, 1.0 / 12.0};
 const int kCellGrids[kNumCellGrids] = {16, 32, 64, 128, 256};
+
+const char* const kToolNames[kToolCount] = {"Round", "Pencil", "Spatter", "Fading line",
+                                            "Harmonic", "Chord / scale", "Comb", "Image stamp"};
+
+const char* const kChordNames[kNumChords] = {"Major", "Minor", "Sus2", "Sus4", "Dominant 7th",
+                                             "Major 7th", "Minor 7th", "Power chord", "Octaves",
+                                             "Custom"};
+
+std::vector<int> chord_semitones(int c, const char* custom) {
+    static const std::vector<int> sets[kNumChords - 1] = {
+        {0, 4, 7}, {0, 3, 7}, {0, 2, 7}, {0, 5, 7}, {0, 4, 7, 10},
+        {0, 4, 7, 11}, {0, 3, 7, 10}, {0, 7, 12}, {0, 12, 24, 36}};
+    if (c >= 0 && c < kNumChords - 1) return sets[c];
+    std::vector<int> v;
+    std::string t(custom ? custom : "");
+    for (char& ch : t) if (ch == ',' || ch == ';') ch = ' ';
+    std::istringstream ss(t);
+    int x;
+    while (ss >> x) if (x >= -48 && x <= 96 && v.size() < 24) v.push_back(x);
+    if (v.empty()) v.push_back(0);
+    return v;
+}
 
 // ---------------------------------------------------------------- Params
 bool Params::operator!=(const Params& o) const {
@@ -208,20 +232,47 @@ void CanvasModel::stroke_begin(float gx, float gy, bool erase) {
     stroke_ = true;
     erase_ = erase;
     ++stroke_seed_;
+    step_ = 0;
+    const int t = brush.tool;
+    zero_phase_ = t == kToolPencil || t == kToolFadeLine || t == kToolComb;
+    fade_k_ = 0;
+    fade_seen_.clear();
+    const int row = std::clamp((int)std::lround(gy), 0, NY - 1);
+    f0_ = kc::additive_row_freq(prm.additive(), NY, row);
     if (prm.mapping == 2 && brush.snap_beats) gx = snap_x(gx);
     last_gx_ = gx;
     last_gy_ = gy;
     stamp(gx, gy);
 }
 
+float CanvasModel::stroke_step() const {
+    const float r = brush.radius;
+    const int cs = prm.mapping == 2 ? 1 : cell_size();
+    switch (brush.tool) {
+        case kToolSpatter: return std::max(1.0f, r * 0.5f);
+        case kToolFadeLine:
+        case kToolComb: return 0.5f * cs;
+        case kToolHarmonic:
+        case kToolChord: return std::max(0.5f, r * 0.4f);
+        case kToolStamp: return std::max(1.0f, 2.0f * r);
+        default: return std::max(0.5f, r * 0.4f);
+    }
+}
+
 // Stamps are placed every `step` cells along the path. Holding the mouse
 // still places none, so time spent on a cell does not matter.
 void CanvasModel::stroke_to(float gx, float gy) {
     if (!stroke_) return;
-    const float step = std::max(0.5f, brush.radius * 0.4f);
+    const float step = stroke_step();
     const float dx = gx - last_gx_, dy = gy - last_gy_;
     const float d = std::sqrt(dx * dx + dy * dy);
-    if (d < step) return;
+    // Cell tools also paint the cell under the mouse, so a stroke ends on
+    // the cell where the button is released.
+    const bool cell_tool = brush.tool == kToolFadeLine || brush.tool == kToolComb;
+    if (d < step) {
+        if (cell_tool) stamp(prm.mapping == 2 && brush.snap_beats ? snap_x(gx) : gx, gy);
+        return;
+    }
     const int n = (int)(d / step);
     for (int k = 1; k <= n; ++k) {
         float x = last_gx_ + dx * (k * step / d), y = last_gy_ + dy * (k * step / d);
@@ -230,12 +281,12 @@ void CanvasModel::stroke_to(float gx, float gy) {
     }
     last_gx_ += dx * (n * step / d);
     last_gy_ += dy * (n * step / d);
+    if (cell_tool) stamp(prm.mapping == 2 && brush.snap_beats ? snap_x(gx) : gx, gy);
 }
 
 void CanvasModel::stroke_end() { stroke_ = false; }
 
-void CanvasModel::stamp(float gx, float gy) {
-    const float r = brush.radius;
+void CanvasModel::stamp_round(float gx, float gy, float r, float w, float level_db, bool hard) {
     const int ri = (int)std::ceil(r);
     const float sigma = std::max(0.5f, r * 0.5f);
     const int cx = (int)std::lround(gx), cy = (int)std::lround(gy);
@@ -244,11 +295,165 @@ void CanvasModel::stamp(float gx, float gy) {
             const int x = cx + dx, y = cy + dy;
             const float d2 = (x - gx) * (x - gx) + (y - gy) * (y - gy);
             if (d2 > r * r && !(dx == 0 && dy == 0)) continue;
-            const float fall = brush.hard ? 1.0f : std::exp(-d2 / (2 * sigma * sigma));
-            apply_cell(x, y, brush.strength * fall, brush.level_db);
+            const float fall = hard ? 1.0f : std::exp(-d2 / (2 * sigma * sigma));
+            apply_cell(x, y, w * fall, level_db);
         }
     }
+}
+
+// Horizontal segments one row high (harmonic and chord brushes): width
+// 2 * radius around gx, falloff along x unless hard.
+void CanvasModel::stamp_rows(float gx, const std::vector<int>& rows, const std::vector<float>& levels) {
+    const float r = brush.radius;
+    const int ri = (int)std::ceil(r);
+    const float sigma = std::max(0.5f, r * 0.5f);
+    const int cx = (int)std::lround(gx);
+    for (size_t k = 0; k < rows.size(); ++k) {
+        for (int dx = -ri; dx <= ri; ++dx) {
+            const int x = cx + dx;
+            const float d = std::fabs(x - gx);
+            if (d > r && dx != 0) continue;
+            const float fall = brush.hard ? 1.0f : std::exp(-d * d / (2 * sigma * sigma));
+            apply_cell(x, rows[k], brush.strength * fall, levels[k]);
+        }
+    }
+}
+
+// Every canvas cell of cell (cx, cy) in a grid of `grid` cells per row.
+void CanvasModel::fill_cell(int grid, int cx, int cy, float w, float level_db) {
+    const int b = NX / grid;
+    for (int y = cy * b; y < (cy + 1) * b; ++y)
+        for (int x = cx * b; x < (cx + 1) * b; ++x) apply_cell(x, y, w, level_db);
+}
+
+void CanvasModel::stamp(float gx, float gy) {
+    const Brush& B = brush;
+    const int grid = prm.mapping == 2 ? NX : prm.cells_per_row();
+    const int cs = NX / grid;
+    const int cx = (int)std::floor((gx + 0.5f) / cs), cy = (int)std::floor((gy + 0.5f) / cs);
+    switch (B.tool) {
+        case kToolSpatter: {
+            std::mt19937 rng((std::uint32_t)B.sp_seed * 1000003u + stroke_seed_ * 7919u + step_);
+            std::uniform_real_distribution<float> u(0.0f, 1.0f);
+            for (int k = 0; k < B.sp_density; ++k) {
+                const float rr = B.radius * std::sqrt(u(rng)), th = 2.0f * kPiF * u(rng);
+                const float lvl = B.level_db + B.sp_jitter_db * (2.0f * u(rng) - 1.0f);
+                stamp_round(gx + rr * std::cos(th), gy + rr * std::sin(th), B.sp_dot, B.strength, lvl, B.hard);
+            }
+            break;
+        }
+        case kToolFadeLine: {
+            // Each new cell is one step further down; cells already
+            // painted in this stroke keep their level.
+            if (cx < 0 || cy < 0 || cx >= grid || cy >= NY / cs) break;
+            const int id = cy * grid + cx;
+            if (std::find(fade_seen_.begin(), fade_seen_.end(), id) != fade_seen_.end()) break;
+            fade_seen_.push_back(id);
+            fill_cell(grid, cx, cy, B.strength, B.level_db - B.fade_db * (float)fade_k_);
+            ++fade_k_;
+            break;
+        }
+        case kToolHarmonic: {
+            const kc::AdditiveParams a = prm.additive();
+            std::vector<int> rows;
+            std::vector<float> levels;
+            for (int k = 1; k <= B.harm_max; ++k) {
+                if (B.harm_odd && k % 2 == 0) continue;
+                const double row = kc::additive_freq_row(a, NY, k * f0_);
+                if (row < -0.5) break;  // above the top row
+                rows.push_back(std::clamp((int)std::lround(row), 0, NY - 1));
+                levels.push_back(B.level_db - 20.0f * B.harm_p * std::log10((float)k));
+            }
+            stamp_rows(gx, rows, levels);
+            break;
+        }
+        case kToolChord: {
+            const kc::AdditiveParams a = prm.additive();
+            std::vector<int> rows;
+            std::vector<float> levels;
+            for (int st : chord_semitones(B.chord, B.chord_custom)) {
+                const double row = kc::additive_freq_row(a, NY, f0_ * std::pow(2.0, st / 12.0));
+                if (row < -0.5 || row > NY - 0.5) continue;
+                rows.push_back((int)std::lround(row));
+                levels.push_back(B.level_db);
+            }
+            stamp_rows(gx, rows, levels);
+            break;
+        }
+        case kToolComb: {
+            // Raster: teeth along x (regular echoes); spectrogram: along y,
+            // upwards (evenly spaced pitch rows).
+            const bool vertical = prm.mapping == 2;
+            for (int t = 0; t < B.comb_count; ++t) {
+                const int x = vertical ? cx : cx + t * B.comb_spacing;
+                const int y = vertical ? cy - t * B.comb_spacing : cy;
+                if (x < 0 || y < 0 || x >= grid || y >= NY / cs) continue;
+                fill_cell(grid, x, y, B.strength, B.level_db);
+            }
+            break;
+        }
+        case kToolStamp: {
+            if (stamp_w_ <= 0) break;
+            // Fit the image into a square of 2 * radius cells, keep its
+            // aspect, and average the source pixels under each cell.
+            const float D = std::max(1.0f, 2.0f * B.radius);
+            const float scale = D / (float)std::max(stamp_w_, stamp_h_);  // cells per pixel
+            const float w = stamp_w_ * scale, h = stamp_h_ * scale;
+            const int x0 = (int)std::lround(gx - w * 0.5f), y0 = (int)std::lround(gy - h * 0.5f);
+            const int nw = std::max(1, (int)std::lround(w)), nh = std::max(1, (int)std::lround(h));
+            for (int j = 0; j < nh; ++j) {
+                for (int i = 0; i < nw; ++i) {
+                    const int sx0 = (int)std::floor(i * (float)stamp_w_ / nw);
+                    const int sx1 = std::max(sx0 + 1, (int)std::floor((i + 1) * (float)stamp_w_ / nw));
+                    const int sy0 = (int)std::floor(j * (float)stamp_h_ / nh);
+                    const int sy1 = std::max(sy0 + 1, (int)std::floor((j + 1) * (float)stamp_h_ / nh));
+                    double acc = 0.0;
+                    for (int sy = sy0; sy < sy1; ++sy)
+                        for (int sx = sx0; sx < sx1; ++sx) acc += stamp_img_[(size_t)sy * stamp_w_ + sx];
+                    const float br = (float)(acc / ((sx1 - sx0) * (sy1 - sy0)));
+                    if (br <= 1.0f / 512.0f) continue;
+                    apply_cell(x0 + i, y0 + j, B.strength, B.level_db + 20.0f * std::log10(std::min(br, 1.0f)));
+                }
+            }
+            break;
+        }
+        default:
+            stamp_round(gx, gy, B.radius, B.strength, B.level_db, B.hard);
+            break;
+    }
+    ++step_;
     touch();
+}
+
+std::vector<int> CanvasModel::brush_rows(float gy) const {
+    const kc::AdditiveParams a = prm.additive();
+    const double f0 = kc::additive_row_freq(a, NY, std::clamp((int)std::lround(gy), 0, NY - 1));
+    std::vector<int> rows;
+    if (brush.tool == kToolHarmonic) {
+        for (int k = 1; k <= brush.harm_max; ++k) {
+            if (brush.harm_odd && k % 2 == 0) continue;
+            const double row = kc::additive_freq_row(a, NY, k * f0);
+            if (row < -0.5) break;
+            rows.push_back(std::clamp((int)std::lround(row), 0, NY - 1));
+        }
+    } else if (brush.tool == kToolChord) {
+        for (int st : chord_semitones(brush.chord, brush.chord_custom)) {
+            const double row = kc::additive_freq_row(a, NY, f0 * std::pow(2.0, st / 12.0));
+            if (row >= -0.5 && row <= NY - 0.5) rows.push_back((int)std::lround(row));
+        }
+    }
+    return rows;
+}
+
+void CanvasModel::set_stamp(const std::vector<float>& img, int w, int h) {
+    if (w <= 0 || h <= 0 || img.size() < (size_t)w * h) {
+        stamp_img_.clear();
+        stamp_w_ = stamp_h_ = 0;
+        return;
+    }
+    stamp_img_.assign(img.begin(), img.begin() + (size_t)w * h);
+    stamp_w_ = w;
+    stamp_h_ = h;
 }
 
 // Sets cell (x, y) of the paint layer from its stroke-start value with
@@ -274,7 +479,7 @@ void CanvasModel::apply_cell(int x, int y, float w, float level_db) {
             }
         }
     } else {
-        ph = m0 > 0.0f ? std::atan2(base_.pt_im[i], base_.pt_re[i]) : stroke_phase(i);
+        ph = m0 > 0.0f ? std::atan2(base_.pt_im[i], base_.pt_re[i]) : (zero_phase_ ? 0.0f : stroke_phase(i));
         float db = m0 > 0.0f ? 20.0f * std::log10(m0 / cv.peak) : -brush.floor_db;
         db = std::max(db, -brush.floor_db);
         db += w * (level_db - db);

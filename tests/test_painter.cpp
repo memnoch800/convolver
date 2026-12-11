@@ -1,6 +1,7 @@
 // test_painter.cpp - checks the canvas model: strokes, layers, brushes,
 // undo/redo and the saved-state blob. No UI or OpenGL needed.
 // Build: cmake -B build && cmake --build build && ./build/test_painter
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -299,6 +300,211 @@ static void test_state() {
     CHECK(!b.deserialize(b2.data(), b2.size() - 1) && b.cv == a.cv, "truncated blob refused");
 }
 
+// Rows of the paint layer with anything painted in column x.
+static std::vector<int> painted_rows(const CanvasModel& m, int x) {
+    std::vector<int> rows;
+    for (int y = 0; y < NY; ++y)
+        if (std::hypot(m.cv.pt_re[y * NX + x], m.cv.pt_im[y * NX + x]) > 0.0f) rows.push_back(y);
+    return rows;
+}
+
+static float level_db(const CanvasModel& m, int x, int y) {
+    return 20.0f * std::log10(std::hypot(m.cv.pt_re[y * NX + x], m.cv.pt_im[y * NX + x]) / m.cv.peak);
+}
+
+static void test_harmonic() {
+    std::printf("Harmonic brush: painted rows sit at k f0 within one row, levels k^-p\n");
+    for (int odd = 0; odd < 2; ++odd) {
+        CanvasModel m;
+        m.clear_all();
+        m.prm.mapping = 2;
+        m.brush.tool = kToolHarmonic;
+        m.brush.hard = true;
+        m.brush.strength = 1.0f;
+        m.brush.radius = 2.0f;
+        m.brush.level_db = -10.0f;
+        m.brush.harm_p = 1.0f;
+        m.brush.harm_odd = odd != 0;
+        const int row0 = 230;  // near the bottom: many harmonics fit
+        const kc::AdditiveParams a = m.prm.additive();
+        const double f0 = kc::additive_row_freq(a, NY, row0);
+        m.stroke_begin(100.0f, (float)row0, false);
+        m.stroke_end();
+        std::vector<int> rows = painted_rows(m, 100);
+        // Every harmonic below the top row is painted on its nearest row.
+        // High harmonics are closer than one row on the log axis and share
+        // rows; a shared row keeps the lowest harmonic's level.
+        std::vector<int> expect_rows;
+        double worst = 0.0, worst_db = 0.0;
+        int harmonics = 0;
+        for (int k = 1; k <= 64; ++k) {
+            if (odd && k % 2 == 0) continue;
+            const double r = kc::additive_freq_row(a, NY, k * f0);
+            if (r < -0.5) break;
+            ++harmonics;
+            const int ri = (int)std::lround(r);
+            const bool found = std::find(rows.begin(), rows.end(), ri) != rows.end();
+            worst = std::fmax(worst, found ? std::fabs(r - ri) : 99.0);
+            if (std::find(expect_rows.begin(), expect_rows.end(), ri) != expect_rows.end()) continue;
+            expect_rows.push_back(ri);
+            worst_db = std::fmax(worst_db, std::fabs(level_db(m, 100, ri) - (-10.0 - 20.0 * std::log10((double)k))));
+        }
+        std::printf("  f0 %.1f Hz%s: %d harmonics on %zu rows (%zu expected), max row error %.2f, "
+                    "level error %.1e dB\n", f0, odd ? ", odd only" : "", harmonics, rows.size(),
+                    expect_rows.size(), worst, worst_db);
+        CHECK(rows.size() == expect_rows.size() && worst <= 0.5 && worst_db < 1e-3,
+              "harmonic rows");
+    }
+}
+
+static void test_chord() {
+    std::printf("Chord brush: row frequencies match the interval ratios 2^(s/12)\n");
+    for (int snap = 0; snap < 2; ++snap) {
+        for (int c = 0; c < kNumChords; ++c) {
+            CanvasModel m;
+            m.clear_all();
+            m.prm.mapping = 2;
+            m.prm.spec_snap = snap != 0;
+            m.brush.tool = kToolChord;
+            m.brush.chord = c;
+            std::snprintf(m.brush.chord_custom, sizeof m.brush.chord_custom, "0, 2 4 5 7 9 11 12");
+            m.brush.hard = true;
+            m.brush.strength = 1.0f;
+            m.brush.radius = 1.0f;
+            const kc::AdditiveParams a = m.prm.additive();
+            const int row0 = 180;
+            const double f0 = kc::additive_row_freq(a, NY, row0);
+            m.stroke_begin(64.0f, (float)row0, false);
+            m.stroke_end();
+            std::vector<int> rows = painted_rows(m, 64);
+            const std::vector<int> st = chord_semitones(c, m.brush.chord_custom);
+            // Compare each interval with the painted row's frequency ratio.
+            double worst = 0.0;  // in semitones
+            bool all = rows.size() == st.size();
+            for (size_t i = 0; i < st.size() && all; ++i) {
+                const double f = kc::additive_row_freq(a, NY, rows[rows.size() - 1 - i]);
+                worst = std::fmax(worst, std::fabs(12.0 * std::log2(f / f0) - st[i]));
+            }
+            // One row is 12 log2(f_max / f_min) / 255 = 0.33 semitones;
+            // snapped rows are exact.
+            const double tol = snap ? 1e-9 : 0.5 * 12.0 * std::log2(a.f_max / a.f_min) / (NY - 1);
+            if (c == 0 || c == 5 || c == kNumChords - 1)
+                std::printf("  %-12s %s: %zu rows, max interval error %.3f semitones\n", kChordNames[c],
+                            snap ? "snapped" : "free   ", rows.size(), worst);
+            CHECK(all && worst <= tol, "chord %s", kChordNames[c]);
+        }
+    }
+}
+
+static void test_fading_line() {
+    std::printf("Fading line: h(t) = sum g^n d(t - n D), a feedback-delay echo train\n");
+    CanvasModel m;
+    m.clear_all();
+    m.prm.mapping = 0;
+    m.prm.cell_grid = 0;  // 16 cells per row, 16 canvas cells each
+    m.prm.cell_samples = 1000.0f;
+    m.brush.tool = kToolFadeLine;
+    m.brush.strength = 1.0f;
+    m.brush.level_db = 0.0f;
+    m.brush.fade_db = 6.0f;
+    // Drag along row 0 from cell 0 to cell 7, with the mouse jittering.
+    m.stroke_begin(5.0f, 4.0f, false);
+    for (int x = 5; x <= 7 * 16 + 5; x += 3) m.stroke_to((float)x, 4.0f + (x % 5) * 0.3f);
+    m.stroke_end();
+    std::vector<float> h = raster_of(m, 48000.0f);
+    const double g = std::pow(10.0, -6.0 / 20.0);
+    double worst = 0.0;
+    int count = 0;
+    for (size_t n = 0; n < h.size(); ++n) {
+        if (h[n] == 0.0f) continue;
+        ++count;
+        const int k = (int)(n / 1000);
+        worst = std::fmax(worst, (n % 1000) ? 9.0 : std::fabs(h[n] / m.cv.peak - std::pow(g, k)));
+    }
+    std::printf("  %d echoes, every 1000 samples, max error vs g^n %.1e (g = %.4f)\n", count, worst, g);
+    CHECK(count == 8 && worst < 1e-6, "fading line");
+}
+
+static void test_spatter_comb_stamp() {
+    std::printf("Spatter, comb and image stamp\n");
+    // Spatter: dots inside the radius, levels within the jitter, same seed = same dots.
+    CanvasModel a, b;
+    for (CanvasModel* m : {&a, &b}) {
+        m->clear_all();
+        m->brush.tool = kToolSpatter;
+        m->brush.radius = 10.0f;
+        m->brush.sp_density = 12;
+        m->brush.sp_dot = 0.5f;
+        m->brush.sp_jitter_db = 6.0f;
+        m->brush.hard = true;
+        m->brush.strength = 1.0f;
+        m->brush.level_db = -20.0f;
+        m->stroke_begin(128, 128, false);
+        m->stroke_to(140, 128);
+        m->stroke_end();
+    }
+    int dots = 0, outside = 0, off = 0;
+    for (int y = 0; y < NY; ++y)
+        for (int x = 0; x < NX; ++x) {
+            if (std::hypot(a.cv.pt_re[y * NX + x], a.cv.pt_im[y * NX + x]) == 0.0f) continue;
+            ++dots;
+            if (y < 128 - 11 || y > 128 + 11 || x < 128 - 11 || x > 140 + 11) ++outside;
+            const float l = level_db(a, x, y);
+            if (l > -14.0f + 1e-3f || l < -26.0f - 1e-3f) ++off;
+        }
+    std::printf("  spatter: %d cells, %d outside the stroke, %d outside the jitter, repeatable %s\n",
+                dots, outside, off, a.cv == b.cv ? "yes" : "NO");
+    CHECK(dots > 12 && outside == 0 && off == 0 && a.cv == b.cv, "spatter");
+
+    // Comb (raster, 64 cells per row): 4 teeth 8 cells apart = echoes every 8 D.
+    CanvasModel m;
+    m.clear_all();
+    m.prm.mapping = 0;
+    m.prm.cell_grid = 2;
+    m.prm.cell_samples = 10.0f;
+    m.brush.tool = kToolComb;
+    m.brush.comb_count = 4;
+    m.brush.comb_spacing = 8;
+    m.brush.strength = 1.0f;
+    m.brush.level_db = 0.0f;
+    m.stroke_begin(2 * 4.0f, 0.0f, false);
+    m.stroke_end();
+    std::vector<float> h = raster_of(m, 48000.0f);
+    std::vector<int> at;
+    for (size_t n = 0; n < h.size(); ++n) if (h[n] != 0.0f) at.push_back((int)n);
+    std::printf("  comb: echoes at");
+    for (int n : at) std::printf(" %d", n);
+    std::printf(" (expected 20 100 180 260)\n");
+    CHECK(at == std::vector<int>({20, 100, 180, 260}), "comb");
+
+    // Stamp: a 4 x 4 image at radius 2 (4 x 4 cells), brightness -> level.
+    CanvasModel s;
+    s.clear_all();
+    s.brush.tool = kToolStamp;
+    s.brush.radius = 2.0f;
+    s.brush.strength = 1.0f;
+    s.brush.level_db = -10.0f;
+    std::vector<float> img = {1.0f, 0.5f, 0.25f, 0.0f, 0.1f, 0.2f, 0.3f, 0.4f,
+                              0.0f, 0.0f, 1.0f, 1.0f, 0.7f, 0.0f, 0.0f, 0.05f};
+    s.set_stamp(img, 4, 4);
+    s.stroke_begin(50.0f, 60.0f, false);
+    s.stroke_end();
+    double worst = 0.0;
+    int painted = 0, expect = 0;
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i) {
+            const float v = img[j * 4 + i];
+            const float mg = std::hypot(s.cv.pt_re[(58 + j) * NX + 48 + i], s.cv.pt_im[(58 + j) * NX + 48 + i]);
+            if (v > 0.0f) {
+                ++expect;
+                if (mg > 0.0f) ++painted;
+                worst = std::fmax(worst, std::fabs(level_db(s, 48 + i, 58 + j) - (-10.0 + 20.0 * std::log10(v))));
+            }
+        }
+    std::printf("  stamp: %d of %d bright cells painted, max level error %.1e dB\n", painted, expect, worst);
+    CHECK(painted == expect && worst < 1e-3, "stamp");
+}
+
 int main() {
     test_per_stroke_strength();
     test_hard_edge();
@@ -307,6 +513,10 @@ int main() {
     test_layers();
     test_pencil_and_spacing();
     test_state();
+    test_harmonic();
+    test_chord();
+    test_fading_line();
+    test_spatter_comb_stamp();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL PAINTER TESTS PASSED\n", g_fail);
     return g_fail ? 1 : 0;
 }
