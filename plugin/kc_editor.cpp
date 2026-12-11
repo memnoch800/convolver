@@ -5,7 +5,9 @@
 
 #include "kc_plugin.h"
 #include "imgui.h"
+#include "../desktop/shared/layout.h"
 #include "../desktop/shared/style.h"
+#include "pluginterfaces/base/keycodes.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -51,6 +53,30 @@ tresult PLUGIN_API KspaceEditor::checkSizeConstraint(ViewRect* r) {
     if (r->getWidth() < 900) r->right = r->left + 900;
     if (r->getHeight() < 600) r->bottom = r->top + 600;
     return kResultTrue;
+}
+
+// Hosts often keep keystrokes for themselves and forward them here instead
+// of to the child window, so Ctrl+Z / Ctrl+Y must work from this path too.
+tresult PLUGIN_API KspaceEditor::onKeyDown(char16 key, int16 keyCode, int16 modifiers) {
+    (void)keyCode;
+    if (!(modifiers & kCommandKey)) return kResultFalse;
+    if (imgui_) {
+        ImGui::SetCurrentContext(imgui_);
+        if (ImGui::GetIO().WantTextInput) return kResultFalse;  // let text fields have it
+    }
+    // With Ctrl held, some hosts pass the control character (Ctrl+Z = 0x1A).
+    const bool z = key == 'z' || key == 'Z' || key == 0x1A;
+    const bool y = key == 'y' || key == 'Y' || key == 0x19;
+    if (z && (modifiers & kShiftKey)) return plugin_->painter().key_redo() ? kResultTrue : kResultFalse;
+    if (z) return plugin_->painter().key_undo() ? kResultTrue : kResultFalse;
+    if (y) return plugin_->painter().key_redo() ? kResultTrue : kResultFalse;
+    return kResultFalse;
+}
+
+tresult PLUGIN_API KspaceEditor::onKeyUp(char16 key, int16 keyCode, int16 modifiers) {
+    (void)keyCode;
+    const bool zy = key == 'z' || key == 'Z' || key == 0x1A || key == 'y' || key == 'Y' || key == 0x19;
+    return (modifiers & kCommandKey) && zy ? kResultTrue : kResultFalse;
 }
 
 #ifdef _WIN32
@@ -229,7 +255,7 @@ void KspaceEditor::draw() {
     ImGui::SetNextWindowSize(vp->WorkSize);
     ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                       ImGuiWindowFlags_NoBringToFrontOnFocus);
-    const float panel_w = 360.0f;
+    const float panel_w = kcui::panel_width(vp->WorkSize.x);
     ImGui::BeginChild("views", ImVec2(-panel_w, 0));
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     painter.draw_views(fs, avail.x, avail.y);

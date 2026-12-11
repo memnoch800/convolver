@@ -20,10 +20,17 @@ add_library(kc_core STATIC
   core/kspace_ir.cpp)
 target_include_directories(kc_core PUBLIC core)
 
+# Canvas model (layers, brushes, undo, state blob): no UI, no OpenGL.
+add_library(kc_model STATIC desktop/shared/canvas_model.cpp)
+target_include_directories(kc_model PUBLIC desktop/shared)
+target_link_libraries(kc_model PUBLIC kc_core)
+
 # ---------------------------------------------------------------- tests
 if(KC_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   add_executable(test_core tests/test_core.cpp)
   target_link_libraries(test_core PRIVATE kc_core)
+  add_executable(test_painter tests/test_painter.cpp)
+  target_link_libraries(test_painter PRIVATE kc_model kc_core)
 endif()
 
 # ---------------------------------------------------------------- desktop
@@ -49,6 +56,7 @@ if(KC_BUILD_DESKTOP)
 
   # Painting UI + impulse-response worker, shared by the app and the plugin.
   add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/cfl_io.cpp)
+  target_link_libraries(kc_painter PUBLIC kc_model)
   target_include_directories(kc_painter PUBLIC desktop ${IMGUI})
   target_link_libraries(kc_painter PUBLIC kc_core miniaudio)
 

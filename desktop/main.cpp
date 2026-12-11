@@ -12,6 +12,7 @@
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
+#include "shared/layout.h"
 #include "shared/painter.h"
 #include "shared/style.h"
 
@@ -94,7 +95,7 @@ int main() {
         ImGui::Begin("main", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                          ImGuiWindowFlags_NoBringToFrontOnFocus);
-        const float panel_w = 380.0f;
+        const float panel_w = kcui::panel_width(vp->WorkSize.x);
         ImGui::BeginChild("views", ImVec2(-panel_w, 0));
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         painter.draw_views(fs, avail.x, avail.y);

@@ -15,28 +15,13 @@
 
 #include "../cfl_io.h"
 #include "imgui.h"
+#include "layout.h"
 
 #ifndef GL_CLAMP_TO_EDGE
 #define GL_CLAMP_TO_EDGE 0x812F
 #endif
 
 namespace kcui {
-
-// ---------------------------------------------------------------- Params / Canvas
-bool Params::operator!=(const Params& o) const {
-    return mapping != o.mapping || max_len_s != o.max_len_s || decay_s != o.decay_s ||
-           predelay_ms != o.predelay_ms || spec_duration_s != o.spec_duration_s ||
-           spec_fmin != o.spec_fmin || spec_fmax != o.spec_fmax || spec_snap != o.spec_snap ||
-           spec_threshold != o.spec_threshold || son_gamma != o.son_gamma ||
-           son_stretch != o.son_stretch || son_carrier != o.son_carrier ||
-           son_centric != o.son_centric;
-}
-
-void Canvas::set_peak() {
-    peak = 0.0f;
-    for (size_t i = 0; i < re.size(); ++i) peak = std::max(peak, std::hypot(re[i], im[i]));
-    if (peak <= 0.0f) peak = 1.0f;
-}
 
 // ---------------------------------------------------------------- IrWorker
 IrWorker::IrWorker(Sink sink) : sink_(std::move(sink)) {
@@ -210,14 +195,12 @@ static bool ends_with(std::string s, const char* e) {
 
 // ---------------------------------------------------------------- Painter
 Painter::Painter(IrWorker::Sink sink) : worker_(std::move(sink)) {
-    cv_.re.assign(NX * NY, 0.0f);
-    cv_.im.assign(NX * NY, 0.0f);
-    load_phantom();
     img_mem_.assign(4 << 20, 0);
     img_arena_.reset(img_mem_.data(), img_mem_.size());
     recon_.init(img_arena_, NX, NY);
     mag_.assign(NX * NY, 0.0f);
     last_post_ = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    last_key_edit_ = last_post_;
 }
 
 Painter::~Painter() {}
@@ -227,7 +210,7 @@ void Painter::init_gl() {
     tex_k_ = make_texture();
     tex_i_ = make_texture();
     gl_ready_ = true;
-    view_dirty_ = true;
+    view_version_ = 0;
 }
 
 void Painter::shutdown_gl() {
@@ -238,22 +221,6 @@ void Painter::shutdown_gl() {
     gl_ready_ = false;
 }
 
-void Painter::load_phantom() {
-    kc::KGrid g;
-    g.nx = NX;
-    g.ny = NY;
-    g.re = cv_.re.data();
-    g.im = cv_.im.data();
-    kc::Arena none;
-    kc::shepp_logan_kspace(g, none);
-    cv_.set_peak();
-}
-
-void Painter::push_undo() {
-    undo_.push_back(cv_);
-    if (undo_.size() > 30) undo_.erase(undo_.begin());
-}
-
 bool Painter::load_cfl_path(const std::string& path) {
     std::vector<float> r, i;
     CflInfo info;
@@ -262,11 +229,11 @@ bool Painter::load_cfl_path(const std::string& path) {
         message = err;
         return false;
     }
-    push_undo();
-    cv_.re = r;
-    cv_.im = i;
-    cv_.set_peak();
-    view_dirty_ = canvas_dirty_ = true;
+    m_.push_undo();
+    m_.cv.re = r;
+    m_.cv.im = i;
+    m_.cv.set_peak();
+    m_.touch();
     message = "loaded k-space (" + std::to_string(info.coils) + " coil(s))";
     return true;
 }
@@ -278,87 +245,99 @@ void Painter::handle_drop(const std::string& p) {
     }
 }
 
+void Painter::undo() { m_.undo(); }
+void Painter::redo() { m_.redo(); }
+
+// The same key press can arrive twice: through the window (Dear ImGui) and
+// through the host's IPlugView::onKeyDown. Act on the first only.
+bool Painter::recent_key_edit() {
+    const auto now = std::chrono::steady_clock::now();
+    const bool recent = now - last_key_edit_ < std::chrono::milliseconds(150);
+    last_key_edit_ = now;
+    return recent;
+}
+
+bool Painter::key_undo() {
+    if (recent_key_edit()) return true;
+    undo();
+    return true;
+}
+
+bool Painter::key_redo() {
+    if (recent_key_edit()) return true;
+    redo();
+    return true;
+}
+
 void Painter::handle_shortcuts() {
     ImGuiIO& io = ImGui::GetIO();
-    if (io.KeyCtrl && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Z) && !undo_.empty()) {
-        cv_ = undo_.back();
-        undo_.pop_back();
-        view_dirty_ = canvas_dirty_ = true;
+    if (!io.KeyCtrl || io.WantTextInput) return;
+    if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+        if (io.KeyShift) key_redo();
+        else key_undo();
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
+        key_redo();
     }
 }
 
-void Painter::paint_at(float gx, float gy, bool erase) {
-    std::uniform_real_distribution<float> uphase(-3.14159265f, 3.14159265f);
-    const int r = (int)std::ceil(brush_r_);
-    const float sigma = std::max(0.5f, brush_r_ * 0.5f);
-    for (int dy = -r; dy <= r; ++dy) {
-        for (int dx = -r; dx <= r; ++dx) {
-            const int x = (int)std::lround(gx) + dx, y = (int)std::lround(gy) + dy;
-            if (x < 0 || y < 0 || x >= NX || y >= NY) continue;
-            const float d2 = (x - gx) * (x - gx) + (y - gy) * (y - gy);
-            if (d2 > brush_r_ * brush_r_) continue;
-            const float w = brush_strength_ * std::exp(-d2 / (2 * sigma * sigma));
-            const int i = y * NX + x;
-            float m = std::hypot(cv_.re[i], cv_.im[i]);
-            float ph = std::atan2(cv_.im[i], cv_.re[i]);
-            if (erase) {
-                m *= (1.0f - w);
-            } else {
-                if (m <= 0.0f) ph = random_phase_ ? uphase(rng_) : 0.0f;
-                float db = m > 0.0f ? 20.0f * std::log10(m / cv_.peak) : -floor_db_;
-                db = std::max(db, -floor_db_);
-                db += w * (brush_target_db_ - db);
-                m = cv_.peak * std::pow(10.0f, db / 20.0f);
-            }
-            cv_.re[i] = m * std::cos(ph);
-            cv_.im[i] = m * std::sin(ph);
-            if (conj_sym_) {
-                // Hermitian symmetry about the centre keeps the image real.
-                const int j = ((NY - y) % NY) * NX + (NX - x) % NX;
-                cv_.re[j] = cv_.re[i];
-                cv_.im[j] = -cv_.im[i];
-            }
-        }
-    }
-    view_dirty_ = canvas_dirty_ = true;
+bool Painter::deserialize(const std::uint8_t* data, std::size_t size) {
+    if (!m_.deserialize(data, size)) return false;
+    force_post_ = true;
+    return true;
 }
 
 void Painter::update(float fs) {
-    if (view_dirty_ && gl_ready_) {
-        kspace_pixels(cv_, floor_db_, px_);
+    if (view_version_ != m_.version() && gl_ready_) {
+        kspace_pixels(m_.cv, m_.brush.floor_db, px_);
         upload(tex_k_, px_);
         kc::KGrid g;
         g.nx = NX;
         g.ny = NY;
-        g.re = cv_.re.data();
-        g.im = cv_.im.data();
+        g.re = m_.cv.re.data();
+        g.im = m_.cv.im.data();
         recon_.reconstruct(g, mag_.data());
         image_pixels(mag_, px_);
         upload(tex_i_, px_);
-        view_dirty_ = false;
+        view_version_ = m_.version();
     }
     const auto now = std::chrono::steady_clock::now();
-    if ((canvas_dirty_ || prm_ != posted_prm_) && auto_apply_ &&
-        now - last_post_ > std::chrono::milliseconds(120)) {
-        worker_.post(cv_, prm_, fs);
-        posted_prm_ = prm_;
-        canvas_dirty_ = false;
-        last_post_ = now;
-    }
+    const bool changed = force_post_ || posted_version_ != m_.version() || m_.prm != posted_prm_;
+    if (changed && (auto_apply_ || force_post_) && now - last_post_ > std::chrono::milliseconds(120))
+        post_now(fs);
 }
 
 void Painter::post_now(float fs) {
-    worker_.post(cv_, prm_, fs);
-    posted_prm_ = prm_;
-    canvas_dirty_ = false;
+    worker_.post(m_.cv, m_.prm, fs);
+    posted_prm_ = m_.prm;
+    posted_version_ = m_.version();
+    force_post_ = false;
     last_post_ = std::chrono::steady_clock::now();
 }
 
 void Painter::draw_views(float fs, float width, float height) {
-    const float side = std::max(140.0f, std::min((width - 12) / 2, height - 200));
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float row = ImGui::GetFrameHeightWithSpacing();
+    const float text_row = ImGui::GetTextLineHeightWithSpacing();
+    // toolbar + view captions + IR caption + item spacing below the views
+    const float overhead = row + text_row + text_row + 2 * st.ItemSpacing.y;
+    const ViewLayout L = view_layout(width, height, overhead, st.ItemSpacing.x);
+    const float side = L.side;
+
+    // ---- toolbar
+    ImGui::BeginDisabled(!m_.can_undo());
+    if (ImGui::Button("Undo")) undo();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!m_.can_redo());
+    if (ImGui::Button("Redo")) redo();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::TextDisabled("left: paint   right: erase   Ctrl+Z / Ctrl+Y: undo / redo");
+
     // ---- k-space canvas
+    if (L.x_off > 0) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + L.x_off);
     ImGui::BeginGroup();
-    ImGui::TextUnformatted("k-space  (left: paint, right: erase, Ctrl+Z: undo)");
+    ImGui::TextUnformatted("k-space");
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImGui::Image((ImTextureID)(intptr_t)tex_k_, ImVec2(side, side));
     ImGui::SetCursorScreenPos(p0);
@@ -369,43 +348,33 @@ void Painter::draw_views(float fs, float width, float height) {
     const float gx = (mp.x - p0.x) / side * NX, gy = (mp.y - p0.y) / side * NY;
     const bool lmb = ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
     const bool rmb = ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Right);
-    if ((lmb || rmb) && !stroke_) {
-        push_undo();
-        last_gx_ = gx;
-        last_gy_ = gy;
-    }
-    if (lmb || rmb) {
-        const float dx = gx - last_gx_, dy = gy - last_gy_;
-        const float dist = std::sqrt(dx * dx + dy * dy);
-        const int steps = std::max(1, (int)(dist / std::max(1.0f, brush_r_ * 0.4f)));
-        for (int s = 1; s <= steps; ++s)
-            paint_at(last_gx_ + dx * s / steps, last_gy_ + dy * s / steps, rmb || brush_mode_ == 1);
-        last_gx_ = gx;
-        last_gy_ = gy;
-    }
-    stroke_ = lmb || rmb;
+    if ((lmb || rmb) && !m_.in_stroke()) m_.stroke_begin(gx, gy, rmb || brush_mode_ == 1);
+    else if (lmb || rmb) m_.stroke_to(gx, gy);
+    else if (m_.in_stroke()) m_.stroke_end();
     if (hovered) {
-        ImGui::GetWindowDrawList()->AddCircle(mp, brush_r_ / NX * side, IM_COL32(255, 255, 255, 160),
-                                              32, 1.5f);
+        ImGui::GetWindowDrawList()->AddCircle(mp, m_.brush.radius / NX * side,
+                                              IM_COL32(255, 255, 255, 160), 32, 1.5f);
         const int ix = (int)gx, iy = (int)gy;
         if (ix >= 0 && iy >= 0 && ix < NX && iy < NY) {
-            const float m = std::hypot(cv_.re[iy * NX + ix], cv_.im[iy * NX + ix]) / cv_.peak;
+            const Canvas& cv = m_.cv;
+            const Params& prm = m_.prm;
+            const float m = std::hypot(cv.re[iy * NX + ix], cv.im[iy * NX + ix]) / cv.peak;
             const float db = m > 0 ? 20 * std::log10(m) : -999.0f;
-            if (prm_.mapping != 2) {
-                const bool centric = prm_.mapping == 1 || (prm_.mapping == 3 && prm_.son_centric);
+            if (prm.mapping != 2) {
+                const bool centric = prm.mapping == 1 || (prm.mapping == 3 && prm.son_centric);
                 std::vector<int> order(NY);
                 kc::line_order(centric ? kc::LineOrder::Centric : kc::LineOrder::Linear, NY,
                                order.data());
                 int row = 0;
                 for (int k = 0; k < NY; ++k) if (order[k] == iy) row = k;
-                const int U = prm_.mapping == 3 ? prm_.son_stretch : 1;
+                const int U = prm.mapping == 3 ? prm.son_stretch : 1;
                 ImGui::SetTooltip("kx %d  ky %d   %.1f dB\necho at %.2f ms", ix - NX / 2, iy - NY / 2,
-                                  db, 1000.0f * ((row * NX + ix) * U / fs) + prm_.predelay_ms);
+                                  db, 1000.0f * ((row * NX + ix) * U / fs) + prm.predelay_ms);
             } else {
                 const double t = (double)(NY - 1 - iy) / (NY - 1);
-                const double f = prm_.spec_fmin * std::pow(prm_.spec_fmax / prm_.spec_fmin, t);
+                const double f = prm.spec_fmin * std::pow(prm.spec_fmax / prm.spec_fmin, t);
                 ImGui::SetTooltip("%.1f Hz at %.2f s   %.1f dB", f,
-                                  (double)ix / (NX - 1) * prm_.spec_duration_s, db);
+                                  (double)ix / (NX - 1) * prm.spec_duration_s, db);
             }
         }
     }
@@ -431,88 +400,81 @@ void Painter::draw_views(float fs, float width, float height) {
     float emax = 1e-9f;
     for (float v : env) emax = std::max(emax, v);
     ImGui::PlotLines("##ir", env.data(), W, 0, nullptr, 0.0f, emax,
-                     ImVec2(ImGui::GetContentRegionAvail().x, std::max(60.0f, height - side - 60)));
+                     ImVec2(ImGui::GetContentRegionAvail().x,
+                            std::max(80.0f, ImGui::GetContentRegionAvail().y)));
 }
 
 void Painter::draw_panels(float fs) {
+    Params& prm = m_.prm;
+    Brush& br = m_.brush;
     if (ImGui::CollapsingHeader("K-space to impulse response", ImGuiTreeNodeFlags_DefaultOpen)) {
         const char* maps[] = {"Raster, linear order", "Raster, centric order",
                               "Spectrogram (additive)", "Sonified (clip 5)"};
-        ImGui::Combo("Mapping", &prm_.mapping, maps, 4);
-        if (prm_.mapping == 3) {
+        ImGui::Combo("Mapping", &prm.mapping, maps, 4);
+        if (prm.mapping == 3) {
             ImGui::TextWrapped("Complex raster, magnitude companded, stretched, and moved onto a "
                                "carrier: y = Re{ s e^(j 2 pi fc t) }.");
-            ImGui::SliderFloat("Compander exponent", &prm_.son_gamma, 0.05f, 1.0f, "%.2f");
-            ImGui::SliderInt("Stretch (x)", &prm_.son_stretch, 1, 8);
-            ImGui::SliderFloat("Carrier (Hz)", &prm_.son_carrier, 0.0f, 16000.0f, "%.0f");
-            ImGui::Checkbox("Centric line order", &prm_.son_centric);
+            ImGui::SliderFloat("Compander exponent", &prm.son_gamma, 0.05f, 1.0f, "%.2f");
+            ImGui::SliderInt("Stretch (x)", &prm.son_stretch, 1, 8);
+            ImGui::SliderFloat("Carrier (Hz)", &prm.son_carrier, 0.0f, 16000.0f, "%.0f");
+            ImGui::Checkbox("Centric line order", &prm.son_centric);
             ImGui::Text("Full length %.2f s, line rate %.1f Hz",
-                        (float)NX * NY * prm_.son_stretch / fs, fs / (float)(NX * prm_.son_stretch));
-            ImGui::SliderFloat("Max length (s)", &prm_.max_len_s, 0.05f, 10.0f, "%.2f");
+                        (float)NX * NY * prm.son_stretch / fs, fs / (float)(NX * prm.son_stretch));
+            ImGui::SliderFloat("Max length (s)", &prm.max_len_s, 0.05f, 10.0f, "%.2f");
             if (ImGui::Button("Match clip 5")) {
-                prm_.son_gamma = 0.35f;
-                prm_.son_stretch = 4;
-                prm_.son_carrier = 5600.0f;
-                prm_.son_centric = false;
-                prm_.max_len_s = 10.0f;
+                prm.son_gamma = 0.35f;
+                prm.son_stretch = 4;
+                prm.son_carrier = 5600.0f;
+                prm.son_centric = false;
+                prm.max_len_s = 10.0f;
             }
-        } else if (prm_.mapping < 2) {
+        } else if (prm.mapping < 2) {
             ImGui::TextWrapped("Lines laid end to end, real part. One cell = one echo; each row is "
                                "%.2f ms.", 1000.0 * NX / fs);
-            ImGui::SliderFloat("Max length (s)", &prm_.max_len_s, 0.05f, 10.0f, "%.2f");
+            ImGui::SliderFloat("Max length (s)", &prm.max_len_s, 0.05f, 10.0f, "%.2f");
         } else {
             ImGui::TextWrapped("x = time, y = pitch (log scale, low at the bottom). Horizontal "
                                "strokes ring as tones.");
-            ImGui::SliderFloat("Duration (s)", &prm_.spec_duration_s, 0.05f, 10.0f, "%.2f");
-            ImGui::SliderFloat("Lowest (Hz)", &prm_.spec_fmin, 20.0f, 1000.0f, "%.0f",
+            ImGui::SliderFloat("Duration (s)", &prm.spec_duration_s, 0.05f, 10.0f, "%.2f");
+            ImGui::SliderFloat("Lowest (Hz)", &prm.spec_fmin, 20.0f, 1000.0f, "%.0f",
                                ImGuiSliderFlags_Logarithmic);
-            ImGui::SliderFloat("Highest (Hz)", &prm_.spec_fmax, 200.0f, 16000.0f, "%.0f",
+            ImGui::SliderFloat("Highest (Hz)", &prm.spec_fmax, 200.0f, 16000.0f, "%.0f",
                                ImGuiSliderFlags_Logarithmic);
-            ImGui::Checkbox("Snap rows to semitones", &prm_.spec_snap);
-            ImGui::SliderFloat("Row threshold", &prm_.spec_threshold, 0.0f, 0.5f, "%.3f");
+            ImGui::Checkbox("Snap rows to semitones", &prm.spec_snap);
+            ImGui::SliderFloat("Row threshold", &prm.spec_threshold, 0.0f, 0.5f, "%.3f");
         }
-        ImGui::SliderFloat("Decay (s, 0 = off)", &prm_.decay_s, 0.0f, 3.0f, "%.2f");
-        ImGui::SliderFloat("Pre-delay (ms)", &prm_.predelay_ms, 0.0f, 250.0f, "%.0f");
+        ImGui::SliderFloat("Decay (s, 0 = off)", &prm.decay_s, 0.0f, 3.0f, "%.2f");
+        ImGui::SliderFloat("Pre-delay (ms)", &prm.predelay_ms, 0.0f, 250.0f, "%.0f");
         ImGui::Checkbox("Apply automatically", &auto_apply_);
         if (!auto_apply_) {
             ImGui::SameLine();
-            if (ImGui::Button("Apply")) {
-                worker_.post(cv_, prm_, fs);
-                posted_prm_ = prm_;
-                canvas_dirty_ = false;
-            }
+            if (ImGui::Button("Apply")) post_now(fs);
         }
     }
     if (ImGui::CollapsingHeader("Brush", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::RadioButton("Paint", &brush_mode_, 0);
         ImGui::SameLine();
         ImGui::RadioButton("Erase", &brush_mode_, 1);
-        ImGui::SliderFloat("Radius (cells)", &brush_r_, 0.5f, 40.0f, "%.1f");
-        ImGui::SliderFloat("Strength", &brush_strength_, 0.01f, 1.0f, "%.2f");
-        ImGui::SliderFloat("Paint level (dB)", &brush_target_db_, -80.0f, 0.0f, "%.0f");
-        ImGui::Checkbox("Conjugate symmetry (real image)", &conj_sym_);
-        ImGui::Checkbox("Random phase for new cells", &random_phase_);
-        if (ImGui::SliderFloat("Display floor (dB)", &floor_db_, 20.0f, 140.0f, "%.0f"))
-            view_dirty_ = true;
+        ImGui::SliderFloat("Radius (cells)", &br.radius, 0.5f, 40.0f, "%.1f");
+        ImGui::SliderFloat("Strength", &br.strength, 0.01f, 1.0f, "%.2f");
+        ImGui::SetItemTooltip("Applied once per stroke to each cell, however long you hold.");
+        ImGui::SliderFloat("Paint level (dB)", &br.level_db, -80.0f, 0.0f, "%.0f");
+        ImGui::Checkbox("Hard edge", &br.hard);
+        ImGui::SameLine();
+        ImGui::Checkbox("Random phase", &br.random_phase);
+        ImGui::Checkbox("Conjugate symmetry (real image)", &br.conj_sym);
+        if (ImGui::SliderFloat("Display floor (dB)", &br.floor_db, 20.0f, 140.0f, "%.0f"))
+            m_.touch();
     }
     if (ImGui::CollapsingHeader("Canvas", ImGuiTreeNodeFlags_DefaultOpen)) {
-        if (ImGui::Button("Undo") && !undo_.empty()) {
-            cv_ = undo_.back();
-            undo_.pop_back();
-            view_dirty_ = canvas_dirty_ = true;
-        }
-        ImGui::SameLine();
         if (ImGui::Button("Clear")) {
-            push_undo();
-            std::fill(cv_.re.begin(), cv_.re.end(), 0.0f);
-            std::fill(cv_.im.begin(), cv_.im.end(), 0.0f);
-            view_dirty_ = canvas_dirty_ = true;
+            m_.push_undo();
+            m_.clear();
         }
         ImGui::SameLine();
         if (ImGui::Button("Phantom")) {
-            push_undo();
-            load_phantom();
-            view_dirty_ = canvas_dirty_ = true;
+            m_.push_undo();
+            m_.load_phantom();
         }
         ImGui::InputText("K-space file", cfl_path_, sizeof cfl_path_);
         ImGui::InputInt("Coil", &cfl_coil_);
@@ -520,7 +482,7 @@ void Painter::draw_panels(float fs) {
         ImGui::InputText("Save as", save_path_, sizeof save_path_);
         if (ImGui::Button("Save canvas .cfl")) {
             std::string err;
-            message = save_cfl(save_path_, NX, NY, cv_.re, cv_.im, err) ? "saved canvas" : err;
+            message = save_cfl(save_path_, NX, NY, m_.cv.re, m_.cv.im, err) ? "saved canvas" : err;
         }
         ImGui::InputText("IR file", wav_path_, sizeof wav_path_);
         if (ImGui::Button("Export impulse response .wav")) {
@@ -531,70 +493,6 @@ void Painter::draw_panels(float fs) {
         }
     }
     if (!message.empty()) ImGui::TextWrapped("%s", message.c_str());
-}
-
-// ---------------------------------------------------------------- state
-// Layout: "KCV1", u32 version, Params fields, u32 n, n floats re, n floats im, peak.
-namespace {
-struct Writer {
-    std::vector<std::uint8_t>& o;
-    template <typename T> void put(const T& v) {
-        const auto* p = reinterpret_cast<const std::uint8_t*>(&v);
-        o.insert(o.end(), p, p + sizeof(T));
-    }
-};
-struct Reader {
-    const std::uint8_t* p;
-    std::size_t n, at = 0;
-    template <typename T> bool get(T& v) {
-        if (at + sizeof(T) > n) return false;
-        std::memcpy(&v, p + at, sizeof(T));
-        at += sizeof(T);
-        return true;
-    }
-};
-}  // namespace
-
-void Painter::serialize(std::vector<std::uint8_t>& out) const {
-    out.clear();
-    Writer w{out};
-    w.put(std::uint32_t(0x3156434B));  // "KCV1"
-    w.put(std::uint32_t(1));
-    const Params& p = prm_;
-    w.put(p.mapping); w.put(p.max_len_s); w.put(p.decay_s); w.put(p.predelay_ms);
-    w.put(p.spec_duration_s); w.put(p.spec_fmin); w.put(p.spec_fmax);
-    w.put(std::uint8_t(p.spec_snap)); w.put(p.spec_threshold);
-    w.put(p.son_gamma); w.put(p.son_stretch); w.put(p.son_carrier); w.put(std::uint8_t(p.son_centric));
-    w.put(std::uint32_t(cv_.re.size()));
-    for (float v : cv_.re) w.put(v);
-    for (float v : cv_.im) w.put(v);
-    w.put(cv_.peak);
-}
-
-bool Painter::deserialize(const std::uint8_t* data, std::size_t size) {
-    Reader r{data, size};
-    std::uint32_t magic = 0, ver = 0, n = 0;
-    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver != 1) return false;
-    Params p;
-    std::uint8_t b1 = 0, b2 = 0;
-    bool ok = r.get(p.mapping) && r.get(p.max_len_s) && r.get(p.decay_s) && r.get(p.predelay_ms) &&
-              r.get(p.spec_duration_s) && r.get(p.spec_fmin) && r.get(p.spec_fmax) && r.get(b1) &&
-              r.get(p.spec_threshold) && r.get(p.son_gamma) && r.get(p.son_stretch) &&
-              r.get(p.son_carrier) && r.get(b2) && r.get(n);
-    if (!ok || n != (std::uint32_t)(NX * NY)) return false;
-    Canvas c;
-    c.re.resize(n);
-    c.im.resize(n);
-    for (auto& v : c.re) if (!r.get(v)) return false;
-    for (auto& v : c.im) if (!r.get(v)) return false;
-    if (!r.get(c.peak)) return false;
-    p.spec_snap = b1 != 0;
-    p.son_centric = b2 != 0;
-    prm_ = p;
-    cv_ = c;
-    undo_.clear();
-    view_dirty_ = canvas_dirty_ = true;
-    return true;
 }
 
 }  // namespace kcui
