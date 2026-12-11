@@ -106,6 +106,9 @@ public:
 
 private:
     bool load_cfl_path(const std::string& path);
+    // Image converter: 0 background (k-space of the picture), 1 spectrogram
+    // (brightness as magnitude), 2 stamp brush, 3 save its k-space as .cfl.
+    bool load_image(const std::string& path, int target);
     bool recent_key_edit();
     void draw_canvas(float fs, float side);
     void draw_overlay(const float p0x, const float p0y, float side);
@@ -146,6 +149,9 @@ private:
     int cfl_coil_ = 0;
     char save_path_[512] = "my_kspace";
     char wav_path_[512] = "impulse_response.wav";
+    char img_path_[512] = "";
+    bool img_crop_ = false, stamp_kspace_ = false;
+    int drop_target_ = 0;  // where dropped images go (see load_image)
 };
 
 }  // namespace kcui

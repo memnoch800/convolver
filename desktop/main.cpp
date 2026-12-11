@@ -9,6 +9,7 @@
 #include <GLFW/glfw3.h>
 
 #include "engine.h"
+#include "image_io.h"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
@@ -73,7 +74,7 @@ int main() {
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
         for (const std::string& p : g_dropped) {
-            if (is_kspace(p)) {
+            if (is_kspace(p) || is_image_path(p)) {
                 painter.handle_drop(p);
             } else {
                 std::snprintf(file_in, sizeof file_in, "%s", p.c_str());

@@ -14,6 +14,7 @@
 #include <GL/gl.h>
 
 #include "../cfl_io.h"
+#include "../image_io.h"
 #include "imgui.h"
 #include "layout.h"
 
@@ -286,10 +287,84 @@ bool Painter::load_cfl_path(const std::string& path) {
     return true;
 }
 
+bool Painter::load_image(const std::string& path, int target) {
+    GreyImage gi;
+    std::string err;
+    if (!load_image_grey(path, gi, err)) {
+        message = err;
+        return false;
+    }
+    std::vector<float> img;
+    fit_square(gi, NX, img_crop_, img);
+    std::vector<float> re(NX * NY, 0.0f), im(NX * NY, 0.0f);
+    kc::KGrid g;
+    g.nx = NX;
+    g.ny = NY;
+    g.re = re.data();
+    g.im = im.data();
+    const std::string size = std::to_string(gi.w) + " x " + std::to_string(gi.h);
+    switch (target) {
+        case 1:  // spectrogram: brightness is magnitude, no FFT
+            m_.push_undo();
+            m_.set_background(img, im);
+            m_.prm.mapping = 2;
+            message = "loaded " + size + " image as a spectrogram (x: time, y: pitch)";
+            return true;
+        case 2:
+            if (stamp_kspace_) {
+                // Its k-space magnitude in dB, 0..1 over the display floor.
+                recon_.from_image(img.data(), g);
+                float pk = 1e-30f;
+                for (int i = 0; i < NX * NY; ++i) pk = std::max(pk, std::hypot(re[i], im[i]));
+                for (int i = 0; i < NX * NY; ++i) {
+                    const float m = std::hypot(re[i], im[i]) / pk;
+                    const float db = m > 0.0f ? 20.0f * std::log10(m) : -1000.0f;
+                    img[i] = std::clamp(1.0f + db / m_.brush.floor_db, 0.0f, 1.0f);
+                }
+                m_.set_stamp(img, NX, NY);
+                message = "stamp brush: k-space of the " + size + " image";
+            } else {
+                // At most 256 pixels on the long side: the letterboxed fit
+                // with its bars trimmed off.
+                std::vector<float> box;
+                GreyImage lb = gi;
+                fit_square(lb, NX, false, box);
+                const double sc = (double)NX / std::max(gi.w, gi.h);
+                const int w = std::clamp((int)std::lround(gi.w * sc), 1, NX);
+                const int h = std::clamp((int)std::lround(gi.h * sc), 1, NY);
+                const int x0 = (NX - w) / 2, y0 = (NY - h) / 2;
+                std::vector<float> t((size_t)w * h);
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x) t[(size_t)y * w + x] = box[(size_t)(y0 + y) * NX + x0 + x];
+                m_.set_stamp(t, w, h);
+                message = "stamp brush: " + size + " image";
+            }
+            m_.brush.tool = kToolStamp;
+            return true;
+        default:
+            recon_.from_image(img.data(), g);
+            if (target == 3) {
+                if (!save_cfl(save_path_, NX, NY, re, im, err)) {
+                    message = err;
+                    return false;
+                }
+                message = std::string("saved the image's k-space as ") + save_path_ + ".cfl/.hdr";
+                return true;
+            }
+            m_.push_undo();
+            m_.set_background(re, im);
+            message = "loaded " + size + " image: its 2-D FFT is the background";
+            return true;
+    }
+}
+
 void Painter::handle_drop(const std::string& p) {
     if (ends_with(p, ".cfl") || ends_with(p, ".hdr")) {
         std::snprintf(cfl_path_, sizeof cfl_path_, "%s", p.c_str());
         load_cfl_path(p);
+    } else if (is_image_path(p)) {
+        std::snprintf(img_path_, sizeof img_path_, "%s", p.c_str());
+        load_image(p, drop_target_);
     }
 }
 
@@ -832,7 +907,7 @@ void Painter::draw_panels(float fs) {
                 ImGui::TextDisabled(spec ? "Spectrogram: evenly spaced pitch rows." : "Raster: a regular echo pattern.");
                 break;
             case kToolStamp:
-                if (!m_.has_stamp()) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.4f, 1.0f), "Load an image under Image first.");
+                if (!m_.has_stamp()) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.4f, 1.0f), "Load an image under Image to k-space.");
                 ImGui::TextDisabled("The image's brightness sets the level, scaled to the brush size.");
                 break;
             default:
@@ -854,6 +929,32 @@ void Painter::draw_panels(float fs) {
             m_.touch();
     }
     if (ImGui::CollapsingHeader("Echo list (paint layer)")) draw_echo_list(fs);
+    if (ImGui::CollapsingHeader("Image to k-space")) {
+        ImGui::InputText("Image file", img_path_, sizeof img_path_);
+        ImGui::SetItemTooltip("PNG, JPEG or BMP; or drop one on the window.");
+        int crop = img_crop_ ? 1 : 0;
+        ImGui::RadioButton("Letterbox", &crop, 0);
+        ImGui::SameLine();
+        ImGui::RadioButton("Crop to square", &crop, 1);
+        img_crop_ = crop == 1;
+        if (ImGui::Button("As background")) load_image(img_path_, 0);
+        ImGui::SetItemTooltip("Greyscale, fitted to 256 x 256, centred 2-D FFT (k = 0 at the centre).");
+        ImGui::SameLine();
+        if (ImGui::Button("As spectrogram")) load_image(img_path_, 1);
+        ImGui::SetItemTooltip("Brightness as magnitude, no FFT: the picture becomes audible as a "
+                              "spectrogram.");
+        ImGui::SameLine();
+        if (ImGui::Button("As stamp")) load_image(img_path_, 2);
+        ImGui::Checkbox("Stamp its k-space instead of the picture", &stamp_kspace_);
+        if (ImGui::Button("Save its k-space .cfl")) load_image(img_path_, 3);
+        ImGui::SetItemTooltip("Written to the 'Save as' name under Files.");
+        const char* targets[] = {"Background", "Spectrogram", "Stamp brush"};
+        ImGui::Combo("Dropped images", &drop_target_, targets, 3);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("A photo has no phase, so its k-space is conjugate-symmetric, "
+                           "S(-k) = S(k)*: each echo has a mirror twin.");
+        ImGui::PopStyleColor();
+    }
     if (ImGui::CollapsingHeader("Files", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::InputText("K-space file", cfl_path_, sizeof cfl_path_);
         ImGui::InputInt("Coil", &cfl_coil_);

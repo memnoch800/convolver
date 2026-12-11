@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../desktop/shared/canvas_model.h"
+#include "../desktop/image_io.h"
 #include "../desktop/shared/layout.h"
 
 using namespace kcui;
@@ -505,6 +506,93 @@ static void test_spatter_comb_stamp() {
     CHECK(painted == expect && worst < 1e-3, "stamp");
 }
 
+// A 24-bit BMP with grey pixels v[y * w + x] (top row first).
+static bool write_bmp(const char* path, int w, int h, const std::vector<unsigned char>& v) {
+    FILE* f = std::fopen(path, "wb");
+    if (!f) return false;
+    const int row = (3 * w + 3) & ~3;
+    const std::uint32_t size = 54 + row * h;
+    unsigned char hd[54] = {'B', 'M'};
+    auto u32 = [&](int at, std::uint32_t x) { for (int i = 0; i < 4; ++i) hd[at + i] = (unsigned char)(x >> (8 * i)); };
+    u32(2, size); u32(10, 54); u32(14, 40); u32(18, (std::uint32_t)w); u32(22, (std::uint32_t)h);
+    hd[26] = 1; hd[28] = 24;
+    u32(34, row * h);
+    std::fwrite(hd, 1, 54, f);
+    std::vector<unsigned char> line(row, 0);
+    for (int y = h - 1; y >= 0; --y) {  // bottom-up
+        for (int x = 0; x < w; ++x) line[3 * x] = line[3 * x + 1] = line[3 * x + 2] = v[y * w + x];
+        std::fwrite(line.data(), 1, row, f);
+    }
+    std::fclose(f);
+    return true;
+}
+
+static void test_image_converter() {
+    std::printf("Image converter: load, fit, FFT; reconstruct matches the input to 8-bit rounding\n");
+    // (1) A 256 x 256 picture through the whole chain.
+    const int n = 256;
+    std::vector<unsigned char> px(n * n);
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            int v = (x * 3 + y) % 256;
+            if ((x - 100) * (x - 100) + (y - 150) * (y - 150) < 50 * 50) v = 255 - v / 3;
+            if (x > 200 && y < 40) v = 0;
+            px[y * n + x] = (unsigned char)v;
+        }
+    CHECK(write_bmp("test_image.bmp", n, n, px), "write bmp");
+    GreyImage gi;
+    std::string err;
+    const bool ok = load_image_grey("test_image.bmp", gi, err);
+    std::vector<float> img;
+    fit_square(gi, n, false, img);
+    std::vector<unsigned char> mem(16 << 20);
+    kc::Arena arena(mem.data(), mem.size());
+    kc::KspaceImage k;
+    k.init(arena, n, n);
+    std::vector<float> re(n * n), im(n * n), mag(n * n);
+    kc::KGrid g;
+    g.nx = n; g.ny = n; g.re = re.data(); g.im = im.data();
+    k.from_image(img.data(), g);
+    k.reconstruct(g, mag.data());
+    int wrong = 0;
+    for (int i = 0; i < n * n; ++i) if (std::lround(mag[i] * 255.0f) != px[i]) ++wrong;
+    std::printf("  256 x 256 BMP: load %s, %d of %d pixels differ after 8-bit rounding\n",
+                ok ? "ok" : err.c_str(), wrong, n * n);
+    CHECK(ok && gi.w == n && gi.h == n && wrong == 0, "image round trip");
+
+    // (2) Fitting: a 512 x 256 white picture letterboxed and cropped.
+    GreyImage wide;
+    wide.w = 512; wide.h = 256;
+    wide.v.assign(512 * 256, 1.0f);
+    std::vector<float> lb, cr;
+    fit_square(wide, n, false, lb);
+    fit_square(wide, n, true, cr);
+    int lb_bad = 0, cr_bad = 0;
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            const float want = (y >= 64 && y < 192) ? 1.0f : 0.0f;
+            if (std::fabs(lb[y * n + x] - want) > 1e-6f) ++lb_bad;
+            if (std::fabs(cr[y * n + x] - 1.0f) > 1e-6f) ++cr_bad;
+        }
+    std::printf("  512 x 256 white: letterbox %d pixels off (bars rows 0-63, 192-255), crop %d off\n",
+                lb_bad, cr_bad);
+    CHECK(lb_bad == 0 && cr_bad == 0, "fit");
+
+    // (3) Downscaling averages: a 2 x 2 checkerboard at 512 x 512 becomes 0.5 grey.
+    GreyImage chk;
+    chk.w = chk.h = 512;
+    chk.v.resize(512 * 512);
+    for (int y = 0; y < 512; ++y) for (int x = 0; x < 512; ++x) chk.v[y * 512 + x] = (float)((x + y) & 1);
+    std::vector<float> half;
+    fit_square(chk, n, false, half);
+    double e = 0;
+    for (float v : half) e = std::fmax(e, std::fabs(v - 0.5));
+    std::printf("  512 x 512 checkerboard -> 256 x 256: max deviation from 0.5 %.1e\n", e);
+    CHECK(e < 1e-6, "area average");
+    CHECK(is_image_path("a/b/Photo.JPG") && is_image_path("x.png") && !is_image_path("knee.cfl"), "extensions");
+    std::remove("test_image.bmp");
+}
+
 int main() {
     test_per_stroke_strength();
     test_hard_edge();
@@ -517,6 +605,7 @@ int main() {
     test_chord();
     test_fading_line();
     test_spatter_comb_stamp();
+    test_image_converter();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL PAINTER TESTS PASSED\n", g_fail);
     return g_fail ? 1 : 0;
 }
