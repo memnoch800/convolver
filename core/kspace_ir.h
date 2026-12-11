@@ -35,6 +35,20 @@ struct ShapeParams {
     bool normalize = true;     // scale to unit energy
 };
 
+// Sonified: clip 5 of the "MRI k-space as sound" page.
+//   1. raster the complex k-space in line order (both Re and Im kept)
+//   2. compand the magnitude, keep the phase:  s <- e^{j arg s} (|s|/max|s|)^gamma
+//   3. upsample by an integer factor with a windowed-sinc interpolator
+//   4. move onto a carrier: y[n] = Re{ s[n] e^{j 2 pi f_c n / fs} }
+//      = a[n] cos(w n) - b[n] sin(w n)
+// gamma = 1, stretch = 1, carrier = 0 gives the raster mapping exactly.
+struct SonifyParams {
+    LineOrder order = LineOrder::Linear;
+    float gamma = 0.35f;
+    int stretch = 4;           // 1..8
+    float carrier_hz = 5600.0f;
+};
+
 struct AdditiveParams {
     float duration_s = 2.0f;   // length of the whole grid in time (x axis)
     float f_min = 55.0f;       // bottom row
@@ -48,6 +62,11 @@ void line_order(LineOrder o, int ny, int* order_out);
 
 int raster_ir(const KGrid& g, LineOrder o, const ShapeParams& s, float* out, int max_len,
               int* order_scratch);
+
+// scratch must hold 2 * nx * ny floats plus ny ints (see sonified_scratch_floats).
+int sonified_scratch_floats(const KGrid& g);
+int sonified_ir(const KGrid& g, const SonifyParams& p, const ShapeParams& s, float* out,
+                int max_len, float* scratch, int* order_scratch);
 
 int additive_ir(const KGrid& g, const AdditiveParams& a, const ShapeParams& s, float* out,
                 int max_len);

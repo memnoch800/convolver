@@ -33,6 +33,11 @@ to install. Windows 10 or later.
    - *Spectrogram (additive)*: x is time, y is pitch on a log scale (low at
      the bottom). Horizontal strokes become sustained tones, so this mode
      gives tuned, non-noisy reverbs. *Snap rows to semitones* tunes them.
+   - *Sonified (clip 5)*: the complex raster with its magnitude companded
+     ($|s|^{\gamma}$), stretched by an integer factor with a windowed-sinc
+     interpolator, and moved onto a carrier:
+     $y[n] = \mathrm{Re}\{\tilde s[n]\, e^{j 2\pi f_c n / f_s}\}$.
+     *Match clip 5* sets $\gamma = 0.35$, stretch 4, $f_c = 5.6$ kHz.
 4. **Files:** load real k-space (`.cfl`/`.hdr`, BART format; drag and drop
    works), save your canvas as `.cfl`, export the impulse response as
    `.wav` for use in any convolution plug-in.
@@ -96,7 +101,13 @@ Latency is one block ($B - 1$ samples in the desktop host).
     Raster echo position                 exact
     Shepp-Logan reconstruction           interior 0.197 (expected 0.2)
     Additive pitch                       616.7 Hz vs 616.4 Hz expected
-    Cost, 65 536-tap IR, B = 128         ~30 µs per 2.67 ms block (1 %)
+    Sonified = raster (γ=1, ×1, 0 Hz)    exact
+    Sonified stretch ×4 vs analytic      max err 4.5e-06
+    Sonified carrier vs analytic         max err 2.8e-08
+    Sonified vs clip-5 Python pipeline   correlation 0.99988 (full knee)
+    Cost per 2.67 ms block, B = 128      65 536 taps ~38 µs (1 %)
+                                         262 144 taps ~210 µs (8 %)
+                                         524 288 taps ~510 µs (19 %)
 
 ## Licences
 

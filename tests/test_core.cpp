@@ -255,10 +255,77 @@ static void test_additive() {
     CHECK(std::fabs(fest - fexp) / fexp < 0.01, "additive pitch");
 }
 
+static void test_sonified() {
+    std::printf("Sonified mapping: reduces to raster; stretch and carrier match analytic signals\n");
+    const int nx = 64, ny = 64, L = nx * ny;
+    Mem m(16 << 20);
+    KGrid g;
+    g.nx = nx; g.ny = ny;
+    g.re = m.arena.alloc<float>(L);
+    g.im = m.arena.alloc<float>(L);
+    std::vector<int> order(ny);
+    std::vector<float> scratch(sonified_scratch_floats(g));
+    std::vector<float> h1(L * 8), h2(L * 8);
+    ShapeParams sh;
+    sh.fs = 48000.0f;
+
+    // (1) gamma = 1, stretch = 1, carrier = 0 is exactly the raster mapping.
+    auto rnd = noise(2 * L, 21);
+    for (int i = 0; i < L; ++i) { g.re[i] = rnd[i]; g.im[i] = rnd[L + i]; }
+    SonifyParams p;
+    p.gamma = 1.0f; p.stretch = 1; p.carrier_hz = 0.0f; p.order = LineOrder::Centric;
+    int n1 = sonified_ir(g, p, sh, h1.data(), (int)h1.size(), scratch.data(), order.data());
+    int n2 = raster_ir(g, LineOrder::Centric, sh, h2.data(), (int)h2.size(), order.data());
+    double e1 = 0;
+    for (int i = 0; i < n1; ++i) e1 = std::fmax(e1, std::fabs(h1[i] - h2[i]));
+    std::printf("  vs raster: lengths %d/%d, max diff %.2e\n", n1, n2, e1);
+    CHECK(n1 == n2 && e1 < 1e-6, "sonified == raster");
+
+    // (2) stretch: a slow complex tone s[n] = e^{j 2 pi f0 n} upsampled by 4
+    //     must equal cos(2 pi f0 j / 4) (real part, carrier 0), away from edges.
+    const double f0 = 0.013;
+    for (int n = 0; n < L; ++n) {
+        g.re[n % nx + (n / nx) * nx] = (float)std::cos(2 * M_PI * f0 * n);
+        g.im[n % nx + (n / nx) * nx] = (float)std::sin(2 * M_PI * f0 * n);
+    }
+    ShapeParams raw = sh;
+    raw.normalize = false;
+    p.order = LineOrder::Linear; p.stretch = 4; p.gamma = 1.0f; p.carrier_hz = 0.0f;
+    int n3 = sonified_ir(g, p, raw, h1.data(), (int)h1.size(), scratch.data(), order.data());
+    double e2 = 0;
+    for (int j = 200; j < n3 - 200; ++j)
+        e2 = std::fmax(e2, std::fabs(h1[j] - std::cos(2 * M_PI * f0 * j / 4.0)));
+    std::printf("  stretch x4: length %d (expected %d), max err vs analytic %.2e\n", n3, 4 * L, e2);
+    CHECK(n3 == 4 * L && e2 < 2e-3, "stretch");
+
+    // (3) carrier: constant s = 1 on a 1 kHz carrier is cos(2 pi 1000 n / fs).
+    for (int i = 0; i < L; ++i) { g.re[i] = 1.0f; g.im[i] = 0.0f; }
+    p.stretch = 1; p.carrier_hz = 1000.0f;
+    int n4 = sonified_ir(g, p, raw, h1.data(), (int)h1.size(), scratch.data(), order.data());
+    double e3 = 0;
+    for (int j = 0; j < n4; ++j)
+        e3 = std::fmax(e3, std::fabs(h1[j] - std::cos(2 * M_PI * 1000.0 * j / 48000.0)));
+    std::printf("  carrier 1 kHz: max err vs analytic %.2e\n", e3);
+    CHECK(e3 < 1e-5, "carrier");
+
+    // (4) compander: gamma 0.35 maps the max to 1 and a sample at 1/275 of
+    //     the max to (1/275)^0.35 = e^{-0.35 ln 275} = 0.140.
+    for (int i = 0; i < L; ++i) { g.re[i] = 0.0f; g.im[i] = 0.0f; }
+    g.re[0] = 275.0f;
+    g.re[1] = 1.0f;
+    p.gamma = 0.35f; p.carrier_hz = 0.0f;
+    sonified_ir(g, p, raw, h1.data(), (int)h1.size(), scratch.data(), order.data());
+    std::printf("  compander: %.4f, %.4f (expected 1, %.4f)\n", h1[0], h1[1],
+                std::pow(1.0 / 275.0, 0.35));
+    CHECK(std::fabs(h1[0] - 1.0f) < 1e-5 && std::fabs(h1[1] - std::pow(1.0 / 275.0, 0.35)) < 1e-5,
+          "compander");
+}
+
 static void bench() {
     std::printf("Benchmark: cost per block (single core, this machine)\n");
-    for (int B : {128, 256}) {
-        const int hlen = 65536;
+    struct BC { int B, hlen; };
+    for (BC bc : {BC{128, 65536}, BC{256, 65536}, BC{128, 262144}, BC{128, 524288}}) {
+        const int B = bc.B, hlen = bc.hlen;
         const int P = hlen / B;
         Mem m(64 << 20);
         IrSwitcher sw;
@@ -286,6 +353,7 @@ int main() {
     test_raster();
     test_phantom();
     test_additive();
+    test_sonified();
     bench();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", g_fail);
     return g_fail ? 1 : 0;

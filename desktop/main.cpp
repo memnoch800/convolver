@@ -34,19 +34,25 @@ static const int NX = 256, NY = 256;
 
 // ---------------------------------------------------------------- state
 struct Params {
-    int mapping = 1;  // 0 raster linear, 1 raster centric, 2 spectrogram
-    float max_len_s = 2.0f;
+    int mapping = 1;  // 0 raster linear, 1 raster centric, 2 spectrogram, 3 sonified
+    float max_len_s = 10.0f;  // cap; most mappings end sooner
     float decay_s = 0.0f;
     float predelay_ms = 0.0f;
     float spec_duration_s = 2.0f;
     float spec_fmin = 55.0f, spec_fmax = 7040.0f;
     bool spec_snap = false;
     float spec_threshold = 0.02f;
+    float son_gamma = 0.35f;
+    int son_stretch = 4;
+    float son_carrier = 5600.0f;
+    bool son_centric = false;
     bool operator!=(const Params& o) const {
         return mapping != o.mapping || max_len_s != o.max_len_s || decay_s != o.decay_s ||
                predelay_ms != o.predelay_ms || spec_duration_s != o.spec_duration_s ||
                spec_fmin != o.spec_fmin || spec_fmax != o.spec_fmax || spec_snap != o.spec_snap ||
-               spec_threshold != o.spec_threshold;
+               spec_threshold != o.spec_threshold || son_gamma != o.son_gamma ||
+               son_stretch != o.son_stretch || son_carrier != o.son_carrier ||
+               son_centric != o.son_centric;
     }
 };
 
@@ -100,6 +106,7 @@ public:
 private:
     void run() {
         std::vector<int> order(NY);
+        std::vector<float> son_scratch(2 * NX * NY);
         for (;;) {
             Canvas c;
             Params p;
@@ -122,10 +129,19 @@ private:
             s.fs = fs;
             s.decay_s = p.decay_s;
             s.predelay_s = p.predelay_ms / 1000.0f;
-            const int max_len = std::max(1, (int)(p.max_len_s * fs));
-            std::vector<float> h((size_t)max_len + (size_t)(fs * 0.5f) + NX * NY, 0.0f);
+            const float len_s = p.mapping == 2 ? p.spec_duration_s + p.predelay_ms / 1000.0f
+                                               : p.max_len_s;
+            const int max_len = std::max(1, (int)(len_s * fs));
+            std::vector<float> h((size_t)max_len + (size_t)(fs * 0.5f) + 8 * NX * NY, 0.0f);
             int len;
-            if (p.mapping == 2) {
+            if (p.mapping == 3) {
+                kc::SonifyParams sp;
+                sp.order = p.son_centric ? kc::LineOrder::Centric : kc::LineOrder::Linear;
+                sp.gamma = p.son_gamma;
+                sp.stretch = p.son_stretch;
+                sp.carrier_hz = p.son_carrier;
+                len = kc::sonified_ir(g, sp, s, h.data(), max_len, son_scratch.data(), order.data());
+            } else if (p.mapping == 2) {
                 kc::AdditiveParams a;
                 a.duration_s = p.spec_duration_s;
                 a.f_min = p.spec_fmin;
@@ -461,16 +477,18 @@ int main() {
                 if (ix >= 0 && iy >= 0 && ix < NX && iy < NY) {
                     // Where this cell lands in the impulse response.
                     std::vector<int> order(NY);
-                    kc::line_order(prm.mapping == 0 ? kc::LineOrder::Linear : kc::LineOrder::Centric,
-                                   NY, order.data());
+                    const bool centric = prm.mapping == 1 || (prm.mapping == 3 && prm.son_centric);
+                    kc::line_order(centric ? kc::LineOrder::Centric : kc::LineOrder::Linear, NY,
+                                   order.data());
+                    const int U = prm.mapping == 3 ? prm.son_stretch : 1;
                     int row = 0;
                     for (int m = 0; m < NY; ++m) if (order[m] == iy) row = m;
                     const float fs = (float)eng.sample_rate();
                     const float m = std::hypot(cv.re[iy * NX + ix], cv.im[iy * NX + ix]) / cv.peak;
-                    if (prm.mapping < 2)
+                    if (prm.mapping != 2)
                         ImGui::SetTooltip("kx %d  ky %d   %.1f dB\necho at %.2f ms", ix - NX / 2,
                                           iy - NY / 2, m > 0 ? 20 * std::log10(m) : -999.0f,
-                                          1000.0f * ((row * NX + ix) / fs) + prm.predelay_ms);
+                                          1000.0f * ((row * NX + ix) * U / fs) + prm.predelay_ms);
                     else {
                         const double t = (double)(NY - 1 - iy) / (NY - 1);
                         const double f = prm.spec_fmin * std::pow(prm.spec_fmax / prm.spec_fmin, t);
@@ -569,12 +587,31 @@ int main() {
         // ---------------- mapping
         if (ImGui::CollapsingHeader("K-space to impulse response", ImGuiTreeNodeFlags_DefaultOpen)) {
             const char* maps[] = {"Raster, linear order", "Raster, centric order",
-                                  "Spectrogram (additive)"};
-            ImGui::Combo("Mapping", &prm.mapping, maps, 3);
-            if (prm.mapping < 2) {
+                                  "Spectrogram (additive)", "Sonified (clip 5)"};
+            ImGui::Combo("Mapping", &prm.mapping, maps, 4);
+            if (prm.mapping == 3) {
+                ImGui::TextWrapped("Complex raster, magnitude companded, stretched, and moved "
+                                   "onto a carrier: y = Re{ s e^(j 2 pi fc t) }. Defaults match "
+                                   "clip 5 of the web page.");
+                ImGui::SliderFloat("Compander exponent", &prm.son_gamma, 0.05f, 1.0f, "%.2f");
+                ImGui::SliderInt("Stretch (x)", &prm.son_stretch, 1, 8);
+                ImGui::SliderFloat("Carrier (Hz)", &prm.son_carrier, 0.0f, 16000.0f, "%.0f");
+                ImGui::Checkbox("Centric line order", &prm.son_centric);
+                const float natural = (float)NX * NY * prm.son_stretch / eng.sample_rate();
+                ImGui::Text("Full length %.2f s, line rate %.1f Hz", natural,
+                            eng.sample_rate() / (float)(NX * prm.son_stretch));
+                ImGui::SliderFloat("Max length (s)", &prm.max_len_s, 0.05f, 10.0f, "%.2f");
+                if (ImGui::Button("Match clip 5")) {
+                    prm.son_gamma = 0.35f;
+                    prm.son_stretch = 4;
+                    prm.son_carrier = 5600.0f;
+                    prm.son_centric = false;
+                    prm.max_len_s = 10.0f;
+                }
+            } else if (prm.mapping < 2) {
                 ImGui::TextWrapped("Lines laid end to end, real part. One cell = one echo; "
                                    "each row is %.2f ms.", 1000.0 * NX / eng.sample_rate());
-                ImGui::SliderFloat("Max length (s)", &prm.max_len_s, 0.05f, 2.7f, "%.2f");
+                ImGui::SliderFloat("Max length (s)", &prm.max_len_s, 0.05f, 10.0f, "%.2f");
             } else {
                 ImGui::TextWrapped("x = time, y = pitch (log scale, low at the bottom). "
                                    "Horizontal strokes ring as tones.");
@@ -585,7 +622,6 @@ int main() {
                                    ImGuiSliderFlags_Logarithmic);
                 ImGui::Checkbox("Snap rows to semitones", &prm.spec_snap);
                 ImGui::SliderFloat("Row threshold", &prm.spec_threshold, 0.0f, 0.5f, "%.3f");
-                prm.max_len_s = prm.spec_duration_s + prm.predelay_ms / 1000.0f;
             }
             ImGui::SliderFloat("Decay (s, 0 = off)", &prm.decay_s, 0.0f, 3.0f, "%.2f");
             ImGui::SliderFloat("Pre-delay (ms)", &prm.predelay_ms, 0.0f, 250.0f, "%.0f");

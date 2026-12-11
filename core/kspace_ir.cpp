@@ -77,6 +77,98 @@ int raster_ir(const KGrid& g, LineOrder o, const ShapeParams& s, float* out, int
     return shape_ir(out, n, max_len, s);
 }
 
+int sonified_scratch_floats(const KGrid& g) { return 2 * g.nx * g.ny; }
+
+int sonified_ir(const KGrid& g, const SonifyParams& p, const ShapeParams& s, float* out,
+                int max_len, float* scratch, int* order) {
+    const int L = g.nx * g.ny;
+    float* ar = scratch;      // raster, real
+    float* ai = scratch + L;  // raster, imaginary
+    line_order(p.order, g.ny, order);
+    int n = 0;
+    for (int m = 0; m < g.ny; ++m) {
+        const std::size_t row = (std::size_t)order[m] * g.nx;
+        for (int kx = 0; kx < g.nx; ++kx, ++n) {
+            ar[n] = g.re[row + kx];
+            ai[n] = g.im[row + kx];
+        }
+    }
+    // Compand.
+    float mmax = 0.0f;
+    for (int i = 0; i < L; ++i) {
+        const float m = std::sqrt(ar[i] * ar[i] + ai[i] * ai[i]);
+        if (m > mmax) mmax = m;
+    }
+    if (mmax > 0.0f && p.gamma != 1.0f) {
+        for (int i = 0; i < L; ++i) {
+            const float m = std::sqrt(ar[i] * ar[i] + ai[i] * ai[i]);
+            if (m <= 0.0f) continue;
+            const float k = std::pow(m / mmax, p.gamma) / m;  // new |s| / old |s|
+            ar[i] *= k;
+            ai[i] *= k;
+        }
+    }
+    // Upsample by U with a Blackman-windowed sinc, 16 input samples per side:
+    //   s_U[j] = sum_i s[i] sinc(j/U - i) w(j/U - i)
+    // The kernel depends only on the phase j mod U, so it is tabulated once.
+    const int U = p.stretch < 1 ? 1 : (p.stretch > 8 ? 8 : p.stretch);
+    const int Q = 16;
+    float kern[8][2 * 16];
+    for (int ph = 0; ph < U; ++ph) {
+        const double frac = (double)ph / U;
+        for (int t = -Q + 1; t <= Q; ++t) {
+            const double x = (double)t - frac;
+            double v;
+            if (std::fabs(x) < 1e-12) {
+                v = 1.0;
+            } else {
+                const double sinc = std::sin(kPi * x) / (kPi * x);
+                const double u = (x + Q) / (2.0 * Q);  // 0..1 across the window
+                const double win = 0.42 - 0.5 * std::cos(2.0 * kPi * u) + 0.08 * std::cos(4.0 * kPi * u);
+                v = sinc * win;
+            }
+            kern[ph][t + Q - 1] = (float)v;
+        }
+    }
+    int len = L * U;
+    if (len > max_len) len = max_len;
+    const double w = 2.0 * kPi * p.carrier_hz / s.fs;
+    const double cw = std::cos(w), sw = std::sin(w);
+    double cph = 1.0, sph = 0.0;  // running carrier phasor, renormalised
+    for (int j = 0; j < len; ++j) {
+        const int i0 = j / U;
+        const int ph = j % U;
+        float sr, si;
+        if (ph == 0) {
+            sr = ar[i0];
+            si = ai[i0];
+        } else {
+            float accr = 0.0f, acci = 0.0f;
+            const float* k = kern[ph];
+            for (int t = -Q + 1; t <= Q; ++t) {
+                const int i = i0 + t;
+                if (i < 0 || i >= L) continue;
+                accr += ar[i] * k[t + Q - 1];
+                acci += ai[i] * k[t + Q - 1];
+            }
+            sr = accr;
+            si = acci;
+        }
+        // Carrier: Re{(sr + j si) e^{j w j}} = sr cos - si sin
+        out[j] = (float)(sr * cph - si * sph);
+        const double nc = cph * cw - sph * sw;
+        const double ns = sph * cw + cph * sw;
+        cph = nc;
+        sph = ns;
+        if ((j & 1023) == 1023) {  // keep |phasor| = 1
+            const double r = 1.0 / std::sqrt(cph * cph + sph * sph);
+            cph *= r;
+            sph *= r;
+        }
+    }
+    return shape_ir(out, len, max_len, s);
+}
+
 int additive_ir(const KGrid& g, const AdditiveParams& a, const ShapeParams& s, float* out,
                 int max_len) {
     int len = (int)(a.duration_s * s.fs);

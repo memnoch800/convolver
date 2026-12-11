@@ -30,7 +30,7 @@ public:
         bool use_file = false;    // play a file instead of the capture device
         std::string file_path;
         int input_channel = -1;   // -1 = average all capture channels
-        int max_ir_samples = 1 << 17;
+        int max_ir_samples = 1 << 19;  // 10.9 s at 48 kHz
     };
 
     // Stops any running device, reallocates, starts. Returns false and fills
