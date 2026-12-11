@@ -23,6 +23,20 @@
 
 namespace kcui {
 
+Coverage coverage(const Params& p, float fs, float bpm) {
+    Coverage c;
+    if (p.mapping == 2) return c;
+    c.spacing = p.spacing(fs, bpm);
+    const int cells = p.cells_per_row() * p.cells_per_row();  // square grid of cells
+    const int U = p.mapping == 3 ? std::clamp(p.son_stretch, 1, 8) : 1;
+    const double span = (double)kc::raster_span(cells, c.spacing, U);
+    const double pre = p.predelay_ms / 1000.0 * fs;
+    const double cap = std::min((double)p.max_len_s * fs, (double)kMaxIr) - pre;
+    c.covers_s = span / fs;
+    c.cut_s = std::max(0.0, span - std::max(0.0, cap)) / fs;
+    return c;
+}
+
 // ---------------------------------------------------------------- IrWorker
 IrWorker::IrWorker(Sink sink) : sink_(std::move(sink)) {
     th_ = std::thread([this] { run(); });
@@ -37,10 +51,12 @@ IrWorker::~IrWorker() {
     th_.join();
 }
 
-void IrWorker::post(const Canvas& c, const Params& p, float fs) {
+void IrWorker::post(const std::vector<float>& re, const std::vector<float>& im, const Params& p,
+                    float fs) {
     {
         std::lock_guard<std::mutex> l(mu_);
-        job_c_ = c;
+        job_re_ = re;
+        job_im_ = im;
         job_p_ = p;
         job_fs_ = fs;
         pending_ = true;
@@ -69,20 +85,30 @@ int IrWorker::last_fs() {
 void IrWorker::run() {
     std::vector<int> order(NY);
     std::vector<float> son_scratch(2 * NX * NY);
+    std::vector<float> re, im;
+    Params p;
+    float fs = 48000.0f, built_bpm = 0.0f;
+    bool have_job = false;
     for (;;) {
-        Canvas c;
-        Params p;
-        float fs;
-        bool build;
+        bool build = false;
         {
             std::unique_lock<std::mutex> l(mu_);
-            cv_.wait(l, [this] { return pending_ || resend_ || quit_; });
+            cv_.wait_for(l, std::chrono::milliseconds(100),
+                         [this] { return pending_ || resend_ || quit_; });
             if (quit_) return;
-            build = pending_;
-            if (build) {
-                c = job_c_;
+            if (pending_) {
+                re = job_re_;
+                im = job_im_;
                 p = job_p_;
                 fs = job_fs_;
+                have_job = true;
+                build = true;
+            } else if (!resend_) {
+                // Woken by the timeout: follow the host tempo if synced.
+                const float hb = host_bpm.load();
+                const float now = hb > 0.0f ? hb : p.bpm;
+                if (!have_job || !p.cell_sync || p.mapping == 2 || now == built_bpm) continue;
+                build = true;
             }
             pending_ = false;
             resend_ = false;
@@ -92,16 +118,18 @@ void IrWorker::run() {
             kc::KGrid g;
             g.nx = NX;
             g.ny = NY;
-            g.re = c.re.data();
-            g.im = c.im.data();
+            g.re = re.data();
+            g.im = im.data();
             kc::ShapeParams s;
             s.fs = fs;
             s.decay_s = p.decay_s;
             s.predelay_s = p.predelay_ms / 1000.0f;
+            const float hb = host_bpm.load();
+            built_bpm = hb > 0.0f ? hb : p.bpm;
             const float len_s =
                 p.mapping == 2 ? p.spec_duration_s + p.predelay_ms / 1000.0f : p.max_len_s;
-            const int max_len = std::max(1, (int)(len_s * fs));
-            h.assign((size_t)max_len + (size_t)(fs * 0.5f) + 8 * NX * NY, 0.0f);
+            const int max_len = std::clamp((int)(len_s * fs), 1, kMaxIr);
+            h.assign((size_t)max_len, 0.0f);
             int len;
             if (p.mapping == 3) {
                 kc::SonifyParams sp;
@@ -109,18 +137,17 @@ void IrWorker::run() {
                 sp.gamma = p.son_gamma;
                 sp.stretch = p.son_stretch;
                 sp.carrier_hz = p.son_carrier;
+                sp.samples_per_cell = p.spacing(fs, built_bpm);
+                sp.cells_per_row = p.cells_per_row();
                 len = kc::sonified_ir(g, sp, s, h.data(), max_len, son_scratch.data(), order.data());
             } else if (p.mapping == 2) {
-                kc::AdditiveParams a;
-                a.duration_s = p.spec_duration_s;
-                a.f_min = p.spec_fmin;
-                a.f_max = p.spec_fmax;
-                a.snap_semitones = p.spec_snap;
-                a.threshold = p.spec_threshold;
-                len = kc::additive_ir(g, a, s, h.data(), max_len);
+                len = kc::additive_ir(g, p.additive(), s, h.data(), max_len);
             } else {
-                len = kc::raster_ir(g, p.mapping == 0 ? kc::LineOrder::Linear : kc::LineOrder::Centric,
-                                    s, h.data(), max_len, order.data());
+                kc::RasterParams rp;
+                rp.order = p.mapping == 0 ? kc::LineOrder::Linear : kc::LineOrder::Centric;
+                rp.samples_per_cell = p.spacing(fs, built_bpm);
+                rp.cells_per_row = p.cells_per_row();
+                len = kc::raster_ir(g, rp, s, h.data(), max_len, order.data());
             }
             h.resize(std::max(len, 1));
             std::lock_guard<std::mutex> l(res_mu_);
@@ -143,16 +170,25 @@ void IrWorker::run() {
 }
 
 // ---------------------------------------------------------------- helpers
-static void kspace_pixels(const Canvas& c, float floor_db, std::vector<unsigned char>& px) {
+// Composite magnitude in dB: teal for the background, amber where the
+// paint layer dominates.
+static void kspace_pixels(const Canvas& c, float b, float floor_db, std::vector<unsigned char>& px) {
     px.resize((size_t)NX * NY * 4);
     for (int i = 0; i < NX * NY; ++i) {
-        const float m = std::hypot(c.re[i], c.im[i]) / c.peak;
+        const float br = b * c.bg_re[i], bi = b * c.bg_im[i];
+        const float m = std::hypot(br + c.pt_re[i], bi + c.pt_im[i]) / c.peak;
         const float db = m > 0.0f ? 20.0f * std::log10(m) : -1000.0f;
         const float v = std::clamp(1.0f + db / floor_db, 0.0f, 1.0f);
-        // black -> teal -> white
-        px[4 * i + 0] = (unsigned char)(255 * std::clamp(2.0f * v - 1.0f, 0.0f, 1.0f));
-        px[4 * i + 1] = (unsigned char)(255 * std::clamp(1.6f * v, 0.0f, 1.0f));
-        px[4 * i + 2] = (unsigned char)(255 * std::clamp(1.3f * v, 0.0f, 1.0f));
+        const bool paint = std::hypot(c.pt_re[i], c.pt_im[i]) > std::hypot(br, bi);
+        if (paint) {  // black -> amber -> white
+            px[4 * i + 0] = (unsigned char)(255 * std::clamp(1.6f * v, 0.0f, 1.0f));
+            px[4 * i + 1] = (unsigned char)(255 * std::clamp(1.3f * v - 0.1f, 0.0f, 1.0f));
+            px[4 * i + 2] = (unsigned char)(255 * std::clamp(2.0f * v - 1.0f, 0.0f, 1.0f));
+        } else {  // black -> teal -> white
+            px[4 * i + 0] = (unsigned char)(255 * std::clamp(2.0f * v - 1.0f, 0.0f, 1.0f));
+            px[4 * i + 1] = (unsigned char)(255 * std::clamp(1.6f * v, 0.0f, 1.0f));
+            px[4 * i + 2] = (unsigned char)(255 * std::clamp(1.3f * v, 0.0f, 1.0f));
+        }
         px[4 * i + 3] = 255;
     }
 }
@@ -193,6 +229,21 @@ static bool ends_with(std::string s, const char* e) {
     return s.size() >= t.size() && s.compare(s.size() - t.size(), t.size(), t) == 0;
 }
 
+static std::string note_name(double f) {
+    static const char* names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    const int midi = (int)std::lround(69.0 + 12.0 * std::log2(f / 440.0));
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%s%d", names[((midi % 12) + 12) % 12], midi / 12 - 1);
+    return buf;
+}
+
+static std::string hz_label(double f) {
+    char buf[16];
+    if (f >= 1000.0) std::snprintf(buf, sizeof buf, "%.1fk", f / 1000.0);
+    else std::snprintf(buf, sizeof buf, "%.0f", f);
+    return buf;
+}
+
 // ---------------------------------------------------------------- Painter
 Painter::Painter(IrWorker::Sink sink) : worker_(std::move(sink)) {
     img_mem_.assign(4 << 20, 0);
@@ -230,11 +281,8 @@ bool Painter::load_cfl_path(const std::string& path) {
         return false;
     }
     m_.push_undo();
-    m_.cv.re = r;
-    m_.cv.im = i;
-    m_.cv.set_peak();
-    m_.touch();
-    message = "loaded k-space (" + std::to_string(info.coils) + " coil(s))";
+    m_.set_background(r, i);
+    message = "loaded k-space as the background (" + std::to_string(info.coils) + " coil(s))";
     return true;
 }
 
@@ -287,18 +335,22 @@ bool Painter::deserialize(const std::uint8_t* data, std::size_t size) {
 }
 
 void Painter::update(float fs) {
-    if (view_version_ != m_.version() && gl_ready_) {
-        kspace_pixels(m_.cv, m_.brush.floor_db, px_);
+    m_.host_bpm = worker_.host_bpm.load();
+    const float b = m_.prm.background_gain();
+    if ((view_version_ != m_.version() || b != posted_bg_) && gl_ready_) {
+        kspace_pixels(m_.cv, b, m_.brush.floor_db, px_);
         upload(tex_k_, px_);
+        m_.cv.composite(b, comp_re_, comp_im_);
         kc::KGrid g;
         g.nx = NX;
         g.ny = NY;
-        g.re = m_.cv.re.data();
-        g.im = m_.cv.im.data();
+        g.re = comp_re_.data();
+        g.im = comp_im_.data();
         recon_.reconstruct(g, mag_.data());
         image_pixels(mag_, px_);
         upload(tex_i_, px_);
         view_version_ = m_.version();
+        posted_bg_ = b;
     }
     const auto now = std::chrono::steady_clock::now();
     const bool changed = force_post_ || posted_version_ != m_.version() || m_.prm != posted_prm_;
@@ -307,11 +359,23 @@ void Painter::update(float fs) {
 }
 
 void Painter::post_now(float fs) {
-    worker_.post(m_.cv, m_.prm, fs);
+    m_.cv.composite(m_.prm.background_gain(), comp_re_, comp_im_);
+    worker_.post(comp_re_, comp_im_, m_.prm, fs);
     posted_prm_ = m_.prm;
     posted_version_ = m_.version();
     force_post_ = false;
     last_post_ = std::chrono::steady_clock::now();
+}
+
+void Painter::zoom_about(float u, float v, float nz) {
+    nz = std::clamp(nz, 1.0f, 16.0f);
+    // Keep (u, v) under the cursor: offset from the centre scales by z / nz.
+    view_u_ = u + (view_u_ - u) * zoom_ / nz;
+    view_v_ = v + (view_v_ - v) * zoom_ / nz;
+    zoom_ = nz;
+    const float h = 0.5f / zoom_;
+    view_u_ = std::clamp(view_u_, h, 1.0f - h);
+    view_v_ = std::clamp(view_v_, h, 1.0f - h);
 }
 
 void Painter::draw_views(float fs, float width, float height) {
@@ -332,52 +396,22 @@ void Painter::draw_views(float fs, float width, float height) {
     if (ImGui::Button("Redo")) redo();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::TextDisabled("left: paint   right: erase   Ctrl+Z / Ctrl+Y: undo / redo");
+    ImGui::BeginDisabled(zoom_ == 1.0f);
+    if (ImGui::Button("Fit")) {
+        zoom_ = 1.0f;
+        view_u_ = view_v_ = 0.5f;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::Text("%.1fx", zoom_);
+    ImGui::SameLine();
+    ImGui::TextDisabled("  left: paint  right: erase  wheel: zoom  middle / space+drag: pan");
 
     // ---- k-space canvas
     if (L.x_off > 0) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + L.x_off);
     ImGui::BeginGroup();
-    ImGui::TextUnformatted("k-space");
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    ImGui::Image((ImTextureID)(intptr_t)tex_k_, ImVec2(side, side));
-    ImGui::SetCursorScreenPos(p0);
-    ImGui::InvisibleButton("canvas", ImVec2(side, side),
-                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
-    const bool hovered = ImGui::IsItemHovered();
-    const ImVec2 mp = ImGui::GetIO().MousePos;
-    const float gx = (mp.x - p0.x) / side * NX, gy = (mp.y - p0.y) / side * NY;
-    const bool lmb = ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
-    const bool rmb = ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Right);
-    if ((lmb || rmb) && !m_.in_stroke()) m_.stroke_begin(gx, gy, rmb || brush_mode_ == 1);
-    else if (lmb || rmb) m_.stroke_to(gx, gy);
-    else if (m_.in_stroke()) m_.stroke_end();
-    if (hovered) {
-        ImGui::GetWindowDrawList()->AddCircle(mp, m_.brush.radius / NX * side,
-                                              IM_COL32(255, 255, 255, 160), 32, 1.5f);
-        const int ix = (int)gx, iy = (int)gy;
-        if (ix >= 0 && iy >= 0 && ix < NX && iy < NY) {
-            const Canvas& cv = m_.cv;
-            const Params& prm = m_.prm;
-            const float m = std::hypot(cv.re[iy * NX + ix], cv.im[iy * NX + ix]) / cv.peak;
-            const float db = m > 0 ? 20 * std::log10(m) : -999.0f;
-            if (prm.mapping != 2) {
-                const bool centric = prm.mapping == 1 || (prm.mapping == 3 && prm.son_centric);
-                std::vector<int> order(NY);
-                kc::line_order(centric ? kc::LineOrder::Centric : kc::LineOrder::Linear, NY,
-                               order.data());
-                int row = 0;
-                for (int k = 0; k < NY; ++k) if (order[k] == iy) row = k;
-                const int U = prm.mapping == 3 ? prm.son_stretch : 1;
-                ImGui::SetTooltip("kx %d  ky %d   %.1f dB\necho at %.2f ms", ix - NX / 2, iy - NY / 2,
-                                  db, 1000.0f * ((row * NX + ix) * U / fs) + prm.predelay_ms);
-            } else {
-                const double t = (double)(NY - 1 - iy) / (NY - 1);
-                const double f = prm.spec_fmin * std::pow(prm.spec_fmax / prm.spec_fmin, t);
-                ImGui::SetTooltip("%.1f Hz at %.2f s   %.1f dB", f,
-                                  (double)ix / (NX - 1) * prm.spec_duration_s, db);
-            }
-        }
-    }
+    ImGui::TextUnformatted(m_.prm.mapping == 2 ? "k-space  (x: time, y: pitch)" : "k-space");
+    draw_canvas(fs, side);
     ImGui::EndGroup();
     ImGui::SameLine();
     // ---- reconstructed image
@@ -404,6 +438,225 @@ void Painter::draw_views(float fs, float width, float height) {
                             std::max(80.0f, ImGui::GetContentRegionAvail().y)));
 }
 
+void Painter::draw_canvas(float fs, float side) {
+    ImGuiIO& io = ImGui::GetIO();
+    const float h = 0.5f / zoom_;
+    const float u0 = view_u_ - h, v0 = view_v_ - h;
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::Image((ImTextureID)(intptr_t)tex_k_, ImVec2(side, side), ImVec2(u0, v0),
+                 ImVec2(u0 + 2 * h, v0 + 2 * h));
+    ImGui::SetCursorScreenPos(p0);
+    ImGui::InvisibleButton("canvas", ImVec2(side, side),
+                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
+                               ImGuiButtonFlags_MouseButtonMiddle);
+    const bool hovered = ImGui::IsItemHovered();
+    const bool active = ImGui::IsItemActive();
+    const ImVec2 mp = io.MousePos;
+    // Texture coordinates under the mouse, and canvas coordinates with
+    // cell centres on integers.
+    const float mu = u0 + (mp.x - p0.x) / side * 2 * h, mv = v0 + (mp.y - p0.y) / side * 2 * h;
+    const float gx = mu * NX - 0.5f, gy = mv * NY - 0.5f;
+
+    // ---- zoom and pan
+    if (hovered && io.MouseWheel != 0.0f) zoom_about(mu, mv, zoom_ * std::pow(1.25f, io.MouseWheel));
+    const bool space = ImGui::IsKeyDown(ImGuiKey_Space) && !io.WantTextInput;
+    if (active && (ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
+                   (space && ImGui::IsMouseDown(ImGuiMouseButton_Left)) || panning_)) {
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Middle) || ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            panning_ = true;
+            view_u_ -= io.MouseDelta.x / side * 2 * h;
+            view_v_ -= io.MouseDelta.y / side * 2 * h;
+            view_u_ = std::clamp(view_u_, h, 1.0f - h);
+            view_v_ = std::clamp(view_v_, h, 1.0f - h);
+        }
+    }
+    if (!active) panning_ = false;
+
+    // ---- painting
+    const bool lmb = active && !panning_ && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    const bool rmb = active && !panning_ && ImGui::IsMouseDown(ImGuiMouseButton_Right);
+    const bool pencil = m_.brush.tool == kToolPencil && !rmb && brush_mode_ == 0;
+    if (pencil) {
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !space) m_.pencil_click(gx, gy);
+        if (m_.in_stroke()) m_.stroke_end();
+    } else if ((lmb || rmb) && !m_.in_stroke()) {
+        m_.stroke_begin(gx, gy, rmb || brush_mode_ == 1);
+    } else if (lmb || rmb) {
+        m_.stroke_to(gx, gy);
+    } else if (m_.in_stroke()) {
+        m_.stroke_end();
+    }
+
+    draw_overlay(p0.x, p0.y, side);
+
+    // ---- brush outline and tooltip
+    if (!hovered) return;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float cell_px = side * zoom_ / NX;
+    if (pencil) {
+        const int b = m_.prm.mapping == 2 ? 1 : m_.cell_size();
+        const float cx = std::floor((gx + 0.5f) / b) * b, cy = std::floor((gy + 0.5f) / b) * b;
+        const ImVec2 a(p0.x + (cx / NX - u0) / (2 * h) * side, p0.y + (cy / NY - v0) / (2 * h) * side);
+        dl->AddRect(a, ImVec2(a.x + b * cell_px, a.y + b * cell_px), IM_COL32(255, 255, 255, 200));
+    } else {
+        dl->AddCircle(mp, std::max(2.0f, m_.brush.radius * cell_px), IM_COL32(255, 255, 255, 160), 32,
+                      1.5f);
+    }
+    const int ix = (int)std::lround(gx), iy = (int)std::lround(gy);
+    if (ix < 0 || iy < 0 || ix >= NX || iy >= NY) return;
+    const Canvas& cv = m_.cv;
+    const Params& prm = m_.prm;
+    const float bg = prm.background_gain();
+    const int i = iy * NX + ix;
+    const float m = std::hypot(bg * cv.bg_re[i] + cv.pt_re[i], bg * cv.bg_im[i] + cv.pt_im[i]) / cv.peak;
+    const float db = m > 0 ? 20 * std::log10(m) : -999.0f;
+    if (prm.mapping != 2) {
+        const int b = m_.cell_size();
+        const double t = m_.cell_time_s(ix / b, iy / b, fs);
+        ImGui::SetTooltip("kx %d  ky %d   %.1f dB\necho at %.2f ms (%.2f beats)", ix - NX / 2,
+                          iy - NY / 2, db, 1000.0 * t, t * m_.bpm() / 60.0);
+    } else {
+        const double f = kc::additive_row_freq(prm.additive(), NY, iy);
+        const double t = (double)ix / (NX - 1) * prm.spec_duration_s;
+        ImGui::SetTooltip("%.1f Hz (%s) at %.3f s (beat %.2f)   %.1f dB", f, note_name(f).c_str(), t,
+                          t * m_.bpm() / 60.0, db);
+    }
+}
+
+// Grid lines from 4x zoom, the cell grid, and the spectrogram's pitch
+// labels and beat lines.
+void Painter::draw_overlay(float p0x, float p0y, float side) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PushClipRect(ImVec2(p0x, p0y), ImVec2(p0x + side, p0y + side), true);
+    const float h = 0.5f / zoom_;
+    const float u0 = view_u_ - h, v0 = view_v_ - h;
+    const float cell_px = side * zoom_ / NX;
+    auto sx = [&](float x) { return p0x + (x / NX - u0) * zoom_ * side; };  // canvas edge x -> screen
+    auto sy = [&](float y) { return p0y + (y / NY - v0) * zoom_ * side; };
+    const int x_lo = std::max(0, (int)(u0 * NX)), x_hi = std::min(NX, (int)std::ceil((u0 + 2 * h) * NX));
+    const int y_lo = std::max(0, (int)(v0 * NY)), y_hi = std::min(NY, (int)std::ceil((v0 + 2 * h) * NY));
+    if (zoom_ >= 4.0f) {
+        const ImU32 c = IM_COL32(255, 255, 255, 28);
+        for (int x = x_lo; x <= x_hi; ++x) dl->AddLine(ImVec2(sx((float)x), p0y), ImVec2(sx((float)x), p0y + side), c);
+        for (int y = y_lo; y <= y_hi; ++y) dl->AddLine(ImVec2(p0x, sy((float)y)), ImVec2(p0x + side, sy((float)y)), c);
+    }
+    const Params& prm = m_.prm;
+    if (prm.mapping != 2 && m_.cell_size() > 1 && m_.cell_size() * cell_px >= 6.0f) {
+        const int b = m_.cell_size();
+        const ImU32 c = IM_COL32(255, 210, 120, 60);
+        for (int x = (x_lo / b) * b; x <= x_hi; x += b) dl->AddLine(ImVec2(sx((float)x), p0y), ImVec2(sx((float)x), p0y + side), c);
+        for (int y = (y_lo / b) * b; y <= y_hi; y += b) dl->AddLine(ImVec2(p0x, sy((float)y)), ImVec2(p0x + side, sy((float)y)), c);
+    }
+    if (prm.mapping == 2) {
+        // Beat lines (bars brighter); skip beats when they crowd.
+        const float beat_px = (m_.beat_x(1.0) - m_.beat_x(0.0)) * cell_px;
+        const int every = beat_px >= 5.0f ? 1 : (beat_px * 4 >= 5.0f ? 4 : 0);
+        if (every > 0) {
+            for (int b = 0;; b += every) {
+                const float x = m_.beat_x(b);
+                if (x > NX - 1) break;
+                const float px = sx(x + 0.5f);
+                const bool bar = b % 4 == 0;
+                dl->AddLine(ImVec2(px, p0y), ImVec2(px, p0y + side),
+                            bar ? IM_COL32(255, 210, 120, 110) : IM_COL32(255, 210, 120, 45));
+            }
+        }
+        // Row labels: Hz, or note names when rows snap to semitones.
+        const kc::AdditiveParams a = prm.additive();
+        const int step = std::max(1, (int)std::ceil(18.0f / cell_px));
+        for (int y = y_lo - y_lo % step; y < y_hi; y += step) {
+            const double f = kc::additive_row_freq(a, NY, y);
+            const std::string s = prm.spec_snap ? note_name(f) : hz_label(f);
+            const float py = sy(y + 0.5f);
+            dl->AddLine(ImVec2(p0x, py), ImVec2(p0x + 5, py), IM_COL32(255, 255, 255, 140));
+            const ImVec2 ts = ImGui::CalcTextSize(s.c_str());
+            dl->AddRectFilled(ImVec2(p0x + 6, py - ts.y * 0.5f), ImVec2(p0x + 8 + ts.x, py + ts.y * 0.5f),
+                              IM_COL32(0, 0, 0, 140));
+            dl->AddText(ImVec2(p0x + 7, py - ts.y * 0.5f), IM_COL32(255, 255, 255, 200), s.c_str());
+        }
+    }
+    dl->PopClipRect();
+}
+
+void Painter::draw_echo_list(float fs) {
+    const float bpm = m_.bpm();
+    if (events_version_ != m_.version() || events_prm_ != m_.prm || events_fs_ != fs ||
+        events_bpm_ != bpm) {
+        events_ = m_.events(fs, 500);
+        events_version_ = m_.version();
+        events_prm_ = m_.prm;
+        events_fs_ = fs;
+        events_bpm_ = bpm;
+    }
+    const bool spec = m_.prm.mapping == 2;
+    ImGui::Text("%d event(s)%s", (int)events_.size(),
+                events_.size() >= 500 ? " (the 500 strongest)" : "");
+    if (events_.empty()) {
+        ImGui::TextDisabled("Paint to add events; Enter applies an edit.");
+        return;
+    }
+    const ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
+                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp;
+    if (!ImGui::BeginTable("events", spec ? 5 : 4, tf, ImVec2(0, 220))) return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("ms");
+    ImGui::TableSetupColumn("beats");
+    if (spec) ImGui::TableSetupColumn("Hz");
+    ImGui::TableSetupColumn("dB");
+    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
+    ImGui::TableHeadersRow();
+    const ImGuiInputTextFlags enter = ImGuiInputTextFlags_EnterReturnsTrue;
+    ImGuiListClipper clip;
+    clip.Begin((int)events_.size());
+    bool edited = false;
+    while (clip.Step() && !edited) {
+        for (int r = clip.DisplayStart; r < clip.DisplayEnd && !edited; ++r) {
+            const Event e = events_[r];
+            ImGui::PushID(r);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1);
+            double ms = e.time_s * 1000.0;
+            if (ImGui::InputDouble("##t", &ms, 0, 0, "%.2f", enter)) {
+                m_.event_set_time(e, ms / 1000.0, fs);
+                edited = true;
+            }
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1);
+            double beats = e.beats;
+            if (ImGui::InputDouble("##b", &beats, 0, 0, "%.3f", enter)) {
+                m_.event_set_time(e, beats * 60.0 / bpm, fs);
+                edited = true;
+            }
+            if (spec) {
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-1);
+                double f = e.freq;
+                if (ImGui::InputDouble("##f", &f, 0, 0, "%.1f", enter)) {
+                    m_.event_set_freq(e, f);
+                    edited = true;
+                }
+            }
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1);
+            float db = e.level_db;
+            if (ImGui::InputFloat("##l", &db, 0, 0, "%.1f", enter)) {
+                m_.event_set_level(e, std::min(db, 20.0f));
+                edited = true;
+            }
+            ImGui::TableNextColumn();
+            if (ImGui::SmallButton("x")) {
+                m_.event_delete(e);
+                edited = true;
+            }
+            ImGui::SetItemTooltip("Erase this event");
+            ImGui::PopID();
+        }
+    }
+    clip.End();
+    ImGui::EndTable();
+}
+
 void Painter::draw_panels(float fs) {
     Params& prm = m_.prm;
     Brush& br = m_.brush;
@@ -418,20 +671,18 @@ void Painter::draw_panels(float fs) {
             ImGui::SliderInt("Stretch (x)", &prm.son_stretch, 1, 8);
             ImGui::SliderFloat("Carrier (Hz)", &prm.son_carrier, 0.0f, 16000.0f, "%.0f");
             ImGui::Checkbox("Centric line order", &prm.son_centric);
-            ImGui::Text("Full length %.2f s, line rate %.1f Hz",
-                        (float)NX * NY * prm.son_stretch / fs, fs / (float)(NX * prm.son_stretch));
-            ImGui::SliderFloat("Max length (s)", &prm.max_len_s, 0.05f, 10.0f, "%.2f");
             if (ImGui::Button("Match clip 5")) {
                 prm.son_gamma = 0.35f;
                 prm.son_stretch = 4;
                 prm.son_carrier = 5600.0f;
                 prm.son_centric = false;
                 prm.max_len_s = 10.0f;
+                prm.cell_sync = false;
+                prm.cell_samples = 1.0f;
+                prm.cell_grid = kNumCellGrids - 1;
             }
         } else if (prm.mapping < 2) {
-            ImGui::TextWrapped("Lines laid end to end, real part. One cell = one echo; each row is "
-                               "%.2f ms.", 1000.0 * NX / fs);
-            ImGui::SliderFloat("Max length (s)", &prm.max_len_s, 0.05f, 10.0f, "%.2f");
+            ImGui::TextWrapped("Lines laid end to end, real part. One cell = one echo.");
         } else {
             ImGui::TextWrapped("x = time, y = pitch (log scale, low at the bottom). Horizontal "
                                "strokes ring as tones.");
@@ -442,6 +693,38 @@ void Painter::draw_panels(float fs) {
                                ImGuiSliderFlags_Logarithmic);
             ImGui::Checkbox("Snap rows to semitones", &prm.spec_snap);
             ImGui::SliderFloat("Row threshold", &prm.spec_threshold, 0.0f, 0.5f, "%.3f");
+            if (m_.host_bpm > 0.0f) ImGui::Text("Beat grid: host tempo %.1f BPM", m_.host_bpm);
+            else ImGui::InputFloat("Tempo (BPM)", &prm.bpm, 1.0f, 10.0f, "%.1f");
+            ImGui::Checkbox("Snap strokes to beats", &br.snap_beats);
+        }
+        if (prm.mapping != 2) {
+            // Cell spacing and grid.
+            int g = prm.cell_grid;
+            const char* grids[] = {"16", "32", "64", "128", "256"};
+            if (ImGui::Combo("Cells per row", &g, grids, kNumCellGrids)) prm.cell_grid = g;
+            ImGui::SetItemTooltip("A coarse grid with wide spacing reads as a step sequencer:\n"
+                                  "each cell is one step, rows follow each other.");
+            ImGui::Checkbox("Sync spacing to tempo", &prm.cell_sync);
+            if (prm.cell_sync) {
+                ImGui::Combo("Cell = note", &prm.cell_note, kCellNoteNames, kNumCellNotes);
+                if (m_.host_bpm > 0.0f) ImGui::Text("Host tempo %.1f BPM", m_.host_bpm);
+                else ImGui::InputFloat("Tempo (BPM)", &prm.bpm, 1.0f, 10.0f, "%.1f");
+                prm.bpm = std::clamp(prm.bpm, 20.0f, 400.0f);
+            } else {
+                ImGui::SliderFloat("Cell spacing", &prm.cell_samples, 1.0f, std::max(2.0f, 0.1f * fs),
+                                   "%.0f samples", ImGuiSliderFlags_Logarithmic);
+                ImGui::SetItemTooltip("Samples between neighbouring cells (1 = the plain raster).");
+            }
+            const Coverage c = coverage(prm, fs, m_.bpm());
+            const int U = prm.mapping == 3 ? prm.son_stretch : 1;
+            ImGui::Text("One cell = %.3f ms, one row = %.1f ms", 1000.0 * c.spacing * U / fs,
+                        1000.0 * c.spacing * U * prm.cells_per_row() / fs);
+            if (c.cut_s > 0.0)
+                ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.4f, 1.0f), "Canvas covers %.2f s, last %.2f s cut",
+                                   c.covers_s, c.cut_s);
+            else
+                ImGui::Text("Canvas covers %.2f s", c.covers_s);
+            ImGui::SliderFloat("Max length (s)", &prm.max_len_s, 0.05f, 10.0f, "%.2f");
         }
         ImGui::SliderFloat("Decay (s, 0 = off)", &prm.decay_s, 0.0f, 3.0f, "%.2f");
         ImGui::SliderFloat("Pre-delay (ms)", &prm.predelay_ms, 0.0f, 250.0f, "%.0f");
@@ -451,13 +734,42 @@ void Painter::draw_panels(float fs) {
             if (ImGui::Button("Apply")) post_now(fs);
         }
     }
+    if (ImGui::CollapsingHeader("Layers", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::BeginDisabled(prm.painted_only);
+        ImGui::SliderFloat("Background level", &prm.bg_level, 0.0f, 1.0f, "%.2f");
+        ImGui::EndDisabled();
+        ImGui::Checkbox("Painted only", &prm.painted_only);
+        ImGui::SetItemTooltip("Hear only the paint layer (background level 0).");
+        ImGui::SameLine();
+        ImGui::Checkbox("Erase background too", &br.erase_bg);
+        if (ImGui::Button("Clear paint")) {
+            m_.push_undo();
+            m_.clear_paint();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Clear all")) {
+            m_.push_undo();
+            m_.clear_all();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Phantom background")) {
+            m_.push_undo();
+            m_.load_phantom();
+        }
+    }
     if (ImGui::CollapsingHeader("Brush", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const char* tools[] = {"Round", "Pencil"};
+        ImGui::Combo("Tool", &br.tool, tools, kToolCount);
         ImGui::RadioButton("Paint", &brush_mode_, 0);
         ImGui::SameLine();
         ImGui::RadioButton("Erase", &brush_mode_, 1);
-        ImGui::SliderFloat("Radius (cells)", &br.radius, 0.5f, 40.0f, "%.1f");
-        ImGui::SliderFloat("Strength", &br.strength, 0.01f, 1.0f, "%.2f");
-        ImGui::SetItemTooltip("Applied once per stroke to each cell, however long you hold.");
+        if (br.tool == kToolPencil) {
+            ImGui::TextWrapped("One cell at the exact paint level; click a painted cell to remove it.");
+        } else {
+            ImGui::SliderFloat("Radius (cells)", &br.radius, 0.5f, 40.0f, "%.1f");
+            ImGui::SliderFloat("Strength", &br.strength, 0.01f, 1.0f, "%.2f");
+            ImGui::SetItemTooltip("Applied once per stroke to each cell, however long you hold.");
+        }
         ImGui::SliderFloat("Paint level (dB)", &br.level_db, -80.0f, 0.0f, "%.0f");
         ImGui::Checkbox("Hard edge", &br.hard);
         ImGui::SameLine();
@@ -466,23 +778,16 @@ void Painter::draw_panels(float fs) {
         if (ImGui::SliderFloat("Display floor (dB)", &br.floor_db, 20.0f, 140.0f, "%.0f"))
             m_.touch();
     }
-    if (ImGui::CollapsingHeader("Canvas", ImGuiTreeNodeFlags_DefaultOpen)) {
-        if (ImGui::Button("Clear")) {
-            m_.push_undo();
-            m_.clear();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Phantom")) {
-            m_.push_undo();
-            m_.load_phantom();
-        }
+    if (ImGui::CollapsingHeader("Echo list (paint layer)")) draw_echo_list(fs);
+    if (ImGui::CollapsingHeader("Files", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::InputText("K-space file", cfl_path_, sizeof cfl_path_);
         ImGui::InputInt("Coil", &cfl_coil_);
-        if (ImGui::Button("Load .cfl")) load_cfl_path(cfl_path_);
+        if (ImGui::Button("Load .cfl as background")) load_cfl_path(cfl_path_);
         ImGui::InputText("Save as", save_path_, sizeof save_path_);
         if (ImGui::Button("Save canvas .cfl")) {
             std::string err;
-            message = save_cfl(save_path_, NX, NY, m_.cv.re, m_.cv.im, err) ? "saved canvas" : err;
+            m_.cv.composite(prm.background_gain(), comp_re_, comp_im_);
+            message = save_cfl(save_path_, NX, NY, comp_re_, comp_im_, err) ? "saved canvas" : err;
         }
         ImGui::InputText("IR file", wav_path_, sizeof wav_path_);
         if (ImGui::Button("Export impulse response .wav")) {

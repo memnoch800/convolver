@@ -203,6 +203,145 @@ static void test_raster() {
     CHECK(at == row * nx + kx, "centric position");
 }
 
+static void test_cell_spacing() {
+    std::printf("Cell spacing: one painted cell lands at n * D; spacing 1 is the old raster\n");
+    const int nx = 256, ny = 256;
+    Mem m(8 << 20);
+    KGrid g;
+    g.nx = nx; g.ny = ny;
+    g.re = m.arena.alloc<float>(nx * ny);
+    g.im = m.arena.alloc<float>(nx * ny);
+    std::vector<int> order(ny);
+    ShapeParams s;
+    s.normalize = false;
+    const int max_len = 1 << 19;
+    std::vector<float> h(max_len), ref(nx * ny);
+
+    // (1) D = 1, C = nx on a random grid equals the plain raster, as the
+    //     raster was computed before cell spacing existed.
+    auto rnd = noise(2 * nx * ny, 31);
+    for (int i = 0; i < nx * ny; ++i) { g.re[i] = rnd[i]; g.im[i] = rnd[nx * ny + i]; }
+    for (LineOrder o : {LineOrder::Linear, LineOrder::Centric}) {
+        line_order(o, ny, order.data());
+        for (int mm = 0, n = 0; mm < ny; ++mm)
+            for (int kx = 0; kx < nx; ++kx) ref[n++] = g.re[order[mm] * nx + kx];
+        RasterParams rp;
+        rp.order = o;
+        rp.samples_per_cell = 1.0;
+        int len = raster_ir(g, rp, s, h.data(), nx * ny, order.data());
+        double e = 0;
+        for (int n = 0; n < len; ++n) e = std::fmax(e, std::fabs(h[n] - ref[n]));
+        std::printf("  D = 1 (%s): length %d, max diff vs old raster %.1e\n",
+                    o == LineOrder::Linear ? "linear" : "centric", len, e);
+        CHECK(len == nx * ny && e == 0.0, "spacing 1 == raster");
+    }
+
+    // (2) single cells at (kx, ky) with several spacings and grids.
+    for (int i = 0; i < nx * ny; ++i) { g.re[i] = 0.0f; g.im[i] = 0.0f; }
+    struct C { int cells; double d; int cx, cy; LineOrder o; };
+    for (C c : {C{256, 7.0, 37, 5, LineOrder::Linear}, C{256, 2.5, 200, 3, LineOrder::Linear},
+                C{16, 6000.0, 3, 2, LineOrder::Linear}, C{16, 1500.0, 9, 11, LineOrder::Centric},
+                C{64, 333.3, 63, 1, LineOrder::Linear}}) {
+        const int b = nx / c.cells;
+        for (int i = 0; i < nx * ny; ++i) g.re[i] = 0.0f;
+        for (int y = c.cy * b; y < (c.cy + 1) * b; ++y)
+            for (int x = c.cx * b; x < (c.cx + 1) * b; ++x) g.r(x, y) = 0.5f;
+        RasterParams rp;
+        rp.order = c.o;
+        rp.samples_per_cell = c.d;
+        rp.cells_per_row = c.cells;
+        int len = raster_ir(g, rp, s, h.data(), max_len, order.data());
+        const int rows = ny / b;
+        line_order(c.o, rows, order.data());
+        int row = -1;
+        for (int mm = 0; mm < rows; ++mm) if (order[mm] == c.cy) row = mm;
+        const long long n = (long long)row * c.cells + c.cx;
+        const long long expect = std::llround(n * c.d);
+        int at = -1, count = 0;
+        for (int k = 0; k < len; ++k) if (h[k] != 0.0f) { at = k; ++count; }
+        std::printf("  %3d cells/row, D = %7.1f: cell (%d, %d) -> sample %d (expected %lld), "
+                    "%d impulse(s), level %.2f\n", c.cells, c.d, c.cx, c.cy, at, expect, count,
+                    at >= 0 ? h[at] : 0.0f);
+        CHECK(at == expect && count == 1 && std::fabs(h[at] - 0.5f) < 1e-6f, "cell position");
+    }
+    // (3) the span and the cap.
+    CHECK(raster_span(256 * 256, 1.0) == 65536, "span D=1");
+    CHECK(raster_span(16 * 16, 6000.0) == 255LL * 6000 + 1, "span 16x16");
+    RasterParams rp;
+    rp.samples_per_cell = 100.0;
+    int len = raster_ir(g, rp, s, h.data(), max_len, order.data());
+    CHECK(len == max_len, "capped at 2^19");
+
+    // (4) sonified with spacing: gamma 1, stretch 1, carrier 0 puts each
+    //     cell at round(n D) exactly, as the raster does.
+    for (int i = 0; i < nx * ny; ++i) { g.re[i] = 0.0f; g.im[i] = 0.0f; }
+    g.r(5, 3) = 1.0f;
+    g.r(10, 0) = -0.25f;
+    SonifyParams sp;
+    sp.gamma = 1.0f; sp.stretch = 1; sp.carrier_hz = 0.0f;
+    sp.samples_per_cell = 3.0;
+    std::vector<float> scratch(sonified_scratch_floats(g)), h2(max_len);
+    int ls = sonified_ir(g, sp, s, h2.data(), max_len, scratch.data(), order.data());
+    rp = RasterParams();
+    rp.samples_per_cell = 3.0;
+    int lr = raster_ir(g, rp, s, h.data(), max_len, order.data());
+    double e = 0;
+    for (int n = 0; n < std::min(ls, lr); ++n) e = std::fmax(e, std::fabs(h[n] - h2[n]));
+    std::printf("  sonified D = 3 vs raster D = 3: lengths %d/%d, max diff %.1e\n", ls, lr, e);
+    CHECK(ls == lr && e < 1e-7, "sonified spacing");
+    // and with stretch 4, the burst peaks at round(n D) * 4.
+    sp.stretch = 4;
+    ls = sonified_ir(g, sp, s, h2.data(), max_len, scratch.data(), order.data());
+    int pk = 0;
+    for (int n = 0; n < ls; ++n) if (std::fabs(h2[n]) > std::fabs(h2[pk])) pk = n;
+    std::printf("  sonified D = 3, stretch 4: peak at %d (expected %d)\n", pk, (3 * 256 + 5) * 3 * 4);
+    CHECK(pk == (3 * 256 + 5) * 3 * 4, "sonified stretch with spacing");
+}
+
+static void test_image_roundtrip() {
+    std::printf("Image -> k-space -> image matches the input to 8-bit rounding\n");
+    const int n = 256;
+    Mem m(16 << 20);
+    KGrid g;
+    g.nx = n; g.ny = n;
+    g.re = m.arena.alloc<float>(n * n);
+    g.im = m.arena.alloc<float>(n * n);
+    KspaceImage img;
+    CHECK(img.init(m.arena, n, n), "init");
+    // An 8-bit picture: smooth gradient, a disc, and noise.
+    std::mt19937 rng(77);
+    std::vector<float> in(n * n), mag(n * n);
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            double v = 0.4 * x / n + 0.2 * y / n + 0.2 * (rng() % 64) / 64.0;
+            if ((x - 140) * (x - 140) + (y - 100) * (y - 100) < 40 * 40) v += 0.2;
+            in[y * n + x] = (float)std::round(std::fmin(v, 1.0) * 255.0) / 255.0f;
+        }
+    img.from_image(in.data(), g);
+    // DC sits at (n/2, n/2) and is the image sum.
+    double sum = 0;
+    for (float v : in) sum += v;
+    const double dc = g.r(n / 2, n / 2);
+    img.reconstruct(g, mag.data());
+    int wrong = 0;
+    double e = 0;
+    for (int i = 0; i < n * n; ++i) {
+        e = std::fmax(e, std::fabs(mag[i] - in[i]));
+        if (std::lround(mag[i] * 255.0f) != std::lround(in[i] * 255.0f)) ++wrong;
+    }
+    // Conjugate symmetry of a real image's k-space.
+    double cs = 0, pk = 0;
+    for (int y = 1; y < n; ++y)
+        for (int x = 1; x < n; ++x) {
+            const int j = (n - y) * n + (n - x);
+            cs = std::fmax(cs, std::hypot(g.re[y * n + x] - g.re[j], g.im[y * n + x] + g.im[j]));
+            pk = std::fmax(pk, std::hypot(g.re[y * n + x], g.im[y * n + x]));
+        }
+    std::printf("  DC %.1f (sum %.1f); max err %.2e; %d of %d pixels off after 8-bit rounding; "
+                "conjugate symmetry rel err %.1e\n", dc, sum, e, wrong, n * n, cs / pk);
+    CHECK(wrong == 0 && std::fabs(dc - sum) / sum < 1e-5 && cs / pk < 1e-5, "image round trip");
+}
+
 static void test_phantom() {
     std::printf("Shepp-Logan k-space -> image (written to phantom.pgm)\n");
     const int n = 256;
@@ -351,6 +490,8 @@ int main() {
     test_partition_split();
     test_switcher();
     test_raster();
+    test_cell_spacing();
+    test_image_roundtrip();
     test_phantom();
     test_additive();
     test_sonified();

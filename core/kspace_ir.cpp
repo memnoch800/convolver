@@ -66,33 +66,75 @@ int shape_ir(float* h, int len, int max_len, const ShapeParams& s) {
     return total;
 }
 
+int cell_cols(const KGrid& g, int c) { return (c <= 0 || c > g.nx) ? g.nx : c; }
+
+int cell_rows(const KGrid& g, int c) {
+    const int b = g.nx / cell_cols(g, c);
+    return g.ny / b;
+}
+
+void cell_value(const KGrid& g, int c, int cx, int cy, float* re, float* im) {
+    const int b = g.nx / cell_cols(g, c);
+    if (b == 1) {
+        *re = g.re[(std::size_t)cy * g.nx + cx];
+        *im = g.im[(std::size_t)cy * g.nx + cx];
+        return;
+    }
+    double sr = 0.0, si = 0.0;
+    for (int y = cy * b; y < (cy + 1) * b; ++y)
+        for (int x = cx * b; x < (cx + 1) * b; ++x) {
+            sr += g.re[(std::size_t)y * g.nx + x];
+            si += g.im[(std::size_t)y * g.nx + x];
+        }
+    *re = (float)(sr / (b * b));
+    *im = (float)(si / (b * b));
+}
+
+long long raster_span(int cells, double d, int stretch) {
+    if (cells <= 0) return 0;
+    if (d < 1.0) d = 1.0;
+    return ((long long)std::llround((cells - 1) * d) + 1) * (stretch < 1 ? 1 : stretch);
+}
+
 int raster_ir(const KGrid& g, LineOrder o, const ShapeParams& s, float* out, int max_len,
               int* order) {
-    line_order(o, g.ny, order);
-    int n = 0;
-    for (int m = 0; m < g.ny && n < max_len; ++m) {
-        const float* row = g.re + (std::size_t)order[m] * g.nx;
-        for (int kx = 0; kx < g.nx && n < max_len; ++kx) out[n++] = row[kx];
+    RasterParams r;
+    r.order = o;
+    return raster_ir(g, r, s, out, max_len, order);
+}
+
+int raster_ir(const KGrid& g, const RasterParams& rp, const ShapeParams& s, float* out, int max_len,
+              int* order) {
+    const int C = cell_cols(g, rp.cells_per_row), R = cell_rows(g, rp.cells_per_row);
+    const double d = rp.samples_per_cell < 1.0 ? 1.0 : rp.samples_per_cell;
+    line_order(rp.order, R, order);
+    const long long span = raster_span(C * R, d);
+    const int len = (int)(span < max_len ? span : max_len);
+    for (int n = 0; n < len; ++n) out[n] = 0.0f;
+    for (int m = 0; m < R; ++m) {
+        for (int cx = 0; cx < C; ++cx) {
+            const long long pos = std::llround((double)(m * C + cx) * d);
+            if (pos >= len) return shape_ir(out, len, max_len, s);
+            float re, im;
+            cell_value(g, C, cx, order[m], &re, &im);
+            out[pos] = re;
+        }
     }
-    return shape_ir(out, n, max_len, s);
+    return shape_ir(out, len, max_len, s);
 }
 
 int sonified_scratch_floats(const KGrid& g) { return 2 * g.nx * g.ny; }
 
 int sonified_ir(const KGrid& g, const SonifyParams& p, const ShapeParams& s, float* out,
                 int max_len, float* scratch, int* order) {
-    const int L = g.nx * g.ny;
+    const int C = cell_cols(g, p.cells_per_row), R = cell_rows(g, p.cells_per_row);
+    const int L = C * R;
     float* ar = scratch;      // raster, real
     float* ai = scratch + L;  // raster, imaginary
-    line_order(p.order, g.ny, order);
+    line_order(p.order, R, order);
     int n = 0;
-    for (int m = 0; m < g.ny; ++m) {
-        const std::size_t row = (std::size_t)order[m] * g.nx;
-        for (int kx = 0; kx < g.nx; ++kx, ++n) {
-            ar[n] = g.re[row + kx];
-            ai[n] = g.im[row + kx];
-        }
-    }
+    for (int m = 0; m < R; ++m)
+        for (int cx = 0; cx < C; ++cx, ++n) cell_value(g, C, cx, order[m], &ar[n], &ai[n]);
     // Compand.
     float mmax = 0.0f;
     for (int i = 0; i < L; ++i) {
@@ -130,8 +172,9 @@ int sonified_ir(const KGrid& g, const SonifyParams& p, const ShapeParams& s, flo
             kern[ph][t + Q - 1] = (float)v;
         }
     }
-    int len = L * U;
-    if (len > max_len) len = max_len;
+    const double D = p.samples_per_cell < 1.0 ? 1.0 : p.samples_per_cell;
+    const long long span = raster_span(L, D, U);
+    const int len = (int)(span < max_len ? span : max_len);
     const double w = 2.0 * kPi * p.carrier_hz / s.fs;
     const double cw = std::cos(w), sw = std::sin(w);
     double cph = 1.0, sph = 0.0;  // running carrier phasor, renormalised
@@ -139,7 +182,24 @@ int sonified_ir(const KGrid& g, const SonifyParams& p, const ShapeParams& s, flo
         const int i0 = j / U;
         const int ph = j % U;
         float sr, si;
-        if (ph == 0) {
+        if (D != 1.0) {
+            // Sparse: cell n sits at round(n * D); gather the cells whose
+            // positions fall inside the kernel around i0.
+            sr = si = 0.0f;
+            long long nlo = (long long)std::floor((i0 - Q + 1) / D) - 1;
+            long long nhi = (long long)std::ceil((i0 + Q) / D) + 1;
+            if (nlo < 0) nlo = 0;
+            if (nhi > L - 1) nhi = L - 1;
+            for (long long c = nlo; c <= nhi; ++c) {
+                const long long t = std::llround((double)c * D) - i0;
+                if (ph == 0) {
+                    if (t == 0) { sr = ar[c]; si = ai[c]; }
+                } else if (t > -Q && t <= Q) {
+                    sr += ar[c] * kern[ph][t + Q - 1];
+                    si += ai[c] * kern[ph][t + Q - 1];
+                }
+            }
+        } else if (ph == 0) {
             sr = ar[i0];
             si = ai[i0];
         } else {
@@ -169,6 +229,21 @@ int sonified_ir(const KGrid& g, const SonifyParams& p, const ShapeParams& s, flo
     return shape_ir(out, len, max_len, s);
 }
 
+double additive_row_freq(const AdditiveParams& a, int ny, int ky) {
+    const double t = (double)(ny - 1 - ky) / (ny - 1);
+    double f = a.f_min * std::pow((double)a.f_max / a.f_min, t);
+    if (a.snap_semitones) {
+        const double semis = std::round(12.0 * std::log2(f / 440.0));
+        f = 440.0 * std::pow(2.0, semis / 12.0);
+    }
+    return f;
+}
+
+double additive_freq_row(const AdditiveParams& a, int ny, double f) {
+    const double t = std::log(f / a.f_min) / std::log((double)a.f_max / a.f_min);
+    return (ny - 1) - t * (ny - 1);
+}
+
 int additive_ir(const KGrid& g, const AdditiveParams& a, const ShapeParams& s, float* out,
                 int max_len) {
     int len = (int)(a.duration_s * s.fs);
@@ -184,7 +259,6 @@ int additive_ir(const KGrid& g, const AdditiveParams& a, const ShapeParams& s, f
     }
     if (mmax <= 0.0f) return shape_ir(out, len, max_len, s);
 
-    const double ratio = (double)a.f_max / a.f_min;
     // Row ky = 0 is drawn at the top of the canvas, so the top row maps to
     // f_max and the bottom row (ky = ny - 1) to f_min.
     for (int ky = 0; ky < g.ny; ++ky) {
@@ -195,12 +269,7 @@ int additive_ir(const KGrid& g, const AdditiveParams& a, const ShapeParams& s, f
             if (m > rowmax) rowmax = m;
         }
         if (rowmax < a.threshold * mmax) continue;
-        const double t = (double)(g.ny - 1 - ky) / (g.ny - 1);
-        double f = a.f_min * std::pow(ratio, t);
-        if (a.snap_semitones) {
-            const double semis = std::round(12.0 * std::log2(f / 440.0));
-            f = 440.0 * std::pow(2.0, semis / 12.0);
-        }
+        const double f = additive_row_freq(a, g.ny, ky);
         if (f >= 0.5 * s.fs) continue;
         const double w = 2.0 * kPi * f / s.fs;
         const double phase0 = 2.0 * kPi * (ky * 0.618033988749895);  // spread phases
@@ -256,6 +325,31 @@ void KspaceImage::reconstruct(const KGrid& g, float* mag) {
         }
     }
     for (int i = 0; i < nx * ny; ++i) mag[i] = std::sqrt(wr_[i] * wr_[i] + wi_[i] * wi_[i]);
+}
+
+// S = s * FFT2(s * rho) with s = (-1)^(x+y): the forward counterpart of
+// reconstruct(), equal to fftshift(fft2(ifftshift(rho))) for even sizes.
+void KspaceImage::from_image(const float* img, KGrid& g) {
+    const int nx = nx_, ny = ny_;
+    for (int y = 0; y < ny; ++y)
+        for (int x = 0; x < nx; ++x) {
+            const int i = y * nx + x;
+            wr_[i] = ((x + y) & 1) ? -img[i] : img[i];
+            wi_[i] = 0.0f;
+        }
+    for (int y = 0; y < ny; ++y) fx_.forward(wr_ + (std::size_t)y * nx, wi_ + (std::size_t)y * nx);
+    for (int x = 0; x < nx; ++x) {
+        for (int y = 0; y < ny; ++y) {
+            cr_[y] = wr_[y * nx + x];
+            ci_[y] = wi_[y * nx + x];
+        }
+        fy_.forward(cr_, ci_);
+        for (int y = 0; y < ny; ++y) {
+            const float sg = ((x + y) & 1) ? -1.0f : 1.0f;
+            g.re[y * nx + x] = sg * cr_[y];
+            g.im[y * nx + x] = sg * ci_[y];
+        }
+    }
 }
 
 // Shepp-Logan: sum of ellipses. The analytic Fourier transform of a

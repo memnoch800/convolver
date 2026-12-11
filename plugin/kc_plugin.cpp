@@ -8,6 +8,7 @@
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ustring.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
+#include "pluginterfaces/vst/ivstprocesscontext.h"
 #include "public.sdk/source/vst/vstparameters.h"
 
 namespace kcvst {
@@ -146,6 +147,10 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
             if (q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue) apply_param(q->getParameterId(), v);
         }
     }
+    // Host tempo for tempo-synced cell spacing (an atomic store only).
+    if (data.processContext && (data.processContext->state & ProcessContext::kTempoValid) &&
+        data.processContext->tempo > 0.0)
+        painter_->set_host_bpm((float)data.processContext->tempo);
     if (data.numSamples <= 0 || data.numInputs < 1 || data.numOutputs < 1 || !active_) return kResultOk;
 
     AudioBusBuffers& ib = data.inputs[0];

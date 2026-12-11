@@ -30,11 +30,15 @@ public:
     using Sink = std::function<bool(const float*, int)>;
     explicit IrWorker(Sink sink);
     ~IrWorker();
-    void post(const Canvas& c, const Params& p, float fs);
+    // re/im: the composite canvas S = b S_background + S_paint.
+    void post(const std::vector<float>& re, const std::vector<float>& im, const Params& p, float fs);
     std::vector<float> last_ir();
     int last_fs();
     // Resend the last response to the sink (e.g. after an audio restart).
     void resend();
+    // Host tempo (BPM, 0 = none). Lock-free, so the audio thread may set
+    // it; a tempo-synced response is rebuilt when it changes.
+    std::atomic<float> host_bpm{0.0f};
 
 private:
     void run();
@@ -43,12 +47,20 @@ private:
     std::mutex mu_, res_mu_;
     std::condition_variable cv_;
     bool pending_ = false, resend_ = false, quit_ = false;
-    Canvas job_c_;
+    std::vector<float> job_re_, job_im_;
     Params job_p_;
     float job_fs_ = 48000.0f;
     std::vector<float> ir_;
     int ir_fs_ = 48000;
 };
+
+// Spacing, span and cut of the current raster/sonified grid.
+struct Coverage {
+    double spacing = 1.0;   // samples per cell
+    double covers_s = 0.0;  // whole canvas
+    double cut_s = 0.0;     // beyond the length cap
+};
+Coverage coverage(const Params& p, float fs, float bpm);
 
 class Painter {
 public:
@@ -75,6 +87,9 @@ public:
     void undo();
     void redo();
 
+    // Host tempo for tempo-synced cell spacing (plugin), 0 = none.
+    void set_host_bpm(float bpm) { worker_.host_bpm = bpm; }
+
     // Ask the worker for a fresh response now (e.g. new sample rate).
     void request_rebuild() { force_post_ = true; }
     // Build and send a response immediately (no UI needed), e.g. after
@@ -92,15 +107,31 @@ public:
 private:
     bool load_cfl_path(const std::string& path);
     bool recent_key_edit();
+    void draw_canvas(float fs, float side);
+    void draw_overlay(const float p0x, const float p0y, float side);
+    void draw_echo_list(float fs);
+    void zoom_about(float u, float v, float new_zoom);
 
     CanvasModel m_;
     Params posted_prm_;
     std::uint64_t posted_version_ = 0, view_version_ = 0;
+    float posted_bg_ = -1.0f;
     IrWorker worker_;
     bool force_post_ = true, auto_apply_ = true;
     std::chrono::steady_clock::time_point last_post_, last_key_edit_;
+    std::vector<float> comp_re_, comp_im_;
 
     int brush_mode_ = 0;  // 0 paint, 1 erase
+
+    // Canvas view: zoom 1..16 about the visible centre (u, v) in 0..1.
+    float zoom_ = 1.0f, view_u_ = 0.5f, view_v_ = 0.5f;
+    bool panning_ = false;
+
+    // Echo list cache.
+    std::vector<Event> events_;
+    std::uint64_t events_version_ = 0;
+    Params events_prm_;
+    float events_fs_ = 0.0f, events_bpm_ = 0.0f;
 
     // Image view.
     std::vector<unsigned char> img_mem_;
