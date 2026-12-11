@@ -7,7 +7,8 @@ The repository has two halves:
 | Folder | What it is | Runs on |
 |---|---|---|
 | `core/` | Portable DSP: FFT, partitioned convolver, click-free impulse-response swap, k-space → impulse-response mappings | Desktop now; bare-metal Raspberry Pi Zero 2 W later |
-| `desktop/` | The painting app: GLFW + Dear ImGui window, miniaudio (WASAPI) audio | Windows (also builds on Linux/macOS) |
+| `desktop/` | The painting app: GLFW + Dear ImGui window, miniaudio (WASAPI) audio; `desktop/shared/` holds the painter UI used by the app and the plugin | Windows (also builds on Linux/macOS) |
+| `plugin/` | VST3 effect (VST 3 SDK, MIT): the same painter in the plugin window, convolution in the host's audio thread | Windows |
 | `tests/` | Checks the core against direct convolution and reference DFTs | Any host |
 | `tools/` | Helper scripts (example k-space download) | Python 3 |
 | `third_party/` | Dear ImGui, GLFW, miniaudio (vendored, see their licences) | |
@@ -45,6 +46,22 @@ to install. Windows 10 or later.
 Real scanner data: `python tools/fetch_knee.py` downloads a fully sampled
 knee scan (mridata.org, via mikgroup/espirit-python) into `data/`. The app
 starts with a synthetic Shepp-Logan phantom, which needs no download.
+
+## VST3 plugin (Windows)
+
+1. Copy the whole `K-space Convolver.vst3` folder (from the zip) into
+   `C:\Program Files\Common Files\VST3\`.
+2. In Reaper: Options → Preferences → Plug-ins → VST → **Re-scan**, then add
+   *K-space Convolver* to a track's FX chain.
+3. The window is the same painter as the app. **Wet**, **Dry**, **Output**
+   and **Bypass** are host parameters, so they automate; the canvas and
+   mapping settings are saved with the project.
+
+Notes: stereo or mono in and out (the convolution runs on the mono sum; dry
+keeps its stereo image). Latency is 127 samples and is reported to the host,
+which compensates for it. File paths typed in the plugin are relative to the
+host's working folder, so use full paths or drag `.cfl` files onto the
+window.
 
 ## Building
 
@@ -105,13 +122,16 @@ Latency is one block ($B - 1$ samples in the desktop host).
     Sonified stretch ×4 vs analytic      max err 4.5e-06
     Sonified carrier vs analytic         max err 2.8e-08
     Sonified vs clip-5 Python pipeline   correlation 0.99988 (full knee)
+    Plugin process() vs direct conv      rel err 4.1e-07 (latency 127 compensated)
+    Plugin getState/setState round trip  identical
     Cost per 2.67 ms block, B = 128      65 536 taps ~38 µs (1 %)
                                          262 144 taps ~210 µs (8 %)
                                          524 288 taps ~510 µs (19 %)
 
 ## Licences
 
-Code in `core/`, `desktop/`, `tests/`, `tools/`: yours to licence. Vendored
+Code in `core/`, `desktop/`, `plugin/`, `tests/`, `tools/`: yours to licence.
+The VST 3 SDK subset in `third_party/vst3sdk` is MIT-licensed (Steinberg). Vendored
 libraries keep their own licences (`third_party/*/LICENSE*`). The knee data
 is not included in the repository; the fetch script downloads it from its
 public source.
