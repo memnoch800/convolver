@@ -524,6 +524,7 @@ void Painter::draw_canvas(float fs, float side) {
     ImGui::InvisibleButton("canvas", ImVec2(side, side),
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                                ImGuiButtonFlags_MouseButtonMiddle);
+    ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);  // the wheel zooms here, never scrolls
     const bool hovered = ImGui::IsItemHovered();
     const bool active = ImGui::IsItemActive();
     const ImVec2 mp = io.MousePos;
@@ -858,10 +859,11 @@ void Painter::draw_panels(float fs) {
             m_.clear_all();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Phantom background")) {
+        if (ImGui::Button("Phantom")) {
             m_.push_undo();
             m_.load_phantom();
         }
+        ImGui::SetItemTooltip("Shepp-Logan phantom as the background.");
     }
     if (ImGui::CollapsingHeader("Brush", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::Combo("Tool", &br.tool, kToolNames, kToolCount);

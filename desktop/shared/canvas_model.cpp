@@ -53,7 +53,7 @@ bool Params::operator!=(const Params& o) const {
 double Params::spacing(float fs, float bpm_now) const {
     double d = cell_samples;
     if (cell_sync && bpm_now > 0.0f) d = fs * 60.0 / bpm_now * kCellNoteBeats[cell_note];
-    return d < 1.0 ? 1.0 : d;
+    return d >= 1.0 ? d : 1.0;  // NaN -> 1
 }
 
 kc::AdditiveParams Params::additive() const {
@@ -616,7 +616,8 @@ void CanvasModel::event_delete(const Event& e) {
 // "KCV1", u32 version.
 // Version 1: Params fields (v1 set), u32 n, n floats re, n floats im, peak.
 // Version 2: Params fields (v1 set, then the v2 set), u32 n, background
-//            re, im, paint re, im (n floats each), peak.
+//            re, im (n floats each), peak, then the paint layer sparsely
+//            (it is mostly empty): u32 count, count x (u32 index, re, im).
 namespace {
 struct Writer {
     std::vector<std::uint8_t>& o;
@@ -663,9 +664,16 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     w.put(std::uint32_t(cv.bg_re.size()));
     w.put_floats(cv.bg_re);
     w.put_floats(cv.bg_im);
-    w.put_floats(cv.pt_re);
-    w.put_floats(cv.pt_im);
     w.put(cv.peak);
+    std::uint32_t count = 0;
+    for (size_t i = 0; i < cv.pt_re.size(); ++i) count += cv.pt_re[i] != 0.0f || cv.pt_im[i] != 0.0f;
+    w.put(count);
+    for (size_t i = 0; i < cv.pt_re.size(); ++i) {
+        if (cv.pt_re[i] == 0.0f && cv.pt_im[i] == 0.0f) continue;
+        w.put(std::uint32_t(i));
+        w.put(cv.pt_re[i]);
+        w.put(cv.pt_im[i]);
+    }
 }
 
 bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
@@ -684,8 +692,18 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
     if (!ok || !r.get(n) || n != (std::uint32_t)(NX * NY)) return false;
     Canvas c;
     if (!r.get_floats(c.bg_re, n) || !r.get_floats(c.bg_im, n)) return false;
-    if (ver >= 2 && (!r.get_floats(c.pt_re, n) || !r.get_floats(c.pt_im, n))) return false;
     if (!r.get(c.peak)) return false;
+    if (ver >= 2) {
+        std::uint32_t count = 0;
+        if (!r.get(count) || count > n) return false;
+        for (std::uint32_t k = 0; k < count; ++k) {
+            std::uint32_t i = 0;
+            float re = 0.0f, im = 0.0f;
+            if (!r.get(i) || !r.get(re) || !r.get(im) || i >= n) return false;
+            c.pt_re[i] = re;
+            c.pt_im[i] = im;
+        }
+    }
     p.spec_snap = b1 != 0;
     p.son_centric = b2 != 0;
     p.cell_sync = b3 != 0;
@@ -695,6 +713,9 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
     p.cell_note = std::clamp(p.cell_note, 0, kNumCellNotes - 1);
     p.cell_grid = std::clamp(p.cell_grid, 0, kNumCellGrids - 1);
     p.son_stretch = std::clamp(p.son_stretch, 1, 8);
+    if (!(p.cell_samples >= 1.0f && p.cell_samples <= 1e6f)) p.cell_samples = 1.0f;  // also NaN
+    if (!(p.bpm >= 20.0f && p.bpm <= 400.0f)) p.bpm = 120.0f;
+    if (!(p.bg_level >= 0.0f && p.bg_level <= 1.0f)) p.bg_level = 1.0f;
     prm = p;
     cv = c;
     stroke_ = false;

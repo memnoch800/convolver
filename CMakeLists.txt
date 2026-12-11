@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
-project(kspace_convolver C CXX)
+project(kspace_convolver VERSION 0.3.0 LANGUAGES C CXX)
+if(WIN32)
+  enable_language(RC)  # version resources and manifests (res/*.rc)
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -64,7 +67,11 @@ if(KC_BUILD_DESKTOP)
   target_include_directories(kc_painter PUBLIC desktop ${IMGUI})
   target_link_libraries(kc_painter PUBLIC kc_core miniaudio)
 
-  add_executable(kspace_convolver WIN32 desktop/main.cpp desktop/engine.cpp)
+  set(KC_APP_RC "")
+  if(WIN32)
+    set(KC_APP_RC res/app.rc)
+  endif()
+  add_executable(kspace_convolver WIN32 desktop/main.cpp desktop/engine.cpp ${KC_APP_RC})
   target_link_libraries(kspace_convolver PRIVATE kc_painter kc_core imgui miniaudio glfw)
   if(WIN32)
     target_link_libraries(kspace_convolver PRIVATE opengl32 ole32)
@@ -99,7 +106,8 @@ if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND WIN32)
   add_library(kspace_convolver_vst3 SHARED
     plugin/kc_factory.cpp plugin/kc_plugin.cpp plugin/kc_editor.cpp
     ${SDK}/public.sdk/source/main/dllmain.cpp
-    ${IMGUI}/backends/imgui_impl_win32.cpp)
+    ${IMGUI}/backends/imgui_impl_win32.cpp
+    res/plugin.rc)
   target_include_directories(kspace_convolver_vst3 PRIVATE ${SDK} plugin)
   target_link_libraries(kspace_convolver_vst3 PRIVATE kc_painter kc_core imgui_core miniaudio vst3sdk
                         opengl32 gdi32 user32 shell32 ole32 dwmapi)

@@ -1,0 +1,40 @@
+// Windows version resource and manifest for the plugin. Shown in the
+// file's Properties > Details; identifies the publisher and version to
+// Windows and to antivirus heuristics.
+#include <winver.h>
+#include "version.h"
+
+#define KC_FILEVERSION KC_VERSION_MAJOR, KC_VERSION_MINOR, KC_VERSION_PATCH, 0
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION KC_FILEVERSION
+ PRODUCTVERSION KC_FILEVERSION
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DLL
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", KC_VENDOR
+      VALUE "FileDescription", "K-space Convolver VST3 plug-in"
+      VALUE "FileVersion", KC_VERSION_STR
+      VALUE "InternalName", "K-space Convolver.vst3"
+      VALUE "LegalCopyright", "(c) " KC_VENDOR
+      VALUE "OriginalFilename", "K-space Convolver.vst3"
+      VALUE "ProductName", "K-space Convolver"
+      VALUE "ProductVersion", KC_VERSION_STR
+      VALUE "Comments", KC_URL
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
+
+// RT_MANIFEST (24): resource 1 for an .exe, 2 for a DLL.
+2 24 "plugin.manifest"
