@@ -15,8 +15,10 @@ The repository has two halves:
 
 ## Running the app (Windows)
 
-Download the release zip, unpack it, and run `kspace_convolver.exe`;
-nothing to install. Windows 10 or later.
+The ready-built Windows binaries are in the repository under
+`release/KspaceConvolver/` (`kspace_convolver.exe`, the
+`K-space Convolver.vst3` folder and `README.txt`). Run
+`kspace_convolver.exe`; nothing to install. Windows 10 or later.
 
 1. **Audio:** pick the input device (your interface) and output device,
    choose the input channel your guitar is on, press **Start audio**. Tick
@@ -155,7 +157,7 @@ Windows `.exe` and `.vst3` from Linux/macOS with zig as the cross-compiler:
     cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/windows-zig.cmake
     cmake --build build-win
     sh tests/run_win_load_test.sh          # optional: builds a .vst3 load test (runs it under Wine if present)
-    sh packaging/make_zip.sh build-win     # dist/KspaceConvolver-0.3.0.zip
+    sh packaging/make_zip.sh build-win     # dist/KspaceConvolver-0.3.0.zip and release/KspaceConvolver/
 
 On Windows with Visual Studio, plain
 `cmake -B build && cmake --build build --config Release` works (MinGW too).

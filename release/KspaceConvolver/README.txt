@@ -1,0 +1,60 @@
+K-space Convolver 0.3.0
+=======================
+
+Paint on MRI k-space and hear it as a convolution reverb, live.
+Source, documentation and issues: https://github.com/memnoch800/convolver
+
+Contents
+--------
+  kspace_convolver.exe       standalone app (Windows 10 or later, nothing to install)
+  K-space Convolver.vst3\    VST3 effect plugin (the whole folder)
+  README.txt                 this file
+
+Standalone app
+--------------
+Run kspace_convolver.exe. Pick the input and output devices and the input
+channel, press Start audio (or choose File input and drop a .wav/.mp3/.flac
+on the window). Left-drag on the k-space canvas to paint, right-drag to
+erase; Undo / Redo above the canvas (Ctrl+Z, Ctrl+Y).
+
+VST3 plugin
+-----------
+1. Copy the whole "K-space Convolver.vst3" folder into
+   C:\Program Files\Common Files\VST3\
+2. Rescan plug-ins in your DAW (Reaper: Options > Preferences > Plug-ins >
+   VST > Re-scan) and add "K-space Convolver" to a track.
+Wet, Dry, Output and Bypass are automatable; the canvas and settings are
+saved with the project. Latency: 127 samples (reported to the host).
+
+New in 0.3
+----------
+- Resizable layout: square views, the impulse-response plot takes the
+  remaining height, the right panel scales with the window.
+- Undo and Redo buttons, Ctrl+Z / Ctrl+Y inside the DAW.
+- Brush strength applies once per stroke, however long the mouse is held.
+  Hard-edge option. Conjugate symmetry is off by default.
+- Cell spacing for the raster and sonified mappings: samples per cell
+  (1 sample to 0.1 s) or tempo sync (1/4 to 1/32 notes, triplets, host
+  tempo in the plugin); cells per row 16 to 256 turns the canvas into a
+  step sequencer.
+- Paint layer over the background (Background level, Painted only).
+- Zoom (mouse wheel) and pan (middle-drag or space+drag), Fit; pencil tool.
+- Spectrogram grids: pitch labels, beat lines, snap to the grid.
+- Echo list: edit or delete painted events.
+- Brushes: spatter, fading line, harmonic, chord/scale, comb, image stamp.
+- Images (PNG/JPEG/BMP) as k-space, as a spectrogram, or as a stamp.
+
+Antivirus warnings
+------------------
+These binaries are cross-compiled with zig/clang and are not code-signed.
+They carry a version resource and a manifest, but some antivirus programs
+(Windows Defender's machine-learning heuristics, "Wacatac") may still flag
+them as a false positive. Building from source with Visual Studio avoids
+most of these.
+
+Licences
+--------
+Program: see the repository. Third-party: Dear ImGui (MIT), GLFW (zlib),
+miniaudio (public domain / MIT-0), stb_image (public domain / MIT),
+VST 3 SDK subset (MIT, Steinberg Media Technologies). VST is a trademark of
+Steinberg Media Technologies GmbH.

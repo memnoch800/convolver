@@ -3,6 +3,7 @@
 #   KspaceConvolver/kspace_convolver.exe
 #   KspaceConvolver/K-space Convolver.vst3/Contents/x86_64-win/K-space Convolver.vst3
 #   KspaceConvolver/README.txt
+# and refreshes release/KspaceConvolver/ (committed) with the same files.
 # Usage: sh packaging/make_zip.sh [build-dir]   (default build-win)
 set -e
 cd "$(dirname "$0")/.."
@@ -14,6 +15,8 @@ cp "$B/kspace_convolver.exe" "$STAGE/"
 cp -r "$B/bundle/K-space Convolver.vst3" "$STAGE/"
 # CRLF line endings for Notepad.
 sed 's/$/\r/' packaging/README.txt > "$STAGE/README.txt"
+# The same files, unpacked, are kept in the repository under release/.
+rm -rf release/KspaceConvolver && mkdir -p release && cp -r "$STAGE" release/
 rm -f "dist/KspaceConvolver-$V.zip"
 (cd dist/stage && python3 -c "
 import os, sys, zipfile
