@@ -1,5 +1,24 @@
 cmake_minimum_required(VERSION 3.16)
 project(kspace_convolver C CXX)
+if(WIN32)
+  enable_language(RC)
+endif()
+
+# Windows version resource + manifest for one target (see resources/).
+function(kc_add_version_resource target filetype original description manifest manifest_id)
+  set(KC_RC_FILETYPE ${filetype})
+  set(KC_RC_ORIGINAL ${original})
+  set(KC_RC_DESCRIPTION ${description})
+  set(KC_RC_MANIFEST ${CMAKE_SOURCE_DIR}/resources/${manifest})
+  set(KC_RC_MANIFEST_ID ${manifest_id})
+  set(KC_RC_VERSION_H ${CMAKE_SOURCE_DIR}/resources/version.h)
+  configure_file(${CMAKE_SOURCE_DIR}/resources/version.rc.in ${CMAKE_BINARY_DIR}/${target}_version.rc @ONLY)
+  target_sources(${target} PRIVATE ${CMAKE_BINARY_DIR}/${target}_version.rc)
+  if(MSVC)
+    # The manifest comes from the resource; do not let the linker add another.
+    target_link_options(${target} PRIVATE /MANIFEST:NO)
+  endif()
+endfunction()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -64,6 +83,8 @@ if(KC_BUILD_DESKTOP)
   add_executable(kspace_convolver WIN32 desktop/main.cpp desktop/engine.cpp)
   target_link_libraries(kspace_convolver PRIVATE kc_painter kc_core imgui miniaudio glfw)
   if(WIN32)
+    kc_add_version_resource(kspace_convolver VFT_APP kspace_convolver.exe
+                            "K-space Convolver (standalone)" app.manifest 1)
     target_link_libraries(kspace_convolver PRIVATE opengl32 ole32)
     # WIN32 subsystem: keep a normal main() as the entry point.
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -100,6 +121,8 @@ if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND WIN32)
   target_include_directories(kspace_convolver_vst3 PRIVATE ${SDK} plugin)
   target_link_libraries(kspace_convolver_vst3 PRIVATE kc_painter kc_core imgui_core miniaudio vst3sdk
                         opengl32 gdi32 user32 shell32 ole32 dwmapi)
+  kc_add_version_resource(kspace_convolver_vst3 VFT_DLL "K-space Convolver.vst3"
+                          "K-space Convolver (VST3 effect)" dll.manifest 2)
   set_target_properties(kspace_convolver_vst3 PROPERTIES
     OUTPUT_NAME "K-space Convolver" PREFIX "" SUFFIX ".vst3")
   # Lay out the standard bundle: K-space Convolver.vst3/Contents/x86_64-win/K-space Convolver.vst3

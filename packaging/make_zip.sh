@@ -1,0 +1,27 @@
+#!/bin/sh
+# Packages a Windows build as dist/KspaceConvolver-<version>.zip:
+#   KspaceConvolver/kspace_convolver.exe
+#   KspaceConvolver/K-space Convolver.vst3/Contents/x86_64-win/K-space Convolver.vst3
+#   KspaceConvolver/README.txt
+# Usage: sh packaging/make_zip.sh [build-dir]   (default build-win)
+set -e
+cd "$(dirname "$0")/.."
+B=${1:-build-win}
+V=$(sed -n 's/^#define KC_VERSION "\(.*\)"/\1/p' resources/version.h)
+STAGE=dist/stage/KspaceConvolver
+rm -rf dist/stage && mkdir -p "$STAGE"
+cp "$B/kspace_convolver.exe" "$STAGE/"
+cp -r "$B/bundle/K-space Convolver.vst3" "$STAGE/"
+# CRLF line endings for Notepad.
+sed 's/$/\r/' packaging/README.txt > "$STAGE/README.txt"
+rm -f "dist/KspaceConvolver-$V.zip"
+(cd dist/stage && python3 -c "
+import os, sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
+    for root, dirs, files in os.walk('KspaceConvolver'):
+        dirs.sort()
+        for f in sorted(files):
+            z.write(os.path.join(root, f))
+" "../KspaceConvolver-$V.zip")
+rm -rf dist/stage
+echo "dist/KspaceConvolver-$V.zip"

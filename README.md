@@ -9,14 +9,14 @@ The repository has two halves:
 | `core/` | Portable DSP: FFT, partitioned convolver, click-free impulse-response swap, k-space → impulse-response mappings | Desktop now; bare-metal Raspberry Pi Zero 2 W later |
 | `desktop/` | The painting app: GLFW + Dear ImGui window, miniaudio (WASAPI) audio; `desktop/shared/` holds the painter UI used by the app and the plugin | Windows (also builds on Linux/macOS) |
 | `plugin/` | VST3 effect (VST 3 SDK, MIT): the same painter in the plugin window, convolution in the host's audio thread | Windows |
-| `tests/` | Checks the core against direct convolution and reference DFTs | Any host |
-| `tools/` | Helper scripts (example k-space download) | Python 3 |
-| `third_party/` | Dear ImGui, GLFW, miniaudio (vendored, see their licences) | |
+| `tests/` | Core checks against direct convolution and reference DFTs; canvas-model, plugin-host and Windows load tests | Any host |
+| `tools/` | Helper scripts (example k-space download, image → `.cfl` converter, sound demo) | Python 3 |
+| `third_party/` | Dear ImGui, GLFW, miniaudio, stb_image, VST 3 SDK subset (vendored, see their licences) | |
 
 ## Running the app (Windows)
 
-Download `kspace_convolver.exe` from the Releases page and run it; nothing
-to install. Windows 10 or later.
+Download the release zip, unpack it, and run `kspace_convolver.exe`;
+nothing to install. Windows 10 or later.
 
 1. **Audio:** pick the input device (your interface) and output device,
    choose the input channel your guitar is on, press **Start audio**. Tick
@@ -24,24 +24,86 @@ to install. Windows 10 or later.
    No interface? Choose **File input** and drop a `.wav`/`.mp3`/`.flac` on
    the window; it loops.
 2. **Paint:** left-drag on the k-space canvas to paint, right-drag to
-   erase, Ctrl+Z to undo. The middle panel shows the image those k-space
-   samples encode. Every edit crossfades into the running convolution over
-   50 ms.
+   erase. **Undo** / **Redo** sit above the canvas (also Ctrl+Z, Ctrl+Y or
+   Ctrl+Shift+Z). Each stroke gives every cell at most the set *Strength*,
+   once, however long the button is held. Every edit crossfades into the
+   running convolution over 50 ms.
+   - **Zoom and pan:** mouse wheel zooms about the cursor (1× to 16×),
+     middle-drag or space+drag pans, **Fit** resets. Cell grid lines appear
+     from 4×.
+   - **Pencil:** one cell at exactly the paint level (phase 0, so the echo
+     has exactly that level); click a painted cell again to remove it.
+   - **Layers:** the canvas is a *background* (phantom, loaded k-space or
+     image) plus a *paint layer*. The response is built from
+     $S = b\,S_\text{background} + S_\text{paint}$: **Background level** sets
+     $b$, **Painted only** sets $b = 0$, so only what you paint is heard.
+     Brushes paint into the paint layer; erase removes paint, and also the
+     background if *Erase background too* is ticked.
+   - *Conjugate symmetry* (off by default) mirrors every edit to
+     $S(-k) = S^*(k)$, which keeps the image real but doubles every echo.
 3. **Mapping** (how the canvas becomes an impulse response):
    - *Raster, linear / centric*: readout lines laid end to end in MRI
      acquisition order (real part). One painted cell is one echo; hover to
-     see its delay. Each row is 256 samples (5.33 ms at 48 kHz).
+     see its delay.
    - *Spectrogram (additive)*: x is time, y is pitch on a log scale (low at
      the bottom). Horizontal strokes become sustained tones, so this mode
-     gives tuned, non-noisy reverbs. *Snap rows to semitones* tunes them.
+     gives tuned, non-noisy reverbs. Rows are labelled in Hz, or with note
+     names when *Snap rows to semitones* is on; vertical lines mark the
+     beat grid at the tempo, and *Snap strokes to the grid* makes a stroke
+     fill whole grid cells, like a piano roll.
    - *Sonified (clip 5)*: the complex raster with its magnitude companded
      ($|s|^{\gamma}$), stretched by an integer factor with a windowed-sinc
      interpolator, and moved onto a carrier:
      $y[n] = \mathrm{Re}\{\tilde s[n]\, e^{j 2\pi f_c n / f_s}\}$.
      *Match clip 5* sets $\gamma = 0.35$, stretch 4, $f_c = 5.6$ kHz.
-4. **Files:** load real k-space (`.cfl`/`.hdr`, BART format; drag and drop
-   works), save your canvas as `.cfl`, export the impulse response as
-   `.wav` for use in any convolution plug-in.
+4. **Cell spacing** (raster and sonified): cell $(k_x, k_y)$ at raster
+   index $n = C\,r(k_y) + k_x$ becomes an impulse at $t = n\,\Delta$.
+   - *Samples per cell* $\Delta$ from 1 (one sample, the original dense
+     behaviour) to 0.1 s, or **Tempo**: one cell = 1/4, 1/8, 1/16 or 1/32
+     note (or triplet) at the BPM field; the plugin follows the host tempo.
+   - *Cells per row* $C$ = 16, 32, 64, 128 or 256: a coarse grid (each
+     coarse cell is the mean of its block of the canvas). With $C = 16$ and
+     1/16 notes each row is one bar, so the canvas reads as a step
+     sequencer. The pencil places whole coarse cells.
+   - The response is capped at $2^{19}$ samples (10.9 s at 48 kHz) and by
+     *Max length*; the panel shows "canvas covers X s, last Y s cut" when
+     the cap bites. In the sonified mapping cells are
+     $\max(\Delta, \text{stretch})$ samples apart; wider spacings turn each
+     cell into a short grain on the carrier.
+5. **Brushes** (all paint into the paint layer, respect zoom, hard or soft
+   edge, and the once-per-stroke strength):
+   - *Round*: the plain brush.
+   - *Spatter*: random dots inside the radius (density per stroke step, dot
+     size, level jitter in dB, seed). Raster: sparse random echoes;
+     spectrogram: granular texture.
+   - *Fading line*: the level falls by a set number of dB per cell along
+     the stroke. Along a row with spacing $\Delta$ and per-cell gain $g$ it
+     draws $h(t) = \sum_n g^n\,\delta(t - n\Delta)$, a feedback-delay echo
+     train.
+   - *Harmonic* (spectrogram): one click paints $f_0, 2f_0, 3f_0, \dots$ up
+     to the top row with roll-off $a_k = k^{-p}$; odd-harmonics option.
+   - *Chord / scale* (spectrogram): major, minor, sus2, sus4, dominant 7th,
+     major 7th, minor 7th, power chord, octaves, or your own list of
+     semitones above the clicked pitch.
+   - *Comb*: parallel copies (count and spacing in cells, along y or x).
+     Raster: a regular echo pattern; spectrogram: evenly spaced pitch rows.
+   - *Image stamp*: an image as the brush, its brightness setting the
+     level, scaled to the brush size.
+6. **Echo list:** a table of the 500 strongest events in the paint layer
+   (raster/sonified: time in ms and beats, level in dB; spectrogram: time,
+   pitch, level). Type a new time, pitch or level and press Enter to move
+   or change that cell; **x** deletes it.
+7. **Files:** load real k-space (`.cfl`/`.hdr`, BART format; drag and drop
+   works) into the background, save the canvas as `.cfl`, export the
+   impulse response as `.wav` for use in any convolution plug-in.
+8. **Images** (PNG, JPEG, BMP; drag and drop works): greyscale → fit into
+   256 × 256, letterboxed or cropped → centred 2-D FFT
+   $S = \mathcal{F}\{\rho\}$ with $k = 0$ at (128, 128) → the background
+   layer. *As spectrogram* skips the FFT and uses the brightness as the
+   spectrogram (pictures become audible as sound); *As stamp* makes it the
+   stamp brush; *To .cfl* saves its k-space. A photo has no phase, so its
+   k-space is conjugate-symmetric. For batch conversion:
+   `python tools/image_to_cfl.py [--crop] [--spectrogram] a.png b.jpg ...`.
 
 Real scanner data: `python tools/fetch_knee.py` downloads a fully sampled
 knee scan (mridata.org, via mikgroup/espirit-python) into `data/`. The app
@@ -53,30 +115,55 @@ starts with a synthetic Shepp-Logan phantom, which needs no download.
    `C:\Program Files\Common Files\VST3\`.
 2. In Reaper: Options → Preferences → Plug-ins → VST → **Re-scan**, then add
    *K-space Convolver* to a track's FX chain.
-3. The window is the same painter as the app. **Wet**, **Dry**, **Output**
-   and **Bypass** are host parameters, so they automate; the canvas and
-   mapping settings are saved with the project.
+3. The window is the same painter as the app and can be resized freely:
+   the two views stay square, the impulse-response plot takes the rest of
+   the height and the right panel scales between 300 and 420 px. **Wet**,
+   **Dry**, **Output** and **Bypass** are host parameters, so they
+   automate; the canvas (both layers) and mapping settings are saved with
+   the project (state version 2; projects saved by v0.2 still load).
+4. Ctrl+Z / Ctrl+Y work even when the host keeps the keyboard (the plugin
+   handles VST3 `onKeyDown`); the Undo/Redo buttons always do.
 
 Notes: stereo or mono in and out (the convolution runs on the mono sum; dry
 keeps its stereo image). Latency is 127 samples and is reported to the host,
-which compensates for it. File paths typed in the plugin are relative to the
-host's working folder, so use full paths or drag `.cfl` files onto the
-window.
+which compensates for it. Tempo-synced cell spacing follows the host tempo
+(*Follow host tempo*), also while the plugin window is closed. File paths
+typed in the plugin are relative to the host's working folder, so use full
+paths or drag files onto the window.
+
+About antivirus warnings: the release binaries are cross-compiled with
+zig/clang and are not code-signed. Since v0.3 both carry a version resource
+(product name, version, author) and a manifest, which reduces, but does not
+remove, heuristic "Wacatac"-style false positives. Building from source
+with MSVC (below) avoids most of them.
 
 ## Building
 
 Native (Linux/macOS, needs X11 or Cocoa dev headers for the app):
 
     cmake -B build -G Ninja && cmake --build build
-    ./build/test_core
+    ./build/test_core && ./build/test_model
+    sh tests/run_plugin_host_test.sh
 
-Windows `.exe` from Linux/macOS with zig as the cross-compiler:
+Core and model only (no GUI libraries needed):
+
+    cmake -B build-native -G Ninja -DKC_BUILD_DESKTOP=OFF && ninja -C build-native
+
+Windows `.exe` and `.vst3` from Linux/macOS with zig as the cross-compiler:
 
     pip install ziglang
     cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/windows-zig.cmake
     cmake --build build-win
+    sh tests/run_win_load_test.sh          # optional: builds a .vst3 load test (runs it under Wine if present)
+    sh packaging/make_zip.sh build-win     # dist/KspaceConvolver-0.3.0.zip
 
-On Windows with Visual Studio or MinGW, plain `cmake -B build && cmake --build build --config Release` works.
+On Windows with Visual Studio, plain
+`cmake -B build && cmake --build build --config Release` works (MinGW too).
+
+Layout: `desktop/shared/canvas_model.*` holds the canvas, brushes, undo,
+echo list and state without any GUI (tested by `tests/test_model.cpp`);
+`desktop/shared/painter.*` draws it with Dear ImGui for both the app and the
+plugin; `desktop/shared/image_io.*` loads pictures (stb_image).
 
 ## Core design (why it is shaped this way)
 
@@ -109,29 +196,43 @@ $$Y_t = \sum_{p=0}^{P-1} X_{t-p}\, H_p, \qquad y_t = \text{last } B \text{ sampl
 
 Latency is one block ($B - 1$ samples in the desktop host).
 
-## Test results (this commit)
+## Test results (v0.3)
 
     RealFft vs naive DFT                 rel err ≤ 1.4e-07
     PartitionedConvolver vs direct       rel err ≤ 3.4e-07  (5 cases)
     Partition split across 3 accumulators  max diff 1.5e-05
     IrSwitcher before / during / after   rel err ≤ 2.3e-07
     Raster echo position                 exact
+    Cell spacing: one cell at n·Δ        exact (7 layouts/spacings/orders)
+    Cell spacing 1 vs plain raster       bit-identical (linear, centric)
+    Note lengths (1/16 @ 120, 1/8T)      6000, 8000 samples
+    Sonified grain at n·Δ                exact
     Shepp-Logan reconstruction           interior 0.197 (expected 0.2)
     Additive pitch                       616.7 Hz vs 616.4 Hz expected
     Sonified = raster (γ=1, ×1, 0 Hz)    exact
     Sonified stretch ×4 vs analytic      max err 4.5e-06
     Sonified carrier vs analytic         max err 2.8e-08
-    Sonified vs clip-5 Python pipeline   correlation 0.99988 (full knee)
+    Per-stroke strength (500 frames held, re-crossed)  applied once, exact
+    Paint layer b = 0 / b = 1            only painted echoes / = background
+    State v1 load, v2 round trip         loads (same IR) / byte-identical
+    Harmonic brush rows vs k·f0          within 0.48 rows (32 harmonics)
+    Chord brush rows vs 2^(s/12)         within 0.5 rows (all 10 presets;
+                                         exact when snapping to semitones)
+    Fading line echo ratios vs g         max err 2.8e-07
+    Image → k-space → reconstruct        0 of 65 536 pixels off at 8 bits
+    image_to_cfl.py vs app loader        max rel diff 6e-08
     Plugin process() vs direct conv      rel err 4.1e-07 (latency 127 compensated)
     Plugin getState/setState round trip  identical
+    Plugin follows host tempo            echo at 16 × 7200 samples (100 BPM)
     Cost per 2.67 ms block, B = 128      65 536 taps ~38 µs (1 %)
-                                         262 144 taps ~210 µs (8 %)
-                                         524 288 taps ~510 µs (19 %)
+                                         262 144 taps ~171 µs (6 %)
+                                         524 288 taps ~340 µs (13 %)
 
 ## Licences
 
 Code in `core/`, `desktop/`, `plugin/`, `tests/`, `tools/`: yours to licence.
-The VST 3 SDK subset in `third_party/vst3sdk` is MIT-licensed (Steinberg). Vendored
+The VST 3 SDK subset in `third_party/vst3sdk` is MIT-licensed (Steinberg).
+`third_party/stb/stb_image.h` is public domain (or MIT, at your choice). Vendored
 libraries keep their own licences (`third_party/*/LICENSE*`). The knee data
 is not included in the repository; the fetch script downloads it from its
 public source.

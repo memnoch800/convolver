@@ -3,3 +3,4 @@ data/
 *.ini
 *.pgm
 test_image.bmp
+dist/
