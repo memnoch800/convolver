@@ -112,7 +112,7 @@ The ready-built Windows binaries are in the repository under
 The **Presets** section (top of the right panel) has three parts:
 
 - **Library**: ready-made canvases that behave like familiar effects. Pick
-  one and press *Load from library* (one undo step; live and KeyStep
+  one and press *Load from library* (one undo step; live and MIDI
   settings are kept).
 
   | Group | Presets | How it is made |
@@ -128,7 +128,7 @@ The **Presets** section (top of the right panel) has three parts:
   **move**. *Amp cabinet (overdrive tone)* is the tone of a guitar speaker
   cabinet: put a drive pedal or plug-in before it for real overdrive. The
   wah presets are the pedal at three fixed positions; for a moving wah,
-  switch between them, or use live mode / KeyStep 37 mode.
+  switch between them (a MIDI pad or knob can do it), or use live mode.
 
   The filter presets are partials of the spectrogram mapping: where the log
   spaced rows sit closer than a 20 ms envelope can resolve they are thinned,
@@ -152,46 +152,78 @@ The **Presets** section (top of the right panel) has three parts:
   sizes: 14 kB for a library preset, 24 kB for the phantom with a few
   strokes, about 90 kB with an image background included.
 
-### KeyStep 37 mode
+### MIDI control (any instrument)
 
-For an Arturia KeyStep 37 (or any MIDI keyboard with the same controls):
-open *KeyStep 37 mode*, tick *Use a KeyStep 37 (MIDI)* and pick a mapping.
-The panel draws the controls; the one you touch lights up, and hovering one
-says what it does. Two mappings:
+Any MIDI keyboard, pad controller or knob box can drive the convolver.
+Open *MIDI control* in the right panel, tick *MIDI control on* and press
+*Mapping window...*. The window has three parts:
+
+- **Presets and sharing.** Load a mapping preset, rename it, and *Copy as
+  text* / *Paste* a mapping as one `KSM1:` line (a few hundred characters)
+  to send to someone. The mapping is also saved in the plug-in state, in
+  `.kcpreset` files and in `KSC1:` preset texts.
+- **Bindings**, one row each: *On*, *Source* (a key range, one note or pad,
+  a CC, pitch bend, aftertouch, velocity, program change, transport Start /
+  Stop / Record), the number or key range (C3 = 60), the MIDI channel (any
+  or 1-16), the *Action* (grouped: keys, holds, live, edit, steps, presets,
+  mix, canvas, brush), its *Range* (value at the bottom and the top of the
+  control; exponential for times and spacing) or the root key, and
+  *Invert*. A row lights up and its bar shows the value when its control
+  moves. *Learn* (or *+ Learn a new control*) takes the next control you
+  move as the row's source; a key becomes a note button unless the action
+  is a keys action. Rows can be moved up and deleted.
+- **MIDI monitor**: every message that arrives, with or without MIDI
+  control on, and what it did (`unmapped` in orange when no row took it).
+  If your instrument shows nothing here the MIDI is not reaching the
+  plug-in or app; if it shows `unmapped`, learn that control.
+
+Mapping presets:
+
+| Preset | What it does |
+|---|---|
+| Keyboard: paint the canvas (default) | Keys paint notes or steps (velocity = level), pitch bend flicks the step cursor, CC 1 = background level, CC 7 = wet, sustain = tie, Start / Stop = cursor to start / undo |
+| Keyboard: play another instrument (live) | Keys grab and freeze the sidechain at a pitch (C3 = as heard), velocity = wet, bend +-2 semitones, CC 1 = window, CC 7 = dry, sustain = freeze, Start / Stop = live on / off |
+| KeyStep 37: image / canvas | The v0.5 KeyStep canvas setup (table below) |
+| KeyStep 37: another instrument (live) | The v0.5 KeyStep live setup (table below) |
+| Pad controller (notes 36-43) | Undo, redo, grab, live on/off, cursor to start, erase mode, previous / next library preset |
+| Empty | Start from nothing and learn |
+
+The Arturia KeyStep 37 presets:
 
 | Control | Another instrument (live) | Image / canvas |
 |---|---|---|
-| Keys | Hold: grab the sidechain now and freeze it; the key's pitch plays the snapshot faster or slower (C3 = as heard) | Spectrogram: paint the note at the step cursor (held keys stack into chords, the next key moves on a step). Raster: key = step (C3 = step 0), toggles an echo |
+| Keys | Hold: grab the sidechain now and freeze it; the key's pitch plays the snapshot faster or slower (C3 = as heard) | Spectrogram: paint the note at the step cursor (held keys stack into chords, the next key moves on a step). Raster: key = step (C2 = step 0), toggles an echo |
 | Velocity | Wet | Note / echo level |
 | Aftertouch | Edge fade 0-50 ms | Dry |
 | Pitch strip | Bend the snapshot +-2 semitones | Flick up / down: step cursor +-1 |
-| Mod strip | Window 10 ms-2 s | Background level |
-| Knob 1 | Update 10 ms-2 s | Decay 0-10 s |
-| Knob 2 | Crossfade 3 ms-1 s | Pre-delay 0-500 ms |
-| Knob 3 | Silence gate -100..-10 dB | Spectrogram duration, or cell spacing / note value |
-| Knob 4 | Dry | Wet |
-| Sustain pedal | Freeze while down | Tie: hold the step cursor |
+| Mod strip (CC 1) | Window 10 ms-2 s | Background level |
+| Knob 1 (CC 74) | Update 10 ms-2 s | Decay 0-10 s |
+| Knob 2 (CC 71) | Crossfade 3 ms-1 s | Pre-delay 0-500 ms |
+| Knob 3 (CC 76) | Silence gate -100..-10 dB | Spectrogram duration, or cell spacing / note value |
+| Knob 4 (CC 77) | Dry | Wet |
+| Sustain pedal (CC 64) | Freeze while down | Tie: hold the step cursor |
 | Play | Live mode on | Step cursor to the start |
 | Stop | Live mode off (canvas back) | Undo |
 | Rec | Grab and latch the freeze | Erase mode on / off |
 
-The knobs are assumed to send CC 74, 71, 76, 77 (check in Arturia's MIDI
-Control Center); click *K1..K4* and turn a knob to learn its CC instead.
-Shift, Hold, Chord, Arp/Seq, Tap and Octave work inside the KeyStep and
-arrive as the notes they play, so the arpeggiator can drive grabs or paint
-the step sequence. *Step grid* sets the raster up as 16 steps per row at
-1/16 notes.
+The knob CCs are the KeyStep's usual defaults, but they can be changed in
+Arturia's MIDI Control Center: if a knob shows up in the monitor with
+another CC, press *Learn* on its row and turn it. Arpeggiator and sequencer
+notes arrive as ordinary notes. With a keys-paint row, *Step grid* (raster)
+sets the canvas up as 16 steps per row at 1/16 notes and *Snap notes to
+semitones* (spectrogram) lines the notes up. Projects saved by 0.5 with
+KeyStep 37 mode open with the matching KeyStep preset, learned knobs kept.
 
 - Plugin: it has a MIDI input. In Ableton, make a MIDI track with the
-  KeyStep as input and set *MIDI To* to the plug-in's track and
-  *K-space Convolver*. VST3 delivers CCs, aftertouch and pitch bend
-  through 130 hidden parameters (*MIDI CC n*) mapped with `IMidiMapping`.
-  Play / Stop / Rec follow the host's transport (the KeyStep's transport
-  buttons usually drive the host). MIDI is applied while the window is
-  closed too.
-- App: choose *MIDI input* in the Audio panel (Windows; a KeyStep is
-  picked automatically). Play / Stop are MIDI Start / Stop; Rec (MMC) is
-  not read by the app.
+  instrument as input, *Monitor* on *In* (or arm it), and set *MIDI To* to
+  the plug-in's track and *K-space Convolver*. VST3 delivers CCs,
+  aftertouch and pitch bend through 130 hidden parameters (*MIDI CC n*)
+  mapped with `IMidiMapping`; notes arrive as events. Start / Stop /
+  Record follow the host's transport (transport buttons usually drive the
+  host). MIDI is applied while the window is closed too.
+- App: choose *MIDI input* in the Audio panel (Windows; a KeyStep, else the
+  first device, is opened automatically). Start / Stop are MIDI Start /
+  Stop; Record (MMC) is not read by the app.
 
 ### Live impulse response (sidechain)
 
@@ -348,13 +380,19 @@ Latency is one block ($B - 1$ samples in the desktop host).
     Plugin sidechain bus → live IR       8 snapshots in 0.53 s, tail 2400
     Plugin output vs held snapshot       rel err 2.7e-07; mute → 0; off → canvas
     LiveIr playback rate 2, 0.5, 4       max err 2.2e-07 (ramp), force() exact
-    KeyStep, image / spectrogram         notes at the step cursor, chords stack,
+    KeyStep preset, image / spectrogram  notes at the step cursor, chords stack,
                                          velocity 64 = -5.95 dB, Stop = undo
-    KeyStep, image / raster              key = step, toggle, erase; echo at 18 000
-    KeyStep, live                        grab+freeze, rate 2 for C4, bend, pedal,
+    KeyStep preset, image / raster       key = step, toggle, erase; echo at 18 000
+    KeyStep preset, live                 grab+freeze, rate 2 for C4, bend, pedal,
                                          knobs, play / rec latch / stop
+    MIDI monitor, MIDI control off       every message listed, nothing applied
+    Pad preset (notes 36-43, ch 10)      undo, redo, erase, next preset; pads
+                                         not painted while keys paint
+    Learn                                CC, note (as a button), Stop, bend
+    Channel filter, invert, exp. range   ok; middle = geometric mean
+    Mapping text (KSM1:)                 exact; 185 characters for 4 rows
     Plugin MIDI (event + mapped CCs)     note painted, knobs set decay and wet
-    State v4 round trip, v1-v3 load      byte-identical / defaults
+    State v5 round trip, v1-v4 load      byte-identical; v4 KeyStep -> preset
     Library: 16 presets                  each one undo step
     Low-pass / high-pass                 +29.5 / +32.0 dB pass vs stop band
     Telephone                            +30.5 dB vs 70-140 Hz, +33.1 vs 7-11 kHz
@@ -370,10 +408,10 @@ Latency is one block ($B - 1$ samples in the desktop host).
                                          524 288 taps ~340 µs (13 %)
 
 Not tested here (Linux container, no Windows, no DAW, no sound card, no
-KeyStep): the GUI and audio inside a DAW, the plugin's sidechain routing and
-MIDI routing in a real host, a real KeyStep 37 (its default knob CCs are an
-assumption; learn fixes them), the app's Windows MIDI input, the clipboard
-inside a DAW window,
+MIDI hardware): the GUI and audio inside a DAW, the plugin's sidechain
+routing and MIDI routing in a real host, any real MIDI instrument (the
+KeyStep 37's knob CCs are an assumption; learn fixes them), the app's
+Windows MIDI input, the clipboard inside a DAW window,
 the Windows binaries running (they are cross-built and inspected only), and
 live audio through a device. The plugin's processing, state and sidechain
 path are tested by driving the processor directly (`plugin_host_test`).
