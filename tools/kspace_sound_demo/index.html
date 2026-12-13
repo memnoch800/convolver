@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MRI k-space as sound</title>
+<meta name="claude:search" content="Listening page that turns raw MRI k-space data from a knee scan into audio and uses it as a convolution impulse response on a synthesized guitar riff. Four audio players with figures of the k-space, the reconstructed image and the impulse responses, plus the signal-processing steps written as equations. Similar to a sonification study or a convolution reverb demo.">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Serif:wght@500&display=swap" rel="stylesheet">
+<style>
+/* VOICE: clinical, quiet, precise; a lab note.
+   IDEA: the scanner console: grayscale image, one signal colour.
+   PICTURE: the k-space disc beside the knee it encodes; then the impulse responses.
+   COLOUR and TYPE: near-black console ground, grey ink, signal cyan #38d0e0; Plex Serif titles, Plex Sans text.
+   LAYOUT: one column to 900px; four numbered listening rows; method last. */
+:root{color-scheme:light dark;--bg:light-dark(#f6f7f8,#0d0f11);--card:light-dark(#ffffff,#16191c);--ink:light-dark(#15181b,#e4e8eb);--mute:light-dark(#5b6268,#9aa3aa);--line:light-dark(#dde1e4,#262b30);--sig:light-dark(#0a7f8c,#38d0e0)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"IBM Plex Serif",Georgia,serif;font-weight:500;line-height:1.1;text-wrap:balance;margin:0 0 .5em}
+.wrap{max-width:900px;margin:0 auto;padding:clamp(24px,4vw,56px) max(5vw,16px)}
+.mute{color:var(--mute)}a{color:var(--sig)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<style>
+.hero h1{font-size:clamp(32px,5vw,46px)}
+.lede{font-size:17px;max-width:64ch}
+figure{margin:24px 0 0;background:#fff;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+figure img{display:block;width:100%;height:auto}
+figcaption{background:var(--card);padding:10px 14px;font-size:14px;color:var(--mute)}
+</style>
+<header class="hero">
+  <h1>MRI k-space, played as sound</h1>
+  <p class="lede">The raw data from an MRI scanner is not a picture. It is <b>k-space</b>: the spatial-frequency spectrum of the image, recorded one readout line at a time as an echo signal over time. Here that signal from a knee scan is played back as audio, then used as the impulse response of a convolution reverb on a guitar riff.</p>
+  <figure>
+    <img src="kspace.png" alt="Left: log-magnitude k-space of coil 1, a bright centre fading into a noisy elliptical disc. Right: the axial knee image reconstructed by inverse 2-D FFT.">
+    <figcaption>Knee scan, 320 readout samples &times; 256 phase-encode lines &times; 8 receive coils. Left: k-space (log scale). Right: the image it encodes.</figcaption>
+  </figure>
+</header>
+
+<style>
+.clips{margin-top:40px;display:grid;gap:14px}
+.clip{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px 18px;display:grid;grid-template-columns:44px minmax(0,1fr);gap:4px 14px}
+.n{grid-row:span 3;width:44px;height:44px;border-radius:50%;border:2px solid var(--sig);color:var(--sig);display:grid;place-items:center;font-weight:600;font-size:18px}
+.clip h2{font-size:21px;margin:6px 0 0}
+.clip p{margin:0;font-size:15px;color:var(--mute)}
+.clip audio{width:100%;margin-top:8px;height:44px}
+.tag{display:inline-block;font-size:13px;color:var(--sig);border:1px solid var(--sig);border-radius:99px;padding:0 9px;margin-left:6px;vertical-align:2px}
+@media(max-width:600px){.clip{grid-template-columns:minmax(0,1fr)}.n{grid-row:auto;width:36px;height:36px;font-size:15px}}
+</style>
+<section class="clips" aria-label="Audio examples">
+  <article class="clip">
+    <div class="n">1</div>
+    <h2>The k-space itself <span class="tag">7.4 s, stereo</span></h2>
+    <p>All 256 readout lines in acquisition order, top of k-space to bottom. Coil 1 is the left channel, coil 5 the right. The steady 34 Hz buzz is the line rate; the swell in the middle is the centre of k-space, where almost all the energy sits.</p>
+    <audio controls preload="metadata" src="1_kspace_sonified.mp3"></audio>
+  </article>
+  <article class="clip">
+    <div class="n">2</div>
+    <h2>Dry guitar riff <span class="tag">5.4 s, mono</span></h2>
+    <p>An original E-minor pentatonic riff, synthesized with Karplus&ndash;Strong plucked strings and light overdrive. This is the input to examples 3 and 4.</p>
+    <audio controls preload="metadata" src="2_riff_dry.mp3"></audio>
+  </article>
+  <article class="clip">
+    <div class="n">3</div>
+    <h2>Riff &lowast; k-space, centric order <span class="tag">7.3 s, stereo</span></h2>
+    <p>Lines reordered centre-out, a real MRI acquisition scheme, so the impulse response starts loud and decays like a room. The 320-sample line period becomes a 137.8 Hz comb: a metallic, tuned-tank resonance. 100% wet.</p>
+    <audio controls preload="metadata" src="3_riff_x_kspace_centric.mp3"></audio>
+  </article>
+  <article class="clip">
+    <div class="n">4</div>
+    <h2>Riff &lowast; k-space, linear order <span class="tag">7.3 s, stereo</span></h2>
+    <p>Lines in top-to-bottom order, so the energy peak arrives about 0.93 s after each note: a swelling, reverse-reverb-like echo. 100% wet.</p>
+    <audio controls preload="metadata" src="4_riff_x_kspace_linear.mp3"></audio>
+  </article>
+  <article class="clip">
+    <div class="n">5</div>
+    <h2>Riff &lowast; clip 1 <span class="tag">12.8 s, stereo</span></h2>
+    <p>The riff convolved with the exact signal you hear in clip 1 (companded, stretched, on the 5.6 kHz carrier) as the impulse response. Each note is smeared across the full 7.4 s of the k-space sound, peaking where its centre lines fall. 100% wet.</p>
+    <audio controls preload="metadata" src="5_riff_x_clip1.mp3"></audio>
+  </article>
+</section>
+
+<style>
+.method{margin-top:48px}
+.method h2{font-size:28px}
+.method ol{padding-left:1.2em}
+.method li{margin-bottom:12px}
+.eq{overflow-x:auto;padding:4px 0}
+.src{margin-top:32px;font-size:14px;border-top:1px solid var(--line);padding-top:16px}
+</style>
+<section class="method">
+  <h2>How each clip was made</h2>
+  <figure>
+    <img src="irs.png" alt="Two impulse responses from coil 1: centric order with energy at the start decaying quickly; linear order with energy peaking near 930 ms.">
+    <figcaption>The two impulse responses (coil 1). Each is $320 \times 256 = 81\,920$ samples, $1.86$ s at 44.1 kHz.</figcaption>
+  </figure>
+  <ol>
+    <li><b>Raster to a signal.</b> With $S_c[k_x,k_y]$ the k-space of coil $c$ and $p_m$ the $m$-th phase-encode line in the chosen order, the readout lines are concatenated:
+      <div class="eq">$$s_c[n] = S_c\!\left[\,n \bmod 320,\; p_{\lfloor n/320 \rfloor}\right], \qquad n = 0,\dots,81\,919$$</div></li>
+    <li><b>Clip 1 only: compand, stretch, remodulate.</b> The peak at the centre of k-space is about 275 times the median sample magnitude, and almost all the energy is in a few central lines, so the magnitude is compressed with the phase kept, the audio counterpart of the log display above:
+      <div class="eq">$$\tilde s_c[n] = e^{\,j\angle s_c[n]}\left(\frac{|s_c[n]|}{\max|s_c|}\right)^{0.35}$$</div>
+      The signal is upsampled by 4 (so lines repeat at $44\,100/1280 \approx 34.5$ Hz) and, because k-space is complex baseband, shifted onto a $f_c = 5.6$ kHz carrier, reversing the scanner's demodulation:
+      <div class="eq">$$y_c(t) = \mathrm{Re}\!\left\{\tilde s_c^{\uparrow 4}(t)\, e^{\,j2\pi f_c t}\right\}$$</div></li>
+    <li><b>Clips 3 and 4: impulse response.</b> Output is the convolution alone, with no dry signal mixed in. The real part of the raster, energy-normalized, is the impulse response; no companding, so the true k-space dynamics shape the decay:
+      <div class="eq">$$h_c[n] = \frac{\mathrm{Re}\{s_c[n]\}}{\sqrt{\sum_m \mathrm{Re}\{s_c[m]\}^2}}, \qquad y_c = \frac{x * h_c}{\max|x * h_c|}$$</div>
+      Coil 1 drives the left channel and coil 5 the right, which gives a true-stereo width. The comb pitch is the line rate:
+      <div class="eq">$$f_{\text{comb}} = \frac{44\,100}{320} = 137.8\ \text{Hz}$$</div></li>
+    <li><b>Clip 5: clip 1 as the impulse response.</b> The stereo signal of clip 1, $y_c(t)$ from step 2, energy-normalized, convolved with the riff:
+      <div class="eq">$$h_c = \frac{y_c}{\lVert y_c \rVert_2}, \qquad z_c = \frac{x * h_c}{\max|x * h_c|}$$</div>
+      Its length is the sum of the two lengths less one sample: $5.40 + 7.43 \approx 12.83$ s.</li>
+  </ol>
+  <p class="src mute">Data: fully sampled 8-coil knee k-space from <a href="http://mridata.org">mridata.org</a>, as distributed in <a href="https://github.com/mikgroup/espirit-python">mikgroup/espirit-python</a> (<code>data/knee.cfl</code>). The guitar riff is synthesized for this page; no recording is used.</p>
+</section>
+
+</div>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
+<script>
+{
+  window.addEventListener('DOMContentLoaded', () => {
+    const go = () => {
+      if (!window.renderMathInElement) return setTimeout(go, 50);
+      renderMathInElement(document.body, {delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false});
+    };
+    go();
+    const players = [...document.querySelectorAll('audio')];
+    players.forEach(a => a.addEventListener('play', () => players.forEach(o => { if (o !== a) o.pause(); })));
+  });
+}
+</script>
+</body>
+</html>
