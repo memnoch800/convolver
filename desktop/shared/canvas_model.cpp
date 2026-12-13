@@ -21,7 +21,9 @@ bool Params::operator==(const Params& o) const {
            painted_only == o.painted_only && live_on == o.live_on && live_source == o.live_source &&
            live_window_ms == o.live_window_ms && live_update_ms == o.live_update_ms &&
            live_fade_ms == o.live_fade_ms && live_equal_power == o.live_equal_power &&
-           live_edge_ms == o.live_edge_ms && live_gate_db == o.live_gate_db && live_mute == o.live_mute;
+           live_edge_ms == o.live_edge_ms && live_gate_db == o.live_gate_db && live_mute == o.live_mute &&
+           ks_on == o.ks_on && ks_mode == o.ks_mode && ks_cc[0] == o.ks_cc[0] && ks_cc[1] == o.ks_cc[1] &&
+           ks_cc[2] == o.ks_cc[2] && ks_cc[3] == o.ks_cc[3];
 }
 
 void Layer::zero() {
@@ -529,6 +531,26 @@ void CanvasModel::pencil_down(float gx, float gy) {
     pencil_drag(gx, gy);
 }
 
+bool CanvasModel::cell_painted(float gx, float gy) const {
+    int x0, y0, w, h;
+    cell_rect((int)gx, (int)gy, &x0, &y0, &w, &h);
+    for (int y = y0; y < y0 + h; ++y)
+        for (int x = x0; x < x0 + w; ++x)
+            if (cv.paint.re[y * NX + x] != 0.0f || cv.paint.im[y * NX + x] != 0.0f) return true;
+    return false;
+}
+
+void CanvasModel::place_cell(float gx, float gy, bool erase, float level_db) {
+    if (gx < 0 || gy < 0 || gx >= NX || gy >= NY) return;
+    int x0, y0, w, h;
+    cell_rect((int)gx, (int)gy, &x0, &y0, &w, &h);
+    push_undo();
+    const float m = erase ? 0.0f : cv.peak * std::pow(10.0f, level_db / 20.0f);
+    for (int y = y0; y < y0 + h; ++y)
+        for (int x = x0; x < x0 + w; ++x) set_paint(y * NX + x, m, 0.0f);
+    touch();
+}
+
 void CanvasModel::pencil_drag(float gx, float gy) {
     if (pencil_ == 0 || gx < 0 || gy < 0 || gx >= NX || gy >= NY) return;
     int x0, y0, w, h;
@@ -711,7 +733,7 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     out.clear();
     Writer w{out};
     w.put(std::uint32_t(0x3156434B));  // "KCV1"
-    w.put(std::uint32_t(3));
+    w.put(std::uint32_t(4));
     const Params& p = prm;
     w.put(p.mapping); w.put(p.max_len_s); w.put(p.decay_s); w.put(p.predelay_ms);
     w.put(p.spec_duration_s); w.put(p.spec_fmin); w.put(p.spec_fmax);
@@ -725,6 +747,9 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     w.put(std::uint8_t(p.live_on)); w.put(p.live_source); w.put(p.live_window_ms);
     w.put(p.live_update_ms); w.put(p.live_fade_ms); w.put(std::uint8_t(p.live_equal_power));
     w.put(p.live_edge_ms); w.put(p.live_gate_db); w.put(std::uint8_t(p.live_mute));
+    // version 4 fields
+    w.put(std::uint8_t(p.ks_on)); w.put(p.ks_mode);
+    for (int k = 0; k < 4; ++k) w.put(p.ks_cc[k]);
     w.put(std::uint32_t(cv.bg.re.size()));
     for (float v : cv.bg.re) w.put(v);
     for (float v : cv.bg.im) w.put(v);
@@ -736,11 +761,11 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
 // Version 1: "KCV1", 1, v1 Params fields, n, re[n], im[n], peak (one layer,
 // read as the background). Version 2 adds the spacing/tempo/layer fields
 // after the v1 fields and stores background then paint. Version 3 adds the
-// live (sidechain) fields after the v2 ones.
+// live (sidechain) fields after the v2 ones; version 4 the KeyStep fields.
 bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
     Reader r{data, size};
     std::uint32_t magic = 0, ver = 0, n = 0;
-    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 3) return false;
+    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 4) return false;
     Params p;
     std::uint8_t b1 = 0, b2 = 0;
     bool ok = r.get(p.mapping) && r.get(p.max_len_s) && r.get(p.decay_s) && r.get(p.predelay_ms) &&
@@ -769,6 +794,13 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
         p.live_on = on != 0;
         p.live_equal_power = ep != 0;
         p.live_mute = mu != 0;
+    }
+    if (ver >= 4) {
+        std::uint8_t on = 0;
+        ok = r.get(on) && r.get(p.ks_mode) && r.get(p.ks_cc[0]) && r.get(p.ks_cc[1]) &&
+             r.get(p.ks_cc[2]) && r.get(p.ks_cc[3]);
+        if (!ok) return false;
+        p.ks_on = on != 0;
     }
     if (!r.get(n) || n != (std::uint32_t)(NX * NY)) return false;
     Canvas c;

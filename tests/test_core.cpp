@@ -214,6 +214,51 @@ static void test_fade_shapes() {
     CHECK(busy_blocks == fade && e / pk < 2e-5, "equal-power fade");
 }
 
+static void test_live_rate() {
+    std::printf("LiveIr: playback rate resamples the snapshot; force() snapshots at once\n");
+    const int B = 64, W = 1000;
+    Mem m(16 << 20);
+    IrSwitcher sw;
+    sw.init(m.arena, B, (W + B - 1) / B, 1);
+    LiveIr live;
+    live.init(m.arena, W);
+    std::vector<float> z(B, 0.0f), o(B);
+    float t = 0.0f;
+    for (int i = 0; i < 3000; ++i) live.push1(0.001f * t++);  // a ramp: interpolation is exact
+    const float newest = 0.001f * (t - 1.0f);
+    LiveIrParams lp;
+    lp.window = 200;
+    lp.update = 1000000;
+    lp.edge = 0;
+    lp.gate_rms = 0.0f;
+    lp.normalize = false;
+    const float rates[3] = {2.0f, 0.5f, 4.0f};
+    const int wins[3] = {200, 200, 1000};
+    const int expect_len[3] = {200, 200, 250};  // 1000 * 4 > max window: shortened
+    double err = 0.0;
+    bool lens = true, forced = true;
+    for (int k = 0; k < 3; ++k) {
+        lp.rate = rates[k];
+        lp.window = wins[k];
+        if (k > 0) {
+            // The update period has not passed: only force() takes a new one.
+            forced = forced && live.poll(sw, lp) == LiveIr::kWaiting;
+            live.force();
+        }
+        const int r = live.poll(sw, lp);
+        forced = forced && r == LiveIr::kLoaded;
+        while (sw.busy()) sw.process(z.data(), o.data());
+        const int L = live.last_len();
+        lens = lens && L == expect_len[k];
+        for (int i = 0; i < L; ++i) {
+            const double want = newest - 0.001 * (L - 1 - i) * rates[k];
+            err = std::max(err, std::fabs(live.last_ir()[i] - want));
+        }
+    }
+    std::printf("  rates 2, 0.5, 4: max err %.2e, lengths ok %d, force ok %d\n", err, (int)lens, (int)forced);
+    CHECK(err < 1e-5 && lens && forced, "live rate / force");
+}
+
 static void test_live_ir() {
     std::printf("LiveIr: snapshots of a second signal become the response, at most once per update\n");
     const int B = 64, W = 1000, P = (W + B - 1) / B;
@@ -576,6 +621,7 @@ int main() {
     test_switcher();
     test_fade_shapes();
     test_live_ir();
+    test_live_rate();
     test_raster();
     test_cell_spacing();
     test_phantom();

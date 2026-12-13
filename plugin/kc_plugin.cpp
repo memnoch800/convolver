@@ -1,12 +1,16 @@
 #include "kc_plugin.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #include "kc_editor.h"
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ustring.h"
+#include "pluginterfaces/vst/ivstevents.h"
+#include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstprocesscontext.h"
 #include "public.sdk/source/vst/vstparameters.h"
@@ -39,6 +43,8 @@ tresult PLUGIN_API KspacePlugin::initialize(FUnknown* context) {
     addAudioInput(STR16("Input"), SpeakerArr::kStereo);
     // Second sound for live mode: an auxiliary (sidechain) bus, off by default.
     addAudioInput(STR16("Sidechain"), SpeakerArr::kStereo, kAux, 0);
+    // MIDI for KeyStep 37 mode.
+    addEventInput(STR16("MIDI in"), 16);
     addAudioOutput(STR16("Output"), SpeakerArr::kStereo);
 
     parameters.addParameter(new RangeParameter(STR16("Wet"), kWet, STR16(""), 0.0, 2.0, 1.0));
@@ -46,13 +52,38 @@ tresult PLUGIN_API KspacePlugin::initialize(FUnknown* context) {
     parameters.addParameter(new RangeParameter(STR16("Output"), kOut, STR16(""), 0.0, 2.0, 0.7));
     parameters.addParameter(STR16("Bypass"), nullptr, 1, 0,
                             ParameterInfo::kCanAutomate | ParameterInfo::kIsBypass, kBypass);
+    for (int i = 0; i < kMidiEnd - kMidiBase; ++i) {
+        char name[32];
+        if (i < 128) std::snprintf(name, sizeof name, "MIDI CC %d", i);
+        else std::snprintf(name, sizeof name, i == 128 ? "MIDI aftertouch" : "MIDI pitch bend");
+        String128 n16;
+        Steinberg::UString(n16, 128).fromAscii(name);
+        parameters.addParameter(n16, nullptr, 0, i == 129 ? 0.5 : 0.0,
+                                ParameterInfo::kCanAutomate | ParameterInfo::kIsHidden, (ParamID)(kMidiBase + i));
+    }
 
     painter_ = std::make_unique<kcui::Painter>([this](const float* h, int n) { return sink(h, n); });
     runner_ = std::make_unique<kcui::LiveRunner>([this](kcui::LiveRunner& r) { live_tick(r); },
                                                  [this] { painter_->worker().resend(); });
     painter_->set_live(runner_.get(), {"Sidechain bus", "Right input (main uses left)"},
                        [this] { return side_peak_.load(); });
+    // KeyStep mode sets wet / dry: as host edits while the editor is open
+    // (UI thread), quietly while it is closed (control thread).
+    painter_->set_mix_handler([this](int which, float v) {
+        const ParamID id = which == 0 ? kWet : kDry;
+        if (editor_open_) {
+            edit_param(id, v, 0);
+            edit_param(id, v, 1);
+            edit_param(id, v, 2);
+        } else {
+            const double norm = to_norm(id, v);
+            apply_param(id, norm);
+            EditControllerEx1::setParamNormalized(id, norm);
+        }
+    });
     painter_->post_now(fs_.load());
+    quit_ctl_ = false;
+    ctl_ = std::thread([this] { control_loop(); });
     return kResultOk;
 }
 
@@ -61,6 +92,8 @@ tresult PLUGIN_API KspacePlugin::terminate() {
         std::lock_guard<std::mutex> l(dsp_mu_);
         active_ = false;
     }
+    quit_ctl_ = true;
+    if (ctl_.joinable()) ctl_.join();
     painter_->set_live(nullptr, {}, nullptr);
     runner_.reset();   // joins the live thread
     painter_.reset();  // joins the worker thread
@@ -76,6 +109,101 @@ bool KspacePlugin::sink(const float* h, int n) {
     if (!sw_.try_load(h, n)) return false;
     ir_len_ = n;
     return true;
+}
+
+// While the editor is closed, KeyStep MIDI is applied here (the editor's
+// timer does it while it is open).
+void KspacePlugin::control_loop() {
+    while (!quit_ctl_) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (editor_open_ || !painter_->midi_wanted()) continue;
+        std::lock_guard<std::recursive_mutex> l(ui_mu_);
+        painter_->service(fs_.load());
+    }
+}
+
+tresult PLUGIN_API KspacePlugin::getMidiControllerAssignment(int32 busIndex, int16, CtrlNumber cc, ParamID& id) {
+    if (busIndex != 0 || cc < 0 || cc >= kMidiEnd - kMidiBase) return kResultFalse;
+    id = (ParamID)(kMidiBase + cc);
+    return kResultTrue;
+}
+
+// Audio thread: MIDI for KeyStep mode into the painter's lock-free queue.
+void KspacePlugin::push_midi(ProcessData& data) {
+    kcui::MidiQueue& q = painter_->midi_queue();
+    if (data.inputEvents) {
+        const int32 n = data.inputEvents->getEventCount();
+        for (int32 i = 0; i < n; ++i) {
+            Event e;
+            if (data.inputEvents->getEvent(i, e) != kResultOk) continue;
+            kcui::MidiMsg m;
+            if (e.type == Event::kNoteOnEvent) {
+                m.status = (std::uint8_t)(0x90 | (e.noteOn.channel & 15));
+                m.d1 = (std::uint8_t)(e.noteOn.pitch & 127);
+                m.d2 = (std::uint8_t)std::clamp((int)std::lround(e.noteOn.velocity * 127.0f), 1, 127);
+            } else if (e.type == Event::kNoteOffEvent) {
+                m.status = (std::uint8_t)(0x80 | (e.noteOff.channel & 15));
+                m.d1 = (std::uint8_t)(e.noteOff.pitch & 127);
+            } else if (e.type == Event::kPolyPressureEvent) {
+                m.status = (std::uint8_t)(0xA0 | (e.polyPressure.channel & 15));
+                m.d1 = (std::uint8_t)(e.polyPressure.pitch & 127);
+                m.d2 = (std::uint8_t)std::clamp((int)std::lround(e.polyPressure.pressure * 127.0f), 0, 127);
+            } else {
+                continue;
+            }
+            q.push(m);
+        }
+    }
+    if (data.inputParameterChanges) {
+        const int32 n = data.inputParameterChanges->getParameterCount();
+        for (int32 i = 0; i < n; ++i) {
+            IParamValueQueue* pq = data.inputParameterChanges->getParameterData(i);
+            if (!pq) continue;
+            const ParamID id = pq->getParameterId();
+            if (id < kMidiBase || id >= kMidiEnd) continue;
+            const int idx = (int)(id - kMidiBase);
+            const int32 pts = pq->getPointCount();
+            for (int32 k = std::max(0, pts - 8); k < pts; ++k) {
+                int32 off;
+                ParamValue v;
+                if (pq->getPoint(k, off, v) != kResultTrue) continue;
+                kcui::MidiMsg m;
+                if (idx < 128) {
+                    m.status = 0xB0;
+                    m.d1 = (std::uint8_t)idx;
+                    m.d2 = (std::uint8_t)std::clamp((int)std::lround(v * 127.0), 0, 127);
+                } else if (idx == 128) {
+                    m.status = 0xD0;
+                    m.d1 = (std::uint8_t)std::clamp((int)std::lround(v * 127.0), 0, 127);
+                } else {
+                    const int b = std::clamp((int)std::lround(v * 16383.0), 0, 16383);
+                    m.status = 0xE0;
+                    m.d1 = (std::uint8_t)(b & 127);
+                    m.d2 = (std::uint8_t)(b >> 7);
+                }
+                q.push(m);
+            }
+        }
+    }
+    // Transport: the host's play / stop / record (the KeyStep's transport
+    // buttons usually drive the host).
+    if (data.processContext) {
+        const int st = (int)(data.processContext->state & (ProcessContext::kPlaying | ProcessContext::kRecording));
+        kcui::MidiMsg m;
+        if ((st & ProcessContext::kPlaying) && !(prev_transport_ & ProcessContext::kPlaying)) {
+            m.status = kcui::kMidiStart;
+            q.push(m);
+        }
+        if (!(st & ProcessContext::kPlaying) && (prev_transport_ & ProcessContext::kPlaying)) {
+            m.status = kcui::kMidiStop;
+            q.push(m);
+        }
+        if ((st & ProcessContext::kRecording) && !(prev_transport_ & ProcessContext::kRecording)) {
+            m.status = kcui::kMidiRecord;
+            q.push(m);
+        }
+        prev_transport_ = st;
+    }
 }
 
 // Live thread, every few ms while live mode is on.
@@ -165,6 +293,7 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
             if (!q || q->getPointCount() <= 0) continue;
             int32 off;
             ParamValue v;
+            if (q->getParameterId() >= kMidiBase) continue;  // MIDI: push_midi()
             if (q->getPoint(q->getPointCount() - 1, off, v) == kResultTrue) apply_param(q->getParameterId(), v);
         }
     }
@@ -172,6 +301,7 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
     // thread rebuilds the response when it changes).
     if (data.processContext && (data.processContext->state & ProcessContext::kTempoValid))
         painter_->worker().set_host_bpm((float)data.processContext->tempo);
+    if (painter_->midi_wanted()) push_midi(data);
     if (data.numSamples <= 0 || data.numInputs < 1 || data.numOutputs < 1 || !active_) return kResultOk;
 
     AudioBusBuffers& ib = data.inputs[0];
@@ -245,6 +375,7 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
 // State: "KCVP", u32 version, 4 doubles (plain params), u32 n, n bytes painter blob.
 tresult PLUGIN_API KspacePlugin::getState(IBStream* s) {
     if (!s) return kResultFalse;
+    std::lock_guard<std::recursive_mutex> ul(ui_mu_);
     std::vector<std::uint8_t> blob;
     painter_->serialize(blob);
     const std::uint32_t magic = 0x5056434B, ver = 1, n = (std::uint32_t)blob.size();
@@ -260,6 +391,7 @@ tresult PLUGIN_API KspacePlugin::getState(IBStream* s) {
 
 tresult PLUGIN_API KspacePlugin::setState(IBStream* s) {
     if (!s) return kResultFalse;
+    std::lock_guard<std::recursive_mutex> ul(ui_mu_);
     std::uint32_t magic = 0, ver = 0, n = 0;
     double p[4];
     int32 r = 0;

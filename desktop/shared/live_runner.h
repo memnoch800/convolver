@@ -42,6 +42,16 @@ public:
     // Before a canvas response is loaded (DSP lock held).
     static void canvas_fade(kc::IrSwitcher& sw, float fs, int block);
 
+    // Performance controls (any thread, lock-free).
+    // grab(): take a snapshot at the next tick, even while frozen.
+    // freeze: keep the current snapshot (no updates) until released.
+    // rate: playback rate of later snapshots (see LiveIrParams::rate).
+    void grab() { grab_.store(true, std::memory_order_release); }
+    void set_freeze(bool on) { freeze_.store(on, std::memory_order_release); }
+    bool frozen() const { return freeze_.load(std::memory_order_acquire); }
+    void set_rate(float r) { rate_.store(r, std::memory_order_relaxed); }
+    float rate() const { return rate_.load(std::memory_order_relaxed); }
+
     // Status for the UI.
     int status() const { return status_.load(); }   // last LiveIr result, -1 before the first
     int loads() const { return loads_.load(); }     // snapshots loaded so far
@@ -60,6 +70,9 @@ private:
     Params prm_;
     std::atomic<bool> on_{false};
     std::atomic<int> source_{0};
+    std::atomic<bool> grab_{false}, freeze_{false};
+    std::atomic<float> rate_{1.0f};
+    bool pending_grab_ = false;  // runner thread only
     std::atomic<int> status_{-1}, loads_{0};
     std::atomic<float> rms_{0.0f};
     std::vector<float> snap_;

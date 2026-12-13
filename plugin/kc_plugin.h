@@ -5,6 +5,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "../core/ir_switcher.h"
@@ -17,12 +18,22 @@ namespace kcvst {
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
-enum ParamIds : ParamID { kWet = 0, kDry = 1, kOut = 2, kBypass = 3 };
+enum ParamIds : ParamID {
+    kWet = 0,
+    kDry = 1,
+    kOut = 2,
+    kBypass = 3,
+    // Hidden parameters that receive MIDI CCs, aftertouch and pitch bend
+    // through IMidiMapping (VST3 has no CC events): kMidiBase + 0..127 for
+    // CCs, + 128 aftertouch, + 129 pitch bend.
+    kMidiBase = 1000,
+    kMidiEnd = kMidiBase + 130
+};
 
 // {Processor+controller class id}
 static const FUID kPluginUID(0x6B437376, 0x2D4B5370, 0x61636531, 0x0000C0DE);
 
-class KspacePlugin : public SingleComponentEffect {
+class KspacePlugin : public SingleComponentEffect, public IMidiMapping {
 public:
     KspacePlugin();
     ~KspacePlugin() override;
@@ -43,6 +54,17 @@ public:
     tresult PLUGIN_API getState(IBStream* state) SMTG_OVERRIDE;
     IPlugView* PLUGIN_API createView(FIDString name) SMTG_OVERRIDE;
 
+    // IMidiMapping: CCs, aftertouch and pitch bend on any channel of the
+    // MIDI input go to the hidden kMidiBase parameters.
+    tresult PLUGIN_API getMidiControllerAssignment(int32 busIndex, int16 channel, CtrlNumber midiControllerNumber,
+                                                   ParamID& id) SMTG_OVERRIDE;
+
+    OBJ_METHODS(KspacePlugin, SingleComponentEffect)
+    DEFINE_INTERFACES
+        DEF_INTERFACE(IMidiMapping)
+    END_DEFINE_INTERFACES(SingleComponentEffect)
+    REFCOUNT_METHODS(SingleComponentEffect)
+
     // Editor access.
     kcui::Painter& painter() { return *painter_; }
     float sample_rate() const { return fs_.load(); }
@@ -50,6 +72,10 @@ public:
     float meter_out() const { return out_peak_.load(); }
     float meter_side() const { return side_peak_.load(); }
     kcui::LiveRunner& live_runner() { return *runner_; }
+    // The editor holds this while it updates and draws the painter; the
+    // control thread and get/setState take it too.
+    std::recursive_mutex& ui_mutex() { return ui_mu_; }
+    void set_editor_open(bool open) { editor_open_ = open; }
     // Parameter edit from the editor (informs the host for automation).
     void edit_param(ParamID id, double plain, int phase);  // phase: 0 begin, 1 perform, 2 end
     double param_plain(ParamID id);
@@ -59,11 +85,17 @@ public:
 private:
     bool sink(const float* h, int n);
     void live_tick(kcui::LiveRunner& r);
+    void control_loop();
+    void push_midi(ProcessData& data);
     void apply_param(ParamID id, double normalized);
 
     std::unique_ptr<kcui::Painter> painter_;
     std::unique_ptr<kcui::LiveRunner> runner_;
     std::mutex dsp_mu_;
+    std::recursive_mutex ui_mu_;
+    std::atomic<bool> editor_open_{false}, quit_ctl_{false};
+    std::thread ctl_;
+    int prev_transport_ = 0;  // audio thread: last ProcessContext play/record bits
     std::atomic<bool> active_{false};
     std::atomic<float> fs_{48000.0f};
     std::atomic<int> ir_len_{0};

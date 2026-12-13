@@ -7,6 +7,7 @@
 
 #include "../desktop/shared/canvas_model.h"
 #include "../desktop/shared/image_io.h"
+#include "../desktop/shared/keystep.h"
 
 using namespace kcui;
 
@@ -117,7 +118,7 @@ static std::vector<std::uint8_t> v1_blob(const Params& p, const std::vector<floa
 }
 
 static void test_state() {
-    std::printf("State: version-1 and -2 blobs load; version-3 round trip is exact\n");
+    std::printf("State: version-1 to -3 blobs load; version-4 round trip is exact\n");
     // v1: canvas becomes the background, paint layer empty, parameters kept.
     CanvasModel ref;  // phantom
     Params p1;
@@ -152,6 +153,7 @@ static void test_state() {
     b.prm.live_on = true; b.prm.live_source = 1; b.prm.live_window_ms = 250.0f;
     b.prm.live_update_ms = 75.0f; b.prm.live_fade_ms = 12.0f; b.prm.live_equal_power = false;
     b.prm.live_edge_ms = 2.5f; b.prm.live_gate_db = -42.0f; b.prm.live_mute = true;
+    b.prm.ks_on = true; b.prm.ks_mode = 1; b.prm.ks_cc[2] = 20;
     b.brush.hard = true;
     b.begin_stroke(30, 40, false);
     b.stroke_to(60, 80);
@@ -161,16 +163,28 @@ static void test_state() {
     CanvasModel c;
     const bool ok2 = c.deserialize(s1.data(), s1.size());
     c.serialize(s2);
-    std::printf("  v3 blob %zu bytes: loaded %d, re-serialised identical %d\n", s1.size(), (int)ok2,
+    std::printf("  v4 blob %zu bytes: loaded %d, re-serialised identical %d\n", s1.size(), (int)ok2,
                 (int)(s1 == s2));
     CHECK(ok2 && s1 == s2 && c.prm == b.prm && c.cv.paint.re == b.cv.paint.re &&
-          c.cv.bg.im == b.cv.bg.im && c.cv.peak == b.cv.peak, "v3 round trip");
-    // A v2 blob (v3 without the 27 bytes of live fields) loads with live defaults.
+          c.cv.bg.im == b.cv.bg.im && c.cv.peak == b.cv.peak, "v4 round trip");
+    // A v3 blob (v4 without the 21 bytes of KeyStep fields) and a v2 blob
+    // (also without the 27 bytes of live fields) load with defaults.
+    const std::size_t tail = 4 + 4 * 4 * (std::size_t)(NX * NY) + 4;  // n, 2 layers re/im, peak
     {
-        const std::size_t tail = 4 + 4 * 4 * (std::size_t)(NX * NY) + 4;  // n, 2 layers re/im, peak
+        std::vector<std::uint8_t> v3(s1);
+        const std::size_t at = v3.size() - tail - 21;
+        v3.erase(v3.begin() + (long)at, v3.begin() + (long)(at + 21));
+        v3[4] = 3;
+        CanvasModel d;
+        const bool ok = d.deserialize(v3.data(), v3.size());
+        std::printf("  v3 blob %zu bytes: loaded %d, KeyStep off %d\n", v3.size(), (int)ok, (int)!d.prm.ks_on);
+        CHECK(ok && !d.prm.ks_on && d.prm.ks_cc[2] == 76 && d.prm.live_on && d.prm.live_gate_db == -42.0f,
+              "v3 load");
+    }
+    {
         std::vector<std::uint8_t> v2(s1);
-        const std::size_t at = v2.size() - tail - 27;
-        v2.erase(v2.begin() + (long)at, v2.begin() + (long)(at + 27));
+        const std::size_t at = v2.size() - tail - 48;
+        v2.erase(v2.begin() + (long)at, v2.begin() + (long)(at + 48));
         v2[4] = 2;
         CanvasModel d;
         const bool ok3 = d.deserialize(v2.data(), v2.size());
@@ -661,6 +675,146 @@ static void test_defaults() {
     std::printf("  ok\n");
 }
 
+static void ks(Keystep& k, CanvasModel& m, const KsHost& h, int s, int d1, int d2 = 0) {
+    MidiMsg msg;
+    msg.status = (std::uint8_t)s;
+    msg.d1 = (std::uint8_t)d1;
+    msg.d2 = (std::uint8_t)d2;
+    k.handle(msg, m, h);
+}
+
+static void test_keystep() {
+    std::printf("KeyStep 37 mode: keys, strips, knobs, pedal and transport in both mappings\n");
+    float mix[2] = {-1.0f, -1.0f};
+    KsHost h;
+    h.set_mix = [&](int w, float v) { mix[w] = v; };
+    // --- Image mode, spectrogram: notes at the step cursor; chords stack.
+    {
+        CanvasModel m;
+        m.clear();
+        m.prm.mapping = 2;
+        m.prm.ks_on = true;
+        m.prm.ks_mode = kKsImage;
+        Keystep k;
+        const int row440 = kc::additive_freq_row(m.additive_params(), NY, 440.0);
+        const int row523 = kc::additive_freq_row(m.additive_params(), NY, 523.25);
+        const int row659 = kc::additive_freq_row(m.additive_params(), NY, 659.26);
+        int a0, a1, b0, b1;
+        m.beat_columns(0.0f, &a0, &a1);
+        m.beat_columns((float)a1 + 1.0f, &b0, &b1);
+        ks(k, m, h, 0x90, 69, 127);  // A4 at step 0
+        ks(k, m, h, 0x80, 69, 0);
+        ks(k, m, h, 0x90, 72, 127);  // C5 at step 1 ...
+        ks(k, m, h, 0x90, 76, 64);   // ... E5 stacked while C5 is held
+        ks(k, m, h, 0x80, 72, 0);
+        ks(k, m, h, 0x80, 76, 0);
+        const bool step0 = mag(m, a0, row440) > 0 && mag(m, a1, row440) > 0 && mag(m, b0, row440) == 0;
+        const bool step1 = mag(m, b0, row523) > 0 && mag(m, b1, row523) > 0 && mag(m, b0, row659) > 0 &&
+                           mag(m, a0, row523) == 0;
+        // Velocity 64 is 20 log10(64/127) = -5.95 dB below velocity 127.
+        const float rel = 20.0f * std::log10(mag(m, b0, row659) / mag(m, b0, row523));
+        std::printf("  spectrogram: step 0 cols %d-%d A4 %d, step 1 cols %d-%d C5+E5 %d, E5 %.2f dB\n", a0, a1,
+                    (int)step0, b0, b1, (int)step1, rel);
+        CHECK(step0 && step1 && std::fabs(rel + 5.95f) < 0.1f, "spectrogram notes");
+        ks(k, m, h, kMidiStop, 0);  // Stop = undo: E5 goes
+        CHECK(mag(m, b0, row659) == 0 && mag(m, b0, row523) > 0, "stop = undo");
+        ks(k, m, h, 0xE0, 0x7F, 0x7F);  // pitch strip flick up: cursor +1
+        ks(k, m, h, 0xE0, 0x00, 0x40);
+        CHECK(k.cursor_x > b1, "pitch flick moves the cursor");
+        ks(k, m, h, kMidiStart, 0);
+        CHECK(k.cursor_x == 0, "play = cursor to start");
+        // Knobs (default CCs), mod strip, learn.
+        ks(k, m, h, 0xB0, 74, 127);
+        ks(k, m, h, 0xB0, 71, 127);
+        ks(k, m, h, 0xB0, 77, 127);
+        ks(k, m, h, 0xB0, 1, 0);
+        CHECK(m.prm.decay_s == 10.0f && m.prm.predelay_ms == 500.0f && mix[0] == 2.0f && m.prm.bg_level == 0.0f,
+              "image knobs");
+        k.learn = 2;
+        ks(k, m, h, 0xB0, 20, 5);
+        ks(k, m, h, 0xB0, 20, 127);
+        CHECK(m.prm.ks_cc[2] == 20 && std::fabs(m.prm.spec_duration_s - 10.0f) < 1e-3f, "knob learn");
+        std::printf("  knobs, mod strip, learn ok (%s)\n", k.last_action.c_str());
+    }
+    // --- Image mode, raster: keys are steps on a 16-per-row grid.
+    {
+        CanvasModel m;
+        m.clear();
+        m.prm.mapping = 0;
+        m.prm.ks_mode = kKsImage;
+        Keystep::setup_steps(m);
+        Keystep k;
+        auto step_on = [&](int n) {
+            kc::KGrid g;
+            g.nx = NX;
+            g.ny = NY;
+            std::vector<int> sc(NY);
+            int cx, cy;
+            kc::cell_coords(g, raster_order(m.prm), cell_layout(m.prm, m.fs, m.host_bpm), n, &cx, &cy, sc.data());
+            return m.cell_painted((float)cx, (float)cy);
+        };
+        ks(k, m, h, 0x90, 48, 127);
+        ks(k, m, h, 0x90, 50, 100);
+        const bool set = step_on(0) && step_on(2) && !step_on(1);
+        ks(k, m, h, 0x90, 48, 127);  // again: toggles off
+        const bool toggled = !step_on(0) && step_on(2);
+        ks(k, m, h, kMidiRecord, 0);  // erase mode
+        ks(k, m, h, 0x90, 49, 127);   // empty step: stays empty
+        ks(k, m, h, 0x90, 50, 127);   // removes
+        const bool erased = !step_on(1) && !step_on(2);
+        // The echo lands at step * (1/16 note at 120 BPM) = 6000 samples.
+        ks(k, m, h, kMidiRecord, 0);
+        ks(k, m, h, 0x90, 51, 127);
+        m.prm.painted_only = true;
+        std::vector<float> ir;
+        build_ir(m.cv, m.prm, 48000.0f, ir);
+        int first = -1;
+        for (size_t t = 0; t < ir.size(); ++t)
+            if (ir[t] != 0.0f) {
+                first = (int)t;
+                break;
+            }
+        std::printf("  raster steps: set %d, toggle %d, erase %d, step 3 echo at %d (expected 18000)\n", (int)set,
+                    (int)toggled, (int)erased, first);
+        CHECK(set && toggled && erased && first == 18000, "raster steps");
+    }
+    // --- Live mode: grab, freeze, pitch, bend, pedal, transport.
+    {
+        CanvasModel m;
+        m.prm.ks_mode = kKsLive;
+        LiveRunner r([](LiveRunner&) {}, nullptr);
+        h.live = &r;
+        Keystep k;
+        ks(k, m, h, 0x90, 72, 127);
+        const bool held = r.frozen() && std::fabs(r.rate() - 2.0f) < 1e-5f && std::fabs(mix[0] - 1.8f) < 1e-5f;
+        ks(k, m, h, 0xE0, 0x7F, 0x7F);  // +2 semitones
+        const bool bent = std::fabs(r.rate() - std::pow(2.0f, 14.0f / 12.0f)) < 1e-3f;
+        ks(k, m, h, 0xE0, 0x00, 0x40);
+        ks(k, m, h, 0x80, 72, 0);
+        const bool released = !r.frozen() && std::fabs(r.rate() - 1.0f) < 1e-5f;
+        ks(k, m, h, 0xB0, 64, 127);
+        const bool pedal = r.frozen();
+        ks(k, m, h, 0xB0, 64, 0);
+        ks(k, m, h, 0xB0, 1, 127);
+        ks(k, m, h, 0xB0, 74, 0);
+        ks(k, m, h, 0xB0, 76, 127);
+        ks(k, m, h, 0xD0, 127);
+        const bool knobs = std::fabs(m.prm.live_window_ms - 2000.0f) < 0.5f &&
+                           std::fabs(m.prm.live_update_ms - 10.0f) < 1e-3f && m.prm.live_gate_db == -10.0f &&
+                           m.prm.live_edge_ms == 50.0f;
+        ks(k, m, h, kMidiStart, 0);
+        const bool on = m.prm.live_on;
+        ks(k, m, h, kMidiRecord, 0);
+        const bool latch = r.frozen();
+        ks(k, m, h, kMidiStop, 0);
+        const bool off = !m.prm.live_on && !r.frozen();
+        std::printf("  live: hold %d, bend %d, release %d, pedal %d, knobs %d, play %d, rec latch %d, stop %d\n",
+                    (int)held, (int)bent, (int)released, (int)pedal, (int)knobs, (int)on, (int)latch, (int)off);
+        CHECK(held && bent && released && pedal && knobs && on && latch && off, "live mode controls");
+        h.live = nullptr;
+    }
+}
+
 int main() {
     test_stroke_strength();
     test_undo_redo();
@@ -675,6 +829,7 @@ int main() {
     test_fade_line();
     test_comb_spatter_stamp();
     test_image_converter();
+    test_keystep();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL MODEL TESTS PASSED\n", g_fail);
     return g_fail ? 1 : 0;
 }

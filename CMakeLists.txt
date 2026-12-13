@@ -46,7 +46,7 @@ target_include_directories(kc_core PUBLIC core)
 # ---------------------------------------------------------------- canvas model
 # Painter data and editing logic without GUI (shared by app, plugin, tests).
 add_library(kc_model STATIC desktop/shared/canvas_model.cpp desktop/shared/image_io.cpp
-  desktop/shared/live_runner.cpp)
+  desktop/shared/live_runner.cpp desktop/shared/keystep.cpp)
 find_package(Threads REQUIRED)
 target_include_directories(kc_model PUBLIC desktop/shared)
 target_include_directories(kc_model PRIVATE third_party/stb)
@@ -86,12 +86,12 @@ if(KC_BUILD_DESKTOP)
   target_include_directories(kc_painter PUBLIC desktop ${IMGUI})
   target_link_libraries(kc_painter PUBLIC kc_model kc_core miniaudio)
 
-  add_executable(kspace_convolver WIN32 desktop/main.cpp desktop/engine.cpp)
+  add_executable(kspace_convolver WIN32 desktop/main.cpp desktop/engine.cpp desktop/midi_in.cpp)
   target_link_libraries(kspace_convolver PRIVATE kc_painter kc_core imgui miniaudio glfw)
   if(WIN32)
     kc_add_version_resource(kspace_convolver VFT_APP kspace_convolver.exe
                             "K-space Convolver (standalone)" app.manifest 1)
-    target_link_libraries(kspace_convolver PRIVATE opengl32 ole32)
+    target_link_libraries(kspace_convolver PRIVATE opengl32 ole32 winmm)
     # WIN32 subsystem: keep a normal main() as the entry point.
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
       target_link_options(kspace_convolver PRIVATE -Wl,--subsystem,windows)

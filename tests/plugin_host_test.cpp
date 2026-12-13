@@ -10,6 +10,34 @@
 #include <random>
 #include <thread>
 using namespace Steinberg; using namespace Steinberg::Vst;
+#include "pluginterfaces/vst/ivstevents.h"
+// Minimal host-side event list and parameter changes (one point per queue).
+struct Events : IEventList {
+  std::vector<Event> ev;
+  tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
+  uint32 PLUGIN_API addRef() override { return 1; } uint32 PLUGIN_API release() override { return 1; }
+  int32 PLUGIN_API getEventCount() override { return (int32)ev.size(); }
+  tresult PLUGIN_API getEvent(int32 i, Event& e) override { if(i<0||i>=(int32)ev.size()) return kResultFalse; e=ev[i]; return kResultOk; }
+  tresult PLUGIN_API addEvent(Event& e) override { ev.push_back(e); return kResultOk; }
+};
+struct Queue : IParamValueQueue {
+  ParamID id; ParamValue v;
+  Queue(ParamID i, ParamValue x) : id(i), v(x) {}
+  tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
+  uint32 PLUGIN_API addRef() override { return 1; } uint32 PLUGIN_API release() override { return 1; }
+  ParamID PLUGIN_API getParameterId() override { return id; }
+  int32 PLUGIN_API getPointCount() override { return 1; }
+  tresult PLUGIN_API getPoint(int32, int32& off, ParamValue& val) override { off=0; val=v; return kResultTrue; }
+  tresult PLUGIN_API addPoint(int32, ParamValue, int32&) override { return kResultFalse; }
+};
+struct Changes : IParameterChanges {
+  std::vector<Queue> q;
+  tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
+  uint32 PLUGIN_API addRef() override { return 1; } uint32 PLUGIN_API release() override { return 1; }
+  int32 PLUGIN_API getParameterCount() override { return (int32)q.size(); }
+  IParamValueQueue* PLUGIN_API getParameterData(int32 i) override { return i>=0&&i<(int32)q.size()? &q[i] : nullptr; }
+  IParamValueQueue* PLUGIN_API addParameterData(const ParamID&, int32&) override { return nullptr; }
+};
 int main(){
   auto* p = new kcvst::KspacePlugin();
   if (p->initialize(nullptr)!=kResultOk){ printf("init failed\n"); return 1; }
@@ -101,6 +129,34 @@ int main(){
     live_ok = loads_noise>=3 && loads_held>=loads_noise && st_hold==kc::LiveIr::kSilentHold &&
               hs.size()==2400 && e2/pk2<1e-5 && loads_after==loads_held && tail_pk<1e-6 && tl==canvas_len;
   }
+  // KeyStep 37 mode through VST3 MIDI: a note event and mapped CC / bend parameters.
+  bool ks_ok=false;
+  { auto& m = p->painter().model();
+    { std::lock_guard<std::recursive_mutex> ul(p->ui_mutex());
+      m.clear(); m.prm.mapping=2; m.prm.decay_s=0.0f; m.prm.ks_on=true; m.prm.ks_mode=kcui::kKsImage;
+      p->painter().service(48000.0f); }   // MIDI wanted from now on; the control thread applies it
+    ParamID id=0; const bool mapped = p->getMidiControllerAssignment(0, 3, 74, id)==kResultTrue && id==kcvst::kMidiBase+74;
+    Events ev; Event e{}; e.type=Event::kNoteOnEvent; e.noteOn.pitch=69; e.noteOn.velocity=1.0f; ev.ev.push_back(e);
+    Changes ch; ch.q.push_back(Queue((ParamID)(kcvst::kMidiBase+74), 1.0));
+    ch.q.push_back(Queue((ParamID)(kcvst::kMidiBase+77), 0.25));    // knob 4 -> wet 0.5
+    ProcessContext tc{}; tc.state = ProcessContext::kPlaying; tc.sampleRate=48000.0;
+    std::vector<float> a0(256,0.0f), a1(256,0.0f), b0(256), b1(256);
+    float* in[2]={a0.data(),a1.data()}; float* out[2]={b0.data(),b1.data()};
+    AudioBusBuffers ib{}; ib.numChannels=2; ib.channelBuffers32=in; AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
+    ProcessData pd; pd.numSamples=256; pd.numInputs=1; pd.inputs=&ib; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32;
+    pd.inputEvents=&ev; pd.inputParameterChanges=&ch; pd.processContext=&tc;
+    p->process(pd);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));   // control thread (editor closed)
+    std::lock_guard<std::recursive_mutex> ul(p->ui_mutex());
+    const int row=kc::additive_freq_row(m.additive_params(), kcui::NY, 440.0);
+    int x0,x1; m.beat_columns(0.0f,&x0,&x1);
+    const bool note = m.cv.paint.re[row*kcui::NX+x0]!=0.0f || m.cv.paint.im[row*kcui::NX+x0]!=0.0f;
+    const double wet = p->param_plain(kcvst::kWet);
+    printf("keystep: CC 74 mapped %d, A4 painted at row %d %d, knob 1 -> decay %.1f s, knob 4 -> wet %.2f, %s\n",
+           (int)mapped, row, (int)note, m.prm.decay_s, wet, p->painter().keystep().last_action.c_str());
+    ks_ok = mapped && note && m.prm.decay_s==10.0f && std::fabs(wet-2.0*32.0/127.0)<1e-6 && p->painter().keystep().cursor_x==0;
+  }
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
-  bool ok = err/pk<1e-5 && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
+  printf("flags: conv %d state %d tempo %d live %d ks %d\n", (int)(err/pk<1e-5), (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)ks_ok);
+  bool ok = err/pk<1e-5 && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && ks_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
 }

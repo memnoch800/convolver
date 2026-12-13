@@ -54,6 +54,11 @@ struct Params {
     float live_edge_ms = 5.0f;     // raised-cosine edges of the window
     float live_gate_db = -60.0f;   // window RMS below this (dBFS) is silence
     bool live_mute = false;        // on silence: mute (else hold the last response)
+    // v4: KeyStep 37 mode (keystep.h): on/off, mapping (0 live, 1 image) and
+    // the CCs the four knobs send.
+    bool ks_on = false;
+    int ks_mode = 0;
+    int ks_cc[4] = {74, 71, 76, 77};
     bool operator==(const Params& o) const;
     bool operator!=(const Params& o) const { return !(*this == o); }
 };
@@ -179,6 +184,10 @@ public:
     void pencil_down(float gx, float gy);
     void pencil_drag(float gx, float gy);
     void pencil_up() { pencil_ = 0; }
+    // One cell (block) set to level_db, or cleared: one undo step. Unlike the
+    // pencil it never toggles (for MIDI keys).
+    void place_cell(float gx, float gy, bool erase, float level_db);
+    bool cell_painted(float gx, float gy) const;
     // Image stamp brush: brightness 0..1, w x h, row-major (top row first).
     void set_stamp(const std::vector<float>& img, int w, int h);
     bool has_stamp() const { return stamp_w_ > 0; }
@@ -208,7 +217,7 @@ public:
     unsigned revision() const { return revision_; }
     void touch() { ++revision_; }
 
-    // State blob (plugin state). Writes version 3, reads 1, 2 and 3.
+    // State blob (plugin state). Writes version 4, reads 1 to 4.
     void serialize(std::vector<std::uint8_t>& out) const;
     bool deserialize(const std::uint8_t* data, std::size_t size);
 

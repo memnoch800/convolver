@@ -189,6 +189,8 @@ Painter::Painter(IrWorker::Sink sink) : worker_(std::move(sink)) {
     mag_.assign(NX * NY, 0.0f);
     last_post_ = std::chrono::steady_clock::now() - std::chrono::seconds(1);
     last_key_ = last_post_;
+    last_midi_ = last_post_;
+    for (auto& t : ks_touch_time_) t = last_post_;
 }
 
 Painter::~Painter() {}
@@ -325,7 +327,37 @@ void Painter::sync_live() {
     live_synced_ = true;
 }
 
+void Painter::apply_midi() {
+    const auto now = std::chrono::steady_clock::now();
+    const Params& p = m_.prm;
+    KsHost h;
+    h.set_mix = mix_;
+    h.live = live_;
+    if (ks_was_on_ != p.ks_on || ks_was_mode_ != p.ks_mode) {
+        ks_.reset(h);
+        ks_was_on_ = p.ks_on;
+        ks_was_mode_ = p.ks_mode;
+    }
+    ks_wanted_.store(p.ks_on, std::memory_order_relaxed);
+    // Messages left from a long pause (window closed, mode off) are stale.
+    if (!p.ks_on || now - last_midi_ > std::chrono::seconds(1)) midi_q_.clear();
+    last_midi_ = now;
+    if (!p.ks_on) return;
+    MidiMsg msg;
+    int n = 0;
+    while (n++ < 256 && midi_q_.pop(msg)) ks_.handle(msg, m_, h);
+}
+
+void Painter::service(float fs) {
+    m_.fs = fs;
+    m_.host_bpm = worker_.host_bpm();
+    apply_midi();
+    sync_live();
+    post_if_changed(fs);
+}
+
 void Painter::update(float fs) {
+    apply_midi();
     sync_live();
     m_.fs = fs;
     m_.host_bpm = worker_.host_bpm();
@@ -346,6 +378,10 @@ void Painter::update(float fs) {
         view_dirty_ = false;
         view_rev_ = m_.revision();
     }
+    post_if_changed(fs);
+}
+
+void Painter::post_if_changed(float fs) {
     const auto now = std::chrono::steady_clock::now();
     const bool changed = force_post_ || posted_rev_ != m_.revision() || m_.prm != posted_prm_;
     if (changed && auto_apply_ && now - last_post_ > std::chrono::milliseconds(120)) post_now(fs);
@@ -721,6 +757,168 @@ void Painter::draw_echo_list() {
     }
 }
 
+// A plain schematic of the KeyStep 37's MIDI controls: transport, four
+// knobs, the two touch strips and 37 keys. The last control touched glows;
+// hovering one shows what it does in the current mapping.
+void Painter::draw_keystep_panel() {
+    Params& p = m_.prm;
+    if (!ImGui::CollapsingHeader("KeyStep 37 mode")) return;
+    ImGui::Checkbox("Use a KeyStep 37 (MIDI)", &p.ks_on);
+    ImGui::SetItemTooltip("Every MIDI control of the KeyStep drives a setting. Plugin: route the KeyStep's "
+                          "MIDI to this plug-in. App: pick the MIDI input in the Audio panel.");
+    ImGui::RadioButton("Another instrument (live)", &p.ks_mode, kKsLive);
+    ImGui::SameLine();
+    ImGui::RadioButton("Image / canvas", &p.ks_mode, kKsImage);
+    if (p.ks_mode == kKsLive && live_ && !p.live_on)
+        ImGui::TextDisabled("Live mode is off: press Play on the KeyStep or tick it below.");
+    if (p.ks_mode == kKsImage) {
+        if (ImGui::Button(p.mapping == 2 ? "Snap to semitones" : "Step grid: 16 per row, 1/16 notes")) {
+            Keystep::setup_steps(m_);
+        }
+        ImGui::SetItemTooltip("Raster: keys become steps of a 16-step-per-row grid at the tempo. "
+                              "Spectrogram: notes snap to semitones.");
+    }
+
+    // ---- schematic
+    const auto now = std::chrono::steady_clock::now();
+    for (int c = 0; c < kKsCount; ++c)
+        if (ks_.touches[c] != ks_touch_seen_[c]) {
+            ks_touch_seen_[c] = ks_.touches[c];
+            ks_touch_time_[c] = now;
+        }
+    auto glow = [&](int c) {
+        const float age = std::chrono::duration<float>(now - ks_touch_time_[c]).count();
+        return std::clamp(1.0f - age / 0.8f, 0.0f, 1.0f);
+    };
+    auto mixc = [](float g, int base) {
+        const int r = (int)(base + g * (40 - base)), gg = (int)(base + g * (220 - base)),
+                  b = (int)(base + g * (200 - base));
+        return IM_COL32(r, gg, b, 255);
+    };
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float W = std::max(240.0f, ImGui::GetContentRegionAvail().x), H = 150.0f;
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("ks_schematic", ImVec2(W, H));
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 mp = ImGui::GetIO().MousePos;
+    int hover = -1;
+    auto in = [&](float x0, float y0, float x1, float y1) {
+        return hovered && mp.x >= o.x + x0 && mp.x < o.x + x1 && mp.y >= o.y + y0 && mp.y < o.y + y1;
+    };
+    const ImU32 edge = IM_COL32(90, 100, 110, 255), text = IM_COL32(200, 205, 210, 255);
+    dl->AddRectFilled(o, ImVec2(o.x + W, o.y + H), IM_COL32(28, 31, 35, 255), 6.0f);
+    // Transport (top left).
+    const char* tl[3] = {"Stop", "Play", "Rec"};
+    const int tc[3] = {kKsStop, kKsPlay, kKsRec};
+    for (int i = 0; i < 3; ++i) {
+        const float x0 = 8.0f + i * 42.0f, y0 = 10.0f;
+        dl->AddRectFilled(ImVec2(o.x + x0, o.y + y0), ImVec2(o.x + x0 + 36, o.y + y0 + 22),
+                          mixc(glow(tc[i]), 50), 3.0f);
+        dl->AddRect(ImVec2(o.x + x0, o.y + y0), ImVec2(o.x + x0 + 36, o.y + y0 + 22), edge, 3.0f);
+        dl->AddText(ImVec2(o.x + x0 + 4, o.y + y0 + 4), text, tl[i]);
+        if (in(x0, y0, x0 + 36, y0 + 22)) hover = tc[i];
+    }
+    if ((p.ks_mode == kKsLive && ks_.rec_latch) || (p.ks_mode == kKsImage && ks_.erase_keys))
+        dl->AddCircleFilled(ImVec2(o.x + 8 + 84 + 31, o.y + 15), 3.0f, IM_COL32(230, 60, 60, 255));
+    // Knobs (top right).
+    for (int k = 0; k < 4; ++k) {
+        const int c = kKsKnob1 + k;
+        const float cx = W - 26.0f - (3 - k) * 40.0f, cy = 24.0f, r = 14.0f;
+        dl->AddCircleFilled(ImVec2(o.x + cx, o.y + cy), r, mixc(glow(c), 50));
+        dl->AddCircle(ImVec2(o.x + cx, o.y + cy), r, edge);
+        const float a = 3.14159f * (0.75f + 1.5f * ks_.value[c]);
+        dl->AddLine(ImVec2(o.x + cx, o.y + cy),
+                    ImVec2(o.x + cx + std::cos(a) * (r - 2), o.y + cy + std::sin(a) * (r - 2)), text, 2.0f);
+        char lab[8];
+        std::snprintf(lab, sizeof lab, "%d", k + 1);
+        dl->AddText(ImVec2(o.x + cx - 3, o.y + cy + r + 1), text, lab);
+        if (in(cx - r, cy - r, cx + r, cy + r)) hover = c;
+    }
+    // Touch strips (bottom left) and pedal / aftertouch markers.
+    const float ky0 = 60.0f, ky1 = H - 8.0f;
+    const int sc[2] = {kKsPitch, kKsMod};
+    for (int i = 0; i < 2; ++i) {
+        const float x0 = 8.0f + i * 18.0f;
+        dl->AddRectFilled(ImVec2(o.x + x0, o.y + ky0), ImVec2(o.x + x0 + 12, o.y + ky1), mixc(glow(sc[i]), 40), 3.0f);
+        dl->AddRect(ImVec2(o.x + x0, o.y + ky0), ImVec2(o.x + x0 + 12, o.y + ky1), edge, 3.0f);
+        const float t = i == 0 ? 0.5f + 0.5f * ks_.value[kKsPitch] : ks_.value[kKsMod];
+        const float y = ky1 - t * (ky1 - ky0);
+        dl->AddLine(ImVec2(o.x + x0, o.y + y), ImVec2(o.x + x0 + 12, o.y + y), text, 2.0f);
+        if (in(x0, ky0, x0 + 12, ky1)) hover = sc[i];
+    }
+    // Keys: 22 white keys, C to C (MIDI 48..84 shown; other octaves fold in).
+    const float kx0 = 48.0f, kx1 = W - 8.0f, wk = (kx1 - kx0) / 22.0f;
+    const int white[7] = {0, 2, 4, 5, 7, 9, 11};
+    int lit = -1;
+    if (ks_.touches[kKsKeys] > 0) {
+        lit = (int)std::lround(ks_.value[kKsKeys] * 127.0f);
+        while (lit < 48) lit += 12;
+        while (lit > 84) lit -= 12;
+    }
+    const float kg = glow(kKsKeys);
+    for (int i = 0; i < 22; ++i) {
+        const int note = 48 + 12 * (i / 7) + white[i % 7];
+        const float x = kx0 + i * wk;
+        const ImU32 col = note == lit ? mixc(std::max(kg, 0.35f), 200) : IM_COL32(215, 218, 222, 255);
+        dl->AddRectFilled(ImVec2(o.x + x, o.y + ky0), ImVec2(o.x + x + wk - 1, o.y + ky1), col, 2.0f);
+    }
+    for (int i = 0; i < 21; ++i) {
+        const int pc = white[i % 7];
+        if (pc == 4 || pc == 11) continue;
+        const int note = 48 + 12 * (i / 7) + pc + 1;
+        const float x = kx0 + (i + 1) * wk - wk * 0.3f;
+        const ImU32 col = note == lit ? mixc(std::max(kg, 0.35f), 20) : IM_COL32(25, 27, 30, 255);
+        dl->AddRectFilled(ImVec2(o.x + x, o.y + ky0), ImVec2(o.x + x + wk * 0.6f, o.y + ky0 + (ky1 - ky0) * 0.6f),
+                          col, 1.0f);
+    }
+    if (in(kx0, ky0, kx1, ky1)) hover = kKsKeys;
+    // Pedal and aftertouch indicators (between transport and knobs).
+    const float mx = 140.0f;
+    if (W - 190.0f > mx + 60.0f) {
+        dl->AddText(ImVec2(o.x + mx, o.y + 8), ks_.sustain() ? IM_COL32(40, 220, 200, 255) : text,
+                    ks_.sustain() ? "Pedal: down" : "Pedal: up");
+        dl->AddRectFilled(ImVec2(o.x + mx, o.y + 28), ImVec2(o.x + mx + 50 * ks_.value[kKsAftertouch], o.y + 36),
+                          mixc(std::max(glow(kKsAftertouch), 0.4f), 60));
+        dl->AddRect(ImVec2(o.x + mx, o.y + 28), ImVec2(o.x + mx + 50, o.y + 36), edge);
+        dl->AddText(ImVec2(o.x + mx + 54, o.y + 24), text, "AT");
+        if (in(mx, 4, mx + 80, 24)) hover = kKsSustain;
+        if (in(mx, 24, mx + 80, 40)) hover = kKsAftertouch;
+    }
+    if (hover >= 0)
+        ImGui::SetTooltip("%s: %s", Keystep::control_name(hover), Keystep::control_action(p.ks_mode, hover));
+
+    // ---- status and the full list
+    if (!ks_.last_action.empty()) ImGui::TextWrapped("%s", ks_.last_action.c_str());
+    if (p.ks_mode == kKsImage)
+        ImGui::TextDisabled(p.mapping == 2 ? "step cursor at column %d" : "C3 = step %d", 
+                            p.mapping == 2 ? ks_.cursor_x : ks_.raster_offset);
+    for (int k = 0; k < 4; ++k) {
+        char lab[48];
+        if (ks_.learn == k) std::snprintf(lab, sizeof lab, "Turn knob %d...##l%d", k + 1, k);
+        else std::snprintf(lab, sizeof lab, "K%d: CC %d##l%d", k + 1, p.ks_cc[k], k);
+        if (ImGui::SmallButton(lab)) ks_.learn = ks_.learn == k ? -1 : k;
+        ImGui::SetItemTooltip("Click, then turn the knob to assign its CC.");
+        if (k < 3) ImGui::SameLine();
+    }
+    if (ImGui::BeginTable("ks_map", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("control", ImGuiTableColumnFlags_WidthFixed, 92.0f);
+        ImGui::TableSetupColumn("does");
+        for (int c = 0; c < kKsCount; ++c) {
+            ImGui::TableNextRow();
+            if (glow(c) > 0.0f)
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1,
+                                       IM_COL32(30, 120, 110, (int)(40 + 120 * glow(c))));
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(Keystep::control_name(c));
+            ImGui::TableNextColumn();
+            ImGui::TextWrapped("%s", Keystep::control_action(p.ks_mode, c));
+        }
+        ImGui::EndTable();
+    }
+    ImGui::TextDisabled("Shift, Hold, Chord, Arp/Seq, Tap and Octave work on the KeyStep itself; "
+                        "their notes arrive as keys.");
+}
+
 void Painter::draw_live_panel(float fs) {
     Params& p = m_.prm;
     if (!ImGui::CollapsingHeader("Live impulse response (sidechain)")) return;
@@ -994,6 +1192,7 @@ void Painter::draw_panels(float fs) {
         }
     }
     if (live_) draw_live_panel(fs);
+    draw_keystep_panel();
     if (ImGui::CollapsingHeader("Echo list")) draw_echo_list();
     if (!message.empty()) ImGui::TextWrapped("%s", message.c_str());
 }

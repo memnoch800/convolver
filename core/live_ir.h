@@ -28,6 +28,11 @@ struct LiveIrParams {
     float gate_rms = 1e-3f;   // window RMS below this counts as silence
     bool mute_on_silence = false;  // silence: load an empty response (else hold the last)
     bool normalize = true;    // scale each snapshot to unit energy
+    // Playback rate of the snapshot (0.25..4): the last window * rate input
+    // samples are resampled (linear interpolation) to the window length, so
+    // 2 moves the response's spectrum up an octave. The window is shortened
+    // when window * rate would exceed max_window.
+    float rate = 1.0f;
 };
 
 class LiveIr {
@@ -49,6 +54,9 @@ public:
     int poll(IrSwitcher& sw, const LiveIrParams& p);
     // Forget the history (e.g. after the stream restarts).
     void reset();
+    // Writer side: take the next snapshot at the next poll, whatever the
+    // update period.
+    void force() { have_update_ = false; }
 
     // Writer side: the last snapshot loaded, for display.
     const float* last_ir() const { return buf_; }

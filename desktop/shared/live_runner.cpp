@@ -40,9 +40,17 @@ int LiveRunner::step(kc::LiveIr& live, kc::IrSwitcher& sw, float fs, int block) 
         p = prm_;
     }
     if (!p.live_on) return kc::LiveIr::kWaiting;
+    if (grab_.exchange(false, std::memory_order_acq_rel)) {
+        live.force();
+        pending_grab_ = true;
+    }
+    if (frozen() && !pending_grab_) return kc::LiveIr::kWaiting;
     sw.set_fade(live_fade_blocks(p, fs, block),
                 p.live_equal_power ? kc::FadeShape::EqualPower : kc::FadeShape::Linear);
-    const int r = live.poll(sw, live_params(p, fs));
+    kc::LiveIrParams lp = live_params(p, fs);
+    lp.rate = rate();
+    const int r = live.poll(sw, lp);
+    if (r != kc::LiveIr::kWaiting && r != kc::LiveIr::kBusy) pending_grab_ = false;
     if (r != kc::LiveIr::kWaiting) {
         status_ = r;
         rms_ = live.last_rms();

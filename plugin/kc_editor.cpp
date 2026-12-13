@@ -115,6 +115,7 @@ tresult PLUGIN_API KspaceEditor::attached(void* parent, FIDString type) {
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplOpenGL3_Init("#version 130");
     plugin_->painter().init_gl();
+    plugin_->set_editor_open(true);
 
     SetTimer(hwnd, 1, 16, nullptr);
     return CPluginView::attached(parent, type);
@@ -124,6 +125,7 @@ tresult PLUGIN_API KspaceEditor::removed() {
     HWND hwnd = (HWND)hwnd_;
     if (hwnd) {
         KillTimer(hwnd, 1);
+        plugin_->set_editor_open(false);
         wglMakeCurrent((HDC)hdc_, (HGLRC)hglrc_);
         ImGui::SetCurrentContext(imgui_);
         plugin_->painter().shutdown_gl();
@@ -196,6 +198,7 @@ void KspaceEditor::render() {
     wglMakeCurrent((HDC)hdc_, (HGLRC)hglrc_);
     ImGui::SetCurrentContext(imgui_);
     const float fs = plugin_->sample_rate();
+    std::lock_guard<std::recursive_mutex> ul(plugin_->ui_mutex());
     plugin_->painter().update(fs);
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplWin32_NewFrame();

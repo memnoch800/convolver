@@ -10,6 +10,7 @@
 #include <GLFW/glfw3.h>
 
 #include "engine.h"
+#include "midi_in.h"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
@@ -73,7 +74,33 @@ int main() {
     }
     painter.set_live(runner.get(), {"Interface channel (see Audio)", "Audio file (see Audio)"},
                      [&] { return eng.side_peak.load(); });
+    painter.set_mix_handler([&](int which, float v) { (which == 0 ? eng.wet : eng.dry) = v; });
     painter.init_gl();
+
+    // MIDI input for KeyStep 37 mode (driver thread -> painter's queue).
+    MidiIn midi;
+    std::vector<std::string> midi_devs = MidiIn::devices();
+    int midi_idx = -1;
+    std::string midi_msg;
+    auto open_midi = [&](int idx) {
+        midi.close();
+        midi_idx = idx;
+        if (idx < 0) return;
+        if (!midi.open(idx, [&](const kcui::MidiMsg& m) {
+                if (painter.midi_wanted()) painter.midi_queue().push(m);
+            })) {
+            midi_msg = midi.error();
+            midi_idx = -1;
+        } else {
+            midi_msg = "MIDI: " + midi_devs[idx];
+        }
+    };
+    // Open a KeyStep (or the only device) automatically.
+    for (int i = 0; i < (int)midi_devs.size(); ++i)
+        if (midi_devs[i].find("KeyStep") != std::string::npos) {
+            open_midi(i);
+            break;
+        }
 
     char file_in[512] = "";
     const int block_sizes[] = {64, 128, 256, 512};
@@ -164,7 +191,23 @@ int main() {
                     eng.stop();
                 }
                 ImGui::SameLine();
-                if (ImGui::Button("Rescan devices")) eng.refresh_devices();
+                if (ImGui::Button("Rescan devices")) {
+                    eng.refresh_devices();
+                    midi_devs = MidiIn::devices();
+                }
+                if (MidiIn::supported()) {
+                    const char* cur = midi_idx < 0 ? "None" : midi_devs[midi_idx].c_str();
+                    if (ImGui::BeginCombo("MIDI input", cur)) {
+                        if (ImGui::Selectable("None", midi_idx < 0)) open_midi(-1);
+                        for (int i = 0; i < (int)midi_devs.size(); ++i)
+                            if (ImGui::Selectable(midi_devs[i].c_str(), midi_idx == i)) open_midi(i);
+                        ImGui::EndCombo();
+                    }
+                    ImGui::SetItemTooltip("For KeyStep 37 mode. Transport: MIDI Start / Stop.");
+                } else {
+                    ImGui::TextDisabled("MIDI input: Windows only in this build");
+                }
+                if (!midi_msg.empty()) ImGui::TextDisabled("%s", midi_msg.c_str());
                 ImGui::TextWrapped("%s", eng.status().c_str());
                 if (!audio_msg.empty()) ImGui::TextWrapped("%s", audio_msg.c_str());
                 ImGui::ProgressBar(std::min(1.0f, eng.in_peak.load()), ImVec2(ImGui::CalcItemWidth(), 0), "");
@@ -196,6 +239,7 @@ int main() {
         glfwSwapBuffers(win);
     }
 
+    midi.close();
     painter.set_live(nullptr, {}, nullptr);
     {
         std::lock_guard<std::mutex> l(eng_mu);
