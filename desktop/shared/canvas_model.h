@@ -73,6 +73,10 @@ struct Canvas {
     Layer paint;  // everything the brushes do
     float peak = 1.0f;  // 0 dB reference, fixed when the background is loaded
     void set_peak();     // from the background
+    // Where the background came from, so a preset can refer to it instead of
+    // carrying it: -1 other (file, image), 0 empty, 1 phantom, 100 + k
+    // factory preset k. Not saved in the state blob.
+    int bg_tag = -1;
 };
 
 // Combined grid S = b * background + paint.
@@ -186,7 +190,7 @@ public:
     void pencil_up() { pencil_ = 0; }
     // One cell (block) set to level_db, or cleared: one undo step. Unlike the
     // pencil it never toggles (for MIDI keys).
-    void place_cell(float gx, float gy, bool erase, float level_db);
+    void place_cell(float gx, float gy, bool erase, float level_db, bool undo_step = true);
     bool cell_painted(float gx, float gy) const;
     // Image stamp brush: brightness 0..1, w x h, row-major (top row first).
     void set_stamp(const std::vector<float>& img, int w, int h);

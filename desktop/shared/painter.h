@@ -129,6 +129,7 @@ private:
     void draw_echo_list();
     void draw_live_panel(float fs);
     void draw_keystep_panel();
+    void draw_presets_panel();
     void apply_midi();
     void post_if_changed(float fs);
     void sync_live();
@@ -182,6 +183,13 @@ private:
     char image_path_[512] = "";
     bool image_crop_ = false;
     char wav_path_[512] = "impulse_response.wav";
+    // Presets.
+    int factory_sel_ = 0;
+    char preset_name_[96] = "My preset";
+    std::vector<std::string> user_presets_;
+    int user_sel_ = -1;
+    bool presets_listed_ = false, text_settings_only_ = false, text_include_bg_ = false;
+    std::string preset_folder_, last_text_info_;
 };
 
 }  // namespace kcui

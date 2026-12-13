@@ -189,6 +189,7 @@ void CanvasModel::load_phantom() {
     kc::Arena none;
     kc::shepp_logan_kspace(g, none);
     cv.set_peak();
+    cv.bg_tag = 1;
     touch();
 }
 
@@ -198,6 +199,7 @@ void CanvasModel::set_background(const std::vector<float>& re, const std::vector
     cv.bg.re.resize((size_t)NX * NY, 0.0f);
     cv.bg.im.resize((size_t)NX * NY, 0.0f);
     cv.set_peak();
+    cv.bg_tag = -1;
     touch();
 }
 
@@ -208,6 +210,7 @@ void CanvasModel::clear_paint() {
 
 void CanvasModel::clear_background() {
     cv.bg.zero();  // the 0 dB reference stays where it was
+    cv.bg_tag = 0;
     touch();
 }
 
@@ -540,11 +543,11 @@ bool CanvasModel::cell_painted(float gx, float gy) const {
     return false;
 }
 
-void CanvasModel::place_cell(float gx, float gy, bool erase, float level_db) {
+void CanvasModel::place_cell(float gx, float gy, bool erase, float level_db, bool undo_step) {
     if (gx < 0 || gy < 0 || gx >= NX || gy >= NY) return;
     int x0, y0, w, h;
     cell_rect((int)gx, (int)gy, &x0, &y0, &w, &h);
-    push_undo();
+    if (undo_step) push_undo();
     const float m = erase ? 0.0f : cv.peak * std::pow(10.0f, level_db / 20.0f);
     for (int y = y0; y < y0 + h; ++y)
         for (int x = x0; x < x0 + w; ++x) set_paint(y * NX + x, m, 0.0f);

@@ -15,6 +15,7 @@
 
 #include "../cfl_io.h"
 #include "image_io.h"
+#include "presets.h"
 #include "imgui.h"
 
 #ifndef GL_CLAMP_TO_EDGE
@@ -963,6 +964,111 @@ void Painter::draw_live_panel(float fs) {
     }
 }
 
+void Painter::draw_presets_panel() {
+    if (!ImGui::CollapsingHeader("Presets", ImGuiTreeNodeFlags_DefaultOpen)) return;
+    const auto& lib = factory_presets();
+    // ---- factory library
+    factory_sel_ = std::clamp(factory_sel_, 0, (int)lib.size() - 1);
+    char cur[96];
+    std::snprintf(cur, sizeof cur, "%s: %s", lib[factory_sel_].category, lib[factory_sel_].name);
+    if (ImGui::BeginCombo("Library", cur, ImGuiComboFlags_HeightLarge)) {
+        const char* cat = "";
+        for (int i = 0; i < (int)lib.size(); ++i) {
+            if (std::strcmp(cat, lib[i].category) != 0) {
+                cat = lib[i].category;
+                ImGui::SeparatorText(cat);
+            }
+            if (ImGui::Selectable(lib[i].name, factory_sel_ == i)) factory_sel_ = i;
+            ImGui::SetItemTooltip("%s", lib[i].description);
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::Button("Load from library")) {
+        load_factory_preset(m_, factory_sel_, m_.fs);
+        message = std::string("loaded ") + lib[factory_sel_].name + " (Undo goes back)";
+    }
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", lib[factory_sel_].description);
+    ImGui::PopStyleColor();
+
+    // ---- user presets (files)
+    ImGui::SeparatorText("My presets");
+    if (!presets_listed_) {
+        preset_folder_ = preset_folder();
+        user_presets_ = list_presets(preset_folder_);
+        presets_listed_ = true;
+        if (user_sel_ >= (int)user_presets_.size()) user_sel_ = -1;
+    }
+    ImGui::InputText("Name", preset_name_, sizeof preset_name_);
+    ImGui::SameLine();
+    std::string err;
+    if (ImGui::Button("Save")) {
+        if (save_preset(m_, preset_folder_, preset_name_, err)) {
+            message = std::string("saved preset ") + preset_name_;
+            presets_listed_ = false;
+        } else {
+            message = err;
+        }
+    }
+    if (ImGui::BeginListBox("##presets", ImVec2(-1, 5.2f * ImGui::GetTextLineHeightWithSpacing()))) {
+        if (user_presets_.empty()) ImGui::TextDisabled("(none yet)");
+        for (int i = 0; i < (int)user_presets_.size(); ++i)
+            if (ImGui::Selectable(user_presets_[i].c_str(), user_sel_ == i, ImGuiSelectableFlags_AllowDoubleClick)) {
+                user_sel_ = i;
+                std::snprintf(preset_name_, sizeof preset_name_, "%s", user_presets_[i].c_str());
+                if (ImGui::IsMouseDoubleClicked(0) && load_preset(m_, preset_folder_, user_presets_[i], false, err))
+                    message = "loaded preset " + user_presets_[i];
+            }
+        ImGui::EndListBox();
+    }
+    ImGui::BeginDisabled(user_sel_ < 0);
+    if (ImGui::Button("Load")) {
+        message = load_preset(m_, preset_folder_, user_presets_[user_sel_], false, err)
+                      ? "loaded preset " + user_presets_[user_sel_] : err;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Load settings only")) {
+        message = load_preset(m_, preset_folder_, user_presets_[user_sel_], true, err)
+                      ? "loaded the settings of " + user_presets_[user_sel_] + " (canvas kept)" : err;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Delete")) {
+        message = delete_preset(preset_folder_, user_presets_[user_sel_], err) ? "deleted " + user_presets_[user_sel_]
+                                                                                : err;
+        presets_listed_ = false;
+        user_sel_ = -1;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Refresh")) presets_listed_ = false;
+    ImGui::TextDisabled("Folder: %s", preset_folder_.c_str());
+
+    // ---- text (share by pasting)
+    ImGui::SeparatorText("Share as text");
+    if (ImGui::Button("Copy preset as text")) {
+        const std::string t = preset_to_text(m_, text_include_bg_, &last_text_info_);
+        ImGui::SetClipboardText(t.c_str());
+        message = "copied to the clipboard: " + last_text_info_ + ". Paste it into a chat or e-mail.";
+    }
+    ImGui::SetItemTooltip("Settings, paint layer and a reference to the background, as one line "
+                          "starting KSC1: that anyone can paste back in.");
+    ImGui::SameLine();
+    if (ImGui::Button("Paste preset")) {
+        const char* clip = ImGui::GetClipboardText();
+        std::string note;
+        if (clip && preset_from_text(m_, clip, text_settings_only_, err, &note)) message = note + " (Undo goes back)";
+        else message = clip ? err : "the clipboard is empty";
+    }
+    ImGui::SetItemTooltip("Copy a KSC1: text from a chat or e-mail, then press this.");
+    ImGui::Checkbox("Settings only", &text_settings_only_);
+    ImGui::SameLine();
+    ImGui::Checkbox("Include image background", &text_include_bg_);
+    ImGui::SetItemTooltip("A background from an image or .cfl file is left out unless this is on "
+                          "(the text then grows to a few hundred kB). Phantom, empty and library "
+                          "backgrounds always travel as a short reference.");
+}
+
 void Painter::draw_panels(float fs) {
     Params& prm = m_.prm;
     BrushSettings& br = m_.brush;
@@ -983,6 +1089,7 @@ void Painter::draw_panels(float fs) {
         ImGui::EndDisabled();
         if (host > 0.0f) ImGui::Checkbox("Follow host tempo", &prm.follow_host);
     };
+    draw_presets_panel();
     if (ImGui::CollapsingHeader("K-space to impulse response", ImGuiTreeNodeFlags_DefaultOpen)) {
         const char* maps[] = {"Raster, linear order", "Raster, centric order",
                               "Spectrogram (additive)", "Sonified (clip 5)"};

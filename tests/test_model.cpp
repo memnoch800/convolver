@@ -8,6 +8,8 @@
 #include "../desktop/shared/canvas_model.h"
 #include "../desktop/shared/image_io.h"
 #include "../desktop/shared/keystep.h"
+#include "../desktop/shared/presets.h"
+#include <filesystem>
 
 using namespace kcui;
 
@@ -815,6 +817,160 @@ static void test_keystep() {
     }
 }
 
+static double gain_at(const std::vector<float>& h, double f, double fs = 48000.0) {
+    double re = 0, im = 0;
+    for (size_t n = 0; n < h.size(); ++n) {
+        re += h[n] * std::cos(2 * 3.14159265358979 * f * n / fs);
+        im -= h[n] * std::sin(2 * 3.14159265358979 * f * n / fs);
+    }
+    return std::hypot(re, im);
+}
+// Mean power over [f1, f2] (log-spaced points), in dB.
+static double band_db(const std::vector<float>& h, double f1, double f2) {
+    double e = 0;
+    const int n = 40;
+    for (int i = 0; i < n; ++i) {
+        const double g = gain_at(h, f1 * std::pow(f2 / f1, (i + 0.5) / n));
+        e += g * g;
+    }
+    return 10.0 * std::log10(e / n);
+}
+static double db(double a, double b) { return 20.0 * std::log10(a / b); }
+
+static std::vector<int> nonzero(const std::vector<float>& h, float rel = 1e-3f) {
+    float pk = 0;
+    for (float v : h) pk = std::max(pk, std::fabs(v));
+    std::vector<int> t;
+    for (size_t n = 0; n < h.size(); ++n)
+        if (std::fabs(h[n]) > rel * pk) t.push_back((int)n);
+    return t;
+}
+
+static void test_factory_presets() {
+    std::printf("Factory presets: each builds, is one undo step, and does what its name says\n");
+    const auto& lib = factory_presets();
+    CHECK(lib.size() == 16, "16 factory presets");
+    std::vector<std::vector<float>> ir(lib.size());
+    for (size_t i = 0; i < lib.size(); ++i) {
+        CanvasModel m;
+        const Canvas before = m.cv;
+        CHECK(load_factory_preset(m, (int)i), "load");
+        build_ir(m.cv, m.prm, 48000.0f, ir[i]);
+        const bool one_step = m.undo() && m.cv.bg.re == before.bg.re && !m.can_undo();
+        std::printf("  %-8s %-30s %6zu samples, one undo step %d\n", lib[i].category, lib[i].name, ir[i].size(),
+                    (int)one_step);
+        CHECK(!ir[i].empty() && one_step, "factory preset builds");
+    }
+    // Filters (spectrogram presets): compare the response at a few frequencies.
+    const auto& lp = ir[7]; const auto& hp = ir[8]; const auto& tel = ir[9]; const auto& cab = ir[13];
+    // Band energies (octave-ish bands), so the comb of partials averages out.
+    const double lp_r = band_db(lp, 150, 300) - band_db(lp, 3000, 6000);
+    const double hp_r = band_db(hp, 4000, 8000) - band_db(hp, 150, 300);
+    const double tel_lo = band_db(tel, 700, 1400) - band_db(tel, 70, 140);
+    const double tel_hi = band_db(tel, 700, 1400) - band_db(tel, 7000, 11000);
+    const double cab_hi = band_db(cab, 1800, 3600) - band_db(cab, 8000, 11000);
+    const double cab_lo = band_db(cab, 1800, 3600) - band_db(cab, 35, 50);
+    const double flat = band_db(ir[2], 150, 300) - band_db(ir[2], 2000, 4000);
+    std::printf("  low-pass 150-300 Hz vs 3-6 kHz %+.1f dB; high-pass 4-8 kHz vs 150-300 Hz %+.1f dB\n", lp_r, hp_r);
+    std::printf("  telephone 0.7-1.4 kHz vs 70-140 Hz %+.1f dB, vs 7-11 kHz %+.1f dB\n", tel_lo, tel_hi);
+    std::printf("  amp cab 1.8-3.6 kHz vs 8-11 kHz %+.1f dB, vs 35-50 Hz %+.1f dB; plate low vs mid %+.1f dB\n", cab_hi,
+                cab_lo, flat);
+    CHECK(lp_r > 25 && hp_r > 25 && tel_lo > 25 && tel_hi > 25 && cab_hi > 20 && cab_lo > 15, "filter shapes");
+    const double fcs[3] = {450, 1000, 2200};
+    for (int k = 0; k < 3; ++k) {
+        double best = 0, fbest = 0;
+        for (double f = 150; f < 6000; f *= 1.02) {
+            const double g = gain_at(ir[10 + k], f);
+            if (g > best) { best = g; fbest = f; }
+        }
+        std::printf("  wah %d: peak at %.0f Hz (target %.0f), %+.1f dB over 2 octaves away\n", k, fbest, fcs[k],
+                    db(best, gain_at(ir[10 + k], k == 2 ? fcs[k] / 4 : fcs[k] * 4)));
+        CHECK(std::fabs(fbest / fcs[k] - 1.0) < 0.1, "wah centre");
+    }
+    const auto slap = nonzero(ir[4]), delay = nonzero(ir[5]), comb = nonzero(ir[14]);
+    std::printf("  slapback taps %zu at %d, %d; tempo delay taps %zu, 2nd at %d; comb taps at %d, %d\n", slap.size(),
+                slap[0], slap.size() > 1 ? slap[1] : -1, delay.size(), delay.size() > 1 ? delay[1] : -1, comb[0],
+                comb.size() > 1 ? comb[1] : -1);
+    CHECK(slap.size() == 2 && slap[1] - slap[0] == 4800, "slapback 100 ms");
+    CHECK(delay.size() == 7 && delay[1] - delay[0] == 12000 &&
+          std::fabs(db(std::fabs(ir[5][delay[1]]), std::fabs(ir[5][delay[2]])) - 4.0) < 0.01, "tempo delay");
+    CHECK(comb.size() == 2 && comb[1] - comb[0] == 144, "comb 3 ms");
+    const double res = db(gain_at(ir[15], 440), gain_at(ir[15], 466.16));
+    std::printf("  resonator: A4 vs A#4 %+.1f dB\n", res);
+    CHECK(res > 15, "resonator");
+}
+
+static void test_user_presets() {
+    std::printf("User presets: files and pasteable text\n");
+    const std::string dir = "test_presets_tmp";
+    std::filesystem::remove_all(dir);
+    CanvasModel a;
+    a.prm.decay_s = 1.25f;
+    a.prm.ks_on = true;
+    a.brush.hard = true;
+    a.begin_stroke(30, 40, false);
+    a.stroke_to(80, 90);
+    a.end_stroke();
+    std::string err;
+    CHECK(save_preset(a, dir, "My / preset", err), "save");
+    const auto names = list_presets(dir);
+    CHECK(names.size() == 1 && names[0] == "My  preset", "list (name cleaned)");
+    CanvasModel b;
+    b.clear();
+    CHECK(load_preset(b, dir, names[0], true, err) && b.prm == a.prm && b.cv.paint.re != a.cv.paint.re,
+          "settings only keeps the canvas");
+    CHECK(load_preset(b, dir, names[0], false, err) && b.cv.paint.re == a.cv.paint.re && b.cv.bg.re == a.cv.bg.re,
+          "full load");
+    CHECK(b.undo() && b.undo() && !b.can_undo(), "two loads = two undo steps");
+    CHECK(delete_preset(dir, names[0], err) && list_presets(dir).empty(), "delete");
+    std::filesystem::remove_all(dir);
+
+    // Text: phantom background travels as a reference.
+    std::string note;
+    const std::string t = preset_to_text(a, false, &note);
+    CanvasModel c;
+    c.clear();
+    c.cv.bg.re[5] = 3.0f;  // a different background on the receiving side
+    const bool ok = preset_from_text(c, "  pasted:\n" + t.substr(0, 60) + "\n" + t.substr(60) + "  ", false, err);
+    std::printf("  phantom + strokes: %zu characters (%s), round trip %d\n", t.size(), note.c_str(),
+                (int)(ok && c.prm == a.prm && c.cv.bg.re == a.cv.bg.re && c.cv.paint.re == a.cv.paint.re &&
+                      c.cv.paint.im == a.cv.paint.im && c.cv.peak == a.cv.peak));
+    CHECK(t.rfind("KSC1:", 0) == 0 && t.size() < 40000, "short text");
+    CHECK(ok && c.prm == a.prm && c.cv.bg.re == a.cv.bg.re && c.cv.paint.re == a.cv.paint.re &&
+          c.cv.paint.im == a.cv.paint.im, "text round trip");
+    // Factory background as a reference.
+    CanvasModel f;
+    load_factory_preset(f, 1);  // concert hall: a noise background
+    const std::string tf = preset_to_text(f, false);
+    CanvasModel g;
+    CHECK(preset_from_text(g, tf, false, err) && g.cv.bg.re == f.cv.bg.re && g.prm == f.prm,
+          "factory background by reference");
+    std::printf("  concert hall: %zu characters\n", tf.size());
+    // A custom background: left out (receiver keeps theirs) or included.
+    CanvasModel h;
+    std::vector<float> re((size_t)NX * NY, 0.0f), im((size_t)NX * NY, 0.0f);
+    for (int i = 0; i < NX * NY; ++i) re[i] = (float)((i * 2654435761u) % 1000) / 1000.0f;
+    h.set_background(re, im);
+    const std::string t_out = preset_to_text(h, false, &note), t_in = preset_to_text(h, true);
+    CanvasModel r1, r2;
+    const auto keep = r1.cv.bg.re;
+    CHECK(preset_from_text(r1, t_out, false, err) && r1.cv.bg.re == keep, "custom background left out");
+    CHECK(preset_from_text(r2, t_in, false, err) && r2.cv.bg.re == h.cv.bg.re, "custom background included");
+    std::printf("  custom background: %zu characters without (%s), %zu with\n", t_out.size(), note.c_str(),
+                t_in.size());
+    // Settings only, and damaged text.
+    CanvasModel s1;
+    const auto paint0 = s1.cv.paint.re;
+    CHECK(preset_from_text(s1, t, true, err) && s1.prm == a.prm && s1.cv.paint.re == paint0, "text settings only");
+    std::string bad = t;
+    bad[bad.size() / 2] = bad[bad.size() / 2] == 'A' ? 'B' : 'A';
+    CanvasModel s2;
+    const bool rejected = !preset_from_text(s2, bad.substr(0, bad.size() / 2), false, err) &&
+                          !preset_from_text(s2, "hello", false, err);
+    std::printf("  damaged text rejected %d (%s)\n", (int)rejected, err.c_str());
+    CHECK(rejected && !s2.can_undo(), "damaged text");
+}
+
 int main() {
     test_stroke_strength();
     test_undo_redo();
@@ -830,6 +986,8 @@ int main() {
     test_comb_spatter_stamp();
     test_image_converter();
     test_keystep();
+    test_factory_presets();
+    test_user_presets();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL MODEL TESTS PASSED\n", g_fail);
     return g_fail ? 1 : 0;
 }
