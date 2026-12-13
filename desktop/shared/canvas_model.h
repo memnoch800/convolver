@@ -75,7 +75,18 @@ struct IrSpan {
 };
 IrSpan ir_span(const Params& p, float fs, float host_bpm);
 
+enum BrushType { kRound = 0, kSpatter, kFadeLine, kHarmonic, kChord, kComb, kStamp, kBrushTypes };
+const char* brush_name(int type);
+
+// Chord / scale presets: semitones above the clicked pitch.
+constexpr int kChordPresets = 10;  // the last one is the custom list
+const char* chord_name(int idx);
+// Intervals of preset idx (custom: parsed from text, numbers separated by
+// spaces or commas, 0..48). Returns the count written (at most 16).
+int chord_intervals(int idx, const char* custom, int* out);
+
 struct BrushSettings {
+    int type = kRound;
     float radius = 6.0f;      // cells
     float strength = 0.35f;   // 0..1, applied at most once per cell per stroke
     float level_db = -20.0f;  // paint level relative to the canvas peak
@@ -85,6 +96,23 @@ struct BrushSettings {
     bool erase_bg = false;    // erasing also removes the background
     bool beat_snap = false;   // spectrogram: strokes fill whole grid cells
     float floor_db = 80.0f;   // display floor; also the level of an empty cell
+    // Spatter
+    int spatter_density = 6;      // dots per stroke step
+    float spatter_dot = 0.5f;     // dot radius (cells)
+    float spatter_jitter_db = 12.0f;
+    int spatter_seed = 1;
+    // Fading line: level falls this much per cell along the stroke
+    float fade_db = 3.0f;
+    // Harmonic (spectrogram): a_k = k^-p
+    float harm_rolloff = 1.0f;
+    bool harm_odd = false;
+    // Chord / scale (spectrogram)
+    int chord = 0;
+    char chord_custom[64] = "0 3 7 10 14";
+    // Comb: parallel copies
+    int comb_count = 4;
+    float comb_spacing = 8.0f;   // cells
+    bool comb_columns = false;   // offsets along x instead of y
 };
 
 // One painted event for the echo list.
@@ -133,6 +161,13 @@ public:
     void pencil_down(float gx, float gy);
     void pencil_drag(float gx, float gy);
     void pencil_up() { pencil_ = 0; }
+    // Image stamp brush: brightness 0..1, w x h, row-major (top row first).
+    void set_stamp(const std::vector<float>& img, int w, int h);
+    bool has_stamp() const { return stamp_w_ > 0; }
+    // Rows the harmonic / chord brush paints for a click at row gy, with
+    // their levels in dB (empty outside the spectrogram mapping).
+    void pitch_rows(float gy, std::vector<int>& rows, std::vector<float>& level_db) const;
+
     // The cell rectangle the pencil and echo list use at (gx, gy).
     void cell_rect(int gx, int gy, int* x0, int* y0, int* w, int* h) const;
 
@@ -160,8 +195,9 @@ public:
     bool deserialize(const std::uint8_t* data, std::size_t size);
 
 private:
-    void stamp(float gx, float gy);
+    void stamp(float gx, float gy, float dist, float ux, float uy, bool has_dir);
     void stamp_disc(float gx, float gy, float r, float cov, float level_db);
+    void stamp_rows(float gx, const std::vector<int>& rows, const std::vector<float>& level_db);
     void apply_cell(int x, int y, float cov, float target_db);
     void set_paint(int i, float re, float im);    // with the conjugate mirror
     void move_cell_block(const Event& e, int x1, int y1);
@@ -176,8 +212,10 @@ private:
     std::vector<float> cov_;    // strength already given to each cell
     std::vector<float> phase_;  // phase chosen for cells that start empty
     std::vector<int> touched_;  // cells with cov_ > 0, for a cheap reset
-    float last_x_ = 0, last_y_ = 0;
-    std::mt19937 rng_{1234};
+    float last_x_ = 0, last_y_ = 0, dist_ = 0;
+    std::mt19937 rng_{1234}, spatter_rng_{1};
+    std::vector<float> stamp_img_;
+    int stamp_w_ = 0, stamp_h_ = 0;
     int pencil_ = 0;  // 0 idle, 1 placing, -1 removing
 };
 

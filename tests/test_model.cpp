@@ -334,6 +334,186 @@ static void test_beat_snap() {
     CHECK(x0 == 64 && x1 == 127, "beat columns");
 }
 
+static std::vector<int> painted_rows(const CanvasModel& m, int x) {
+    std::vector<int> r;
+    for (int y = 0; y < NY; ++y) if (mag(m, x, y) > 0.0f) r.push_back(y);
+    return r;
+}
+
+static void test_harmonic() {
+    std::printf("Harmonic brush: painted rows sit at k f0 within one row\n");
+    for (bool odd : {false, true}) {
+        CanvasModel m;
+        m.clear();
+        m.prm.mapping = 2;
+        m.brush.type = kHarmonic;
+        m.brush.hard = true;
+        m.brush.radius = 2.0f;
+        m.brush.strength = 1.0f;
+        m.brush.level_db = -10.0f;
+        m.brush.harm_odd = odd;
+        const kc::AdditiveParams a = m.additive_params();
+        const int y0 = kc::additive_freq_row(a, NY, 220.0);
+        const double f0 = kc::additive_row_freq(a, NY, y0);
+        m.begin_stroke(100.0f, (float)y0, false);
+        m.end_stroke();
+        const std::vector<int> rows = painted_rows(m, 100);
+        // One row step in log frequency.
+        const double step = std::log((double)a.f_max / a.f_min) / (NY - 1);
+        int expect = 0;
+        for (int k = 1; k * f0 <= a.f_max * std::exp(0.5 * step); ++k) if (!odd || k % 2) ++expect;
+        double worst = 0.0, worst_db = 0.0;
+        for (int y : rows) {
+            const double f = kc::additive_row_freq(a, NY, y);
+            const int k = (int)std::lround(f / f0);
+            worst = std::fmax(worst, std::fabs(std::log(f / (k * f0))) / step);
+            const double want = -10.0 - 20.0 * std::log10((double)k);
+            worst_db = std::fmax(worst_db, std::fabs(20.0 * std::log10(mag(m, 100, y) / m.cv.peak) - want));
+            if (odd) CHECK(k % 2 == 1, "even harmonic painted in odd mode (k=%d)", k);
+        }
+        std::printf("  f0 %.1f Hz%s: %zu rows (expected %d), worst offset %.2f rows, level err %.1e dB\n", f0,
+                    odd ? " odd only" : "", rows.size(), expect, worst, worst_db);
+        CHECK((int)rows.size() == expect && worst <= 0.5 + 1e-9 && worst_db < 1e-3, "harmonic rows");
+        // Painted cells span the brush width along x.
+        CHECK(mag(m, 98, y0) > 0.0f && mag(m, 102, y0) > 0.0f && mag(m, 103, y0) == 0.0f, "harmonic width");
+    }
+}
+
+static void test_chord() {
+    std::printf("Chord brush: row frequencies match the interval ratios 2^(s/12)\n");
+    for (int c = 0; c < kChordPresets; ++c) {
+        for (bool snap : {false, true}) {
+            CanvasModel m;
+            m.clear();
+            m.prm.mapping = 2;
+            m.prm.spec_snap = snap;
+            m.brush.type = kChord;
+            m.brush.chord = c;
+            m.brush.hard = true;
+            m.brush.radius = 0.5f;
+            m.brush.strength = 1.0f;
+            const kc::AdditiveParams a = m.additive_params();
+            const int y0 = kc::additive_freq_row(a, NY, 196.0);  // about G3
+            const double f0 = kc::additive_row_freq(a, NY, y0);
+            m.begin_stroke(60.0f, (float)y0, false);
+            m.end_stroke();
+            int iv[16];
+            const int n = chord_intervals(c, m.brush.chord_custom, iv);
+            const double step = std::log((double)a.f_max / a.f_min) / (NY - 1);
+            double worst = 0.0;
+            int found = 0;
+            for (int k = 0; k < n; ++k) {
+                const double want = f0 * std::pow(2.0, iv[k] / 12.0);
+                const int y = kc::additive_freq_row(a, NY, want);
+                if (mag(m, 60, y) > 0.0f) ++found;
+                // Unsnapped row frequency vs the exact interval: within half a row.
+                kc::AdditiveParams raw = a;
+                raw.snap_semitones = false;
+                worst = std::fmax(worst, std::fabs(std::log(kc::additive_row_freq(raw, NY, y) / want)) / step);
+                if (snap) {  // snapped rows land exactly on the semitone
+                    const double fs = kc::additive_row_freq(a, NY, y);
+                    CHECK(std::fabs(12.0 * std::log2(fs / f0) - iv[k]) < 1e-6, "snapped interval %d", iv[k]);
+                }
+            }
+            const size_t rows = painted_rows(m, 60).size();
+            if (!snap)
+                std::printf("  %-12s %d intervals: %d rows found, %zu painted, worst %.2f rows\n", chord_name(c), n,
+                            found, rows, worst);
+            CHECK(found == n && (int)rows == n && worst <= 0.5 + 1e-9, "chord %s", chord_name(c));
+        }
+    }
+    int iv[16];
+    CHECK(chord_intervals(kChordPresets - 1, "0, 3 7;10 99", iv) == 4 && iv[3] == 10, "custom parse");
+}
+
+static void test_fade_line() {
+    std::printf("Fading line: h(t) = sum g^n delta(t - n Delta) along a row\n");
+    CanvasModel m;
+    m.clear();
+    m.prm.mapping = 0;
+    m.prm.painted_only = true;
+    m.prm.cell_samples = 100.0f;
+    m.brush.type = kFadeLine;
+    m.brush.hard = true;
+    m.brush.radius = 0.5f;
+    m.brush.strength = 1.0f;
+    m.brush.level_db = 0.0f;
+    m.brush.fade_db = 3.0f;  // random phase stays on: the fading line ignores it
+    m.begin_stroke(10.0f, 0.0f, false);
+    for (float x = 10.0f; x <= 30.0f; x += 0.37f) m.stroke_to(x, 0.0f);
+    m.stroke_to(30.0f, 0.0f);
+    m.end_stroke();
+    std::vector<float> h;
+    Params p = m.prm;
+    p.max_len_s = 1.0f;
+    build_ir(m.cv, p, 48000.0f, h);
+    // Normalised IR: ratios between successive echoes are g = 10^(-3/20).
+    const double g = std::pow(10.0, -3.0 / 20.0);
+    double worst = 0.0;
+    int n_echo = 0;
+    for (int n = 0; n <= 20; ++n) {
+        const float v = h[(10 + n) * 100];
+        if (v != 0.0f) ++n_echo;
+        if (n > 0) worst = std::fmax(worst, std::fabs(v / h[(10 + n - 1) * 100] - g));
+    }
+    int nz = 0;
+    for (float v : h) if (v != 0.0f) ++nz;
+    std::printf("  %d echoes (expected 21), %d non-zero samples, worst |ratio - g| %.1e\n", n_echo, nz, worst);
+    CHECK(n_echo == 21 && nz == 21 && worst < 1e-5, "fading line");
+}
+
+static void test_comb_spatter_stamp() {
+    std::printf("Comb, spatter and image stamp\n");
+    CanvasModel m;
+    m.clear();
+    m.brush.type = kComb;
+    m.brush.hard = true;
+    m.brush.radius = 0.5f;
+    m.brush.comb_count = 5;
+    m.brush.comb_spacing = 10.0f;
+    m.begin_stroke(40.0f, 20.0f, false);
+    m.end_stroke();
+    const std::vector<int> rows = painted_rows(m, 40);
+    CHECK(rows.size() == 5 && rows[0] == 20 && rows[4] == 60, "comb rows");
+    // Spatter: same seed gives the same dots; holding still adds none.
+    CanvasModel a, b;
+    a.clear(); b.clear();
+    for (CanvasModel* c : {&a, &b}) {
+        c->brush.type = kSpatter;
+        c->brush.spatter_density = 20;
+        c->brush.radius = 10.0f;
+        c->brush.spatter_seed = 7;
+        c->begin_stroke(128.0f, 128.0f, false);
+    }
+    for (int f = 0; f < 50; ++f) a.stroke_to(128.0f, 128.0f);
+    a.end_stroke(); b.end_stroke();
+    int dots = 0, outside = 0;
+    for (int y = 0; y < NY; ++y)
+        for (int x = 0; x < NX; ++x)
+            if (mag(a, x, y) > 0.0f) {
+                ++dots;
+                if ((x - 128) * (x - 128) + (y - 128) * (y - 128) > 11 * 11) ++outside;
+            }
+    std::printf("  spatter: %d cells painted, %d outside the radius, repeatable %d\n", dots, outside,
+                (int)(a.cv.paint.re == b.cv.paint.re));
+    CHECK(dots > 5 && dots <= 20 && outside == 0 && a.cv.paint.re == b.cv.paint.re, "spatter");
+    // Stamp: a 2 x 2 image, left half white, right half black.
+    CanvasModel s;
+    s.clear();
+    s.set_stamp({1.0f, 0.0f, 0.5f, 0.0f}, 2, 2);
+    s.brush.type = kStamp;
+    s.brush.hard = true;
+    s.brush.radius = 4.0f;
+    s.brush.strength = 1.0f;
+    s.brush.level_db = -6.0f;
+    s.begin_stroke(100.0f, 100.0f, false);
+    s.end_stroke();
+    const float top = 20 * std::log10(mag(s, 97, 97) / s.cv.peak), bottom = 20 * std::log10(mag(s, 97, 102) / s.cv.peak);
+    std::printf("  stamp: top-left %.2f dB, bottom-left %.2f dB, right %g\n", top, bottom, mag(s, 102, 97));
+    CHECK(std::fabs(top + 6.0f) < 1e-3f && std::fabs(bottom + 6.0f + 6.0206f) < 1e-3f && mag(s, 102, 97) == 0.0f,
+          "stamp levels");
+}
+
 static void test_defaults() {
     std::printf("Defaults: conjugate symmetry off\n");
     CanvasModel m;
@@ -356,6 +536,10 @@ int main() {
     test_spacing_and_pencil();
     test_events();
     test_beat_snap();
+    test_harmonic();
+    test_chord();
+    test_fade_line();
+    test_comb_spatter_stamp();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL MODEL TESTS PASSED\n", g_fail);
     return g_fail ? 1 : 0;
 }

@@ -444,8 +444,28 @@ void Painter::draw_canvas(float fs, float side) {
                         ImVec2(p0.x + (x0 + w - u0_) * cell_px, p0.y + (y0 + h - v0_) * cell_px),
                         IM_COL32(255, 255, 255, 200), 0.0f, 0, 1.5f);
         } else {
-            dl->AddCircle(mp, std::max(2.0f, m_.brush.radius * cell_px), IM_COL32(255, 255, 255, 160),
-                          32, 1.5f);
+            const BrushSettings& br = m_.brush;
+            const ImU32 col = IM_COL32(255, 255, 255, 160);
+            std::vector<int> rows;
+            std::vector<float> lv;
+            m_.pitch_rows(gy, rows, lv);
+            if ((br.type == kHarmonic || br.type == kChord) && !rows.empty()) {
+                for (int y : rows) {
+                    const float yy = p0.y + (y + 0.5f - v0_) * cell_px;
+                    dl->AddLine(ImVec2(mp.x - br.radius * cell_px, yy), ImVec2(mp.x + br.radius * cell_px, yy), col, 2.0f);
+                }
+            } else if (br.type == kComb) {
+                for (int k = 0; k < br.comb_count; ++k) {
+                    const float o = k * br.comb_spacing * cell_px;
+                    dl->AddCircle(ImVec2(mp.x + (br.comb_columns ? o : 0), mp.y + (br.comb_columns ? 0 : o)),
+                                  std::max(2.0f, br.radius * cell_px), col, 24, 1.0f);
+                }
+            } else if (br.type == kStamp && m_.has_stamp()) {
+                const float r = br.radius * cell_px;
+                dl->AddRect(ImVec2(mp.x - r, mp.y - r), ImVec2(mp.x + r, mp.y + r), col, 0.0f, 0, 1.5f);
+            } else {
+                dl->AddCircle(mp, std::max(2.0f, br.radius * cell_px), col, 32, 1.5f);
+            }
         }
     }
     dl->PopClipRect();
@@ -722,6 +742,60 @@ void Painter::draw_panels(float fs) {
         }
     }
     if (ImGui::CollapsingHeader("Brush", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::BeginCombo("Brush type", brush_name(br.type))) {
+            for (int t = 0; t < kBrushTypes; ++t)
+                if (ImGui::Selectable(brush_name(t), br.type == t)) br.type = t;
+            ImGui::EndCombo();
+        }
+        switch (br.type) {
+            case kSpatter:
+                ImGui::SliderInt("Dots per step", &br.spatter_density, 1, 50);
+                ImGui::SliderFloat("Dot size (cells)", &br.spatter_dot, 0.5f, 5.0f, "%.1f");
+                ImGui::SliderFloat("Level jitter (dB)", &br.spatter_jitter_db, 0.0f, 30.0f, "%.0f");
+                ImGui::InputInt("Seed", &br.spatter_seed);
+                ImGui::TextDisabled("Raster: sparse random echoes. Spectrogram: grains.");
+                break;
+            case kFadeLine:
+                ImGui::SliderFloat("Fade per cell (dB)", &br.fade_db, 0.0f, 12.0f, "%.1f");
+                ImGui::TextDisabled("Along a row: a feedback-delay echo train, g = %.3f per cell.",
+                                    std::pow(10.0f, -br.fade_db / 20.0f));
+                break;
+            case kHarmonic:
+                ImGui::SliderFloat("Roll-off p", &br.harm_rolloff, 0.0f, 3.0f, "%.2f");
+                ImGui::SetItemTooltip("Harmonic k has amplitude k^-p.");
+                ImGui::Checkbox("Odd harmonics only", &br.harm_odd);
+                if (prm.mapping != 2) ImGui::TextDisabled("Spectrogram mapping only (round brush here).");
+                break;
+            case kChord:
+                if (ImGui::BeginCombo("Chord / scale", chord_name(br.chord))) {
+                    for (int c = 0; c < kChordPresets; ++c)
+                        if (ImGui::Selectable(chord_name(c), br.chord == c)) br.chord = c;
+                    ImGui::EndCombo();
+                }
+                if (br.chord == kChordPresets - 1)
+                    ImGui::InputText("Semitones", br.chord_custom, sizeof br.chord_custom);
+                if (prm.mapping != 2) ImGui::TextDisabled("Spectrogram mapping only (round brush here).");
+                break;
+            case kComb:
+                ImGui::SliderInt("Lines", &br.comb_count, 2, 16);
+                ImGui::SliderFloat("Spacing (cells)", &br.comb_spacing, 1.0f, 64.0f, "%.0f");
+                ImGui::Checkbox("Offset along x (columns)", &br.comb_columns);
+                break;
+            case kStamp:
+                if (ImGui::Button("Use image view as stamp")) {
+                    std::vector<float> s(mag_);
+                    const size_t k = (size_t)(0.995 * (s.size() - 1));
+                    std::nth_element(s.begin(), s.begin() + k, s.end());
+                    const float ref = s[k] > 0.0f ? s[k] : 1.0f;
+                    for (size_t i = 0; i < mag_.size(); ++i) s[i] = std::min(1.0f, mag_[i] / ref);
+                    m_.set_stamp(s, NX, NY);
+                }
+                ImGui::TextDisabled(m_.has_stamp() ? "Stamp loaded; brightness sets the level."
+                                                   : "No stamp yet (load an image in Layers and files).");
+                break;
+            default:
+                break;
+        }
         ImGui::RadioButton("Paint", &brush_mode_, 0);
         ImGui::SameLine();
         ImGui::RadioButton("Erase", &brush_mode_, 1);
