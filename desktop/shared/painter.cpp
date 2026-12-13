@@ -395,7 +395,9 @@ void Painter::draw_views(float fs, float width, float height) {
     ImGui::SameLine(0, 18);
     ImGui::TextDisabled("wheel: zoom  middle/space-drag: pan  Ctrl+Z/Y");
 
-    // ---- k-space canvas
+    // ---- k-space canvas (the pair is centred when the window is wider than it)
+    const float spare = width - (2.0f * side + st.ItemSpacing.x);
+    if (spare > 1.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 0.5f * spare);
     ImGui::BeginGroup();
     ImGui::TextUnformatted(m_.prm.painted_only ? "k-space (paint layer only)" : "k-space");
     draw_canvas(fs, side);
