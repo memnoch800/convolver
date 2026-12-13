@@ -4,6 +4,7 @@
 #include <string>
 
 #include "kc_plugin.h"
+#include "pluginterfaces/base/keycodes.h"
 #include "imgui.h"
 #include "../desktop/shared/style.h"
 
@@ -224,26 +225,14 @@ void KspaceEditor::draw() {
     kcui::Painter& painter = plugin_->painter();
     const float fs = plugin_->sample_rate();
     painter.handle_shortcuts();
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(vp->WorkPos);
-    ImGui::SetNextWindowSize(vp->WorkSize);
-    ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                      ImGuiWindowFlags_NoBringToFrontOnFocus);
-    const float panel_w = 360.0f;
-    ImGui::BeginChild("views", ImVec2(-panel_w, 0));
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    painter.draw_views(fs, avail.x, avail.y);
-    ImGui::EndChild();
-    ImGui::SameLine();
-    ImGui::BeginChild("panel", ImVec2(0, 0), ImGuiChildFlags_Borders);
-    ImGui::PushItemWidth(-150);
-
-    if (ImGui::CollapsingHeader("Output", ImGuiTreeNodeFlags_DefaultOpen)) {
+    painter.draw_main(fs, [&] {
+        if (!ImGui::CollapsingHeader("Output", ImGuiTreeNodeFlags_DefaultOpen)) return;
+        const float lw = ImGui::CalcItemWidth();
         ImGui::Text("%.0f Hz, latency %d samples", fs, KspacePlugin::kBlock - 1);
-        ImGui::ProgressBar(std::min(1.0f, plugin_->meter_in()), ImVec2(-150, 0), "");
+        ImGui::ProgressBar(std::min(1.0f, plugin_->meter_in()), ImVec2(lw, 0), "");
         ImGui::SameLine();
         ImGui::TextUnformatted("in");
-        ImGui::ProgressBar(std::min(1.0f, plugin_->meter_out()), ImVec2(-150, 0), "");
+        ImGui::ProgressBar(std::min(1.0f, plugin_->meter_out()), ImVec2(lw, 0), "");
         ImGui::SameLine();
         ImGui::TextUnformatted("out");
         // Each slider is a host parameter: begin/perform/endEdit for automation.
@@ -262,11 +251,38 @@ void KspaceEditor::draw() {
             plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 1);
             plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 2);
         }
+    });
+}
+
+// The host usually keeps keyboard focus and forwards keys here instead of
+// to the child window, so Ctrl+Z / Ctrl+Y are handled at this level too.
+// On Windows kCommandKey is the Ctrl key.
+tresult PLUGIN_API KspaceEditor::onKeyDown(char16 key, int16 keyCode, int16 modifiers) {
+    (void)keyCode;
+    if (!(modifiers & kCommandKey)) return kResultFalse;
+    if (imgui_) {
+        ImGui::SetCurrentContext(imgui_);
+        if (ImGui::GetIO().WantTextInput) return kResultFalse;
     }
-    painter.draw_panels(fs);
-    ImGui::PopItemWidth();
-    ImGui::EndChild();
-    ImGui::End();
+    const char16 k = (key >= 'A' && key <= 'Z') ? (char16)(key - 'A' + 'a') : key;
+    // Ctrl+letter can also arrive as a control character (Ctrl+Z = 26, Ctrl+Y = 25).
+    if (k == 'z' || k == 26) {
+        if (modifiers & kShiftKey) plugin_->painter().key_redo();
+        else plugin_->painter().key_undo();
+        return kResultTrue;
+    }
+    if (k == 'y' || k == 25) {
+        plugin_->painter().key_redo();
+        return kResultTrue;
+    }
+    return kResultFalse;
+}
+
+tresult PLUGIN_API KspaceEditor::onKeyUp(char16 key, int16 keyCode, int16 modifiers) {
+    (void)keyCode;
+    if (!(modifiers & kCommandKey)) return kResultFalse;
+    const char16 k = (key >= 'A' && key <= 'Z') ? (char16)(key - 'A' + 'a') : key;
+    return (k == 'z' || k == 'y' || k == 26 || k == 25) ? kResultTrue : kResultFalse;
 }
 
 }  // namespace kcvst

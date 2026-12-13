@@ -88,81 +88,64 @@ int main() {
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
         painter.handle_shortcuts();
-        const ImGuiViewport* vp = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(vp->WorkPos);
-        ImGui::SetNextWindowSize(vp->WorkSize);
-        ImGui::Begin("main", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                         ImGuiWindowFlags_NoBringToFrontOnFocus);
-        const float panel_w = 380.0f;
-        ImGui::BeginChild("views", ImVec2(-panel_w, 0));
-        const ImVec2 avail = ImGui::GetContentRegionAvail();
-        painter.draw_views(fs, avail.x, avail.y);
-        ImGui::EndChild();
-        ImGui::SameLine();
-        ImGui::BeginChild("panel", ImVec2(0, 0), ImGuiChildFlags_Borders);
-        ImGui::PushItemWidth(-150);
-
-        if (ImGui::CollapsingHeader("Audio", ImGuiTreeNodeFlags_DefaultOpen)) {
-            int src = ecfg.use_file ? 1 : 0;
-            ImGui::RadioButton("Interface input", &src, 0);
-            ImGui::SameLine();
-            ImGui::RadioButton("File input", &src, 1);
-            ecfg.use_file = src == 1;
-            auto combo = [](const char* label, int& idx, const std::vector<DeviceEntry>& v) {
-                const char* cur = idx < 0 || idx >= (int)v.size() ? "System default" : v[idx].name.c_str();
-                if (ImGui::BeginCombo(label, cur)) {
-                    if (ImGui::Selectable("System default", idx < 0)) idx = -1;
-                    for (int i = 0; i < (int)v.size(); ++i)
-                        if (ImGui::Selectable(v[i].name.c_str(), idx == i)) idx = i;
-                    ImGui::EndCombo();
+        painter.draw_main(fs, [&] {
+            if (ImGui::CollapsingHeader("Audio", ImGuiTreeNodeFlags_DefaultOpen)) {
+                int src = ecfg.use_file ? 1 : 0;
+                ImGui::RadioButton("Interface input", &src, 0);
+                ImGui::SameLine();
+                ImGui::RadioButton("File input", &src, 1);
+                ecfg.use_file = src == 1;
+                auto combo = [](const char* label, int& idx, const std::vector<DeviceEntry>& v) {
+                    const char* cur = idx < 0 || idx >= (int)v.size() ? "System default" : v[idx].name.c_str();
+                    if (ImGui::BeginCombo(label, cur)) {
+                        if (ImGui::Selectable("System default", idx < 0)) idx = -1;
+                        for (int i = 0; i < (int)v.size(); ++i)
+                            if (ImGui::Selectable(v[i].name.c_str(), idx == i)) idx = i;
+                        ImGui::EndCombo();
+                    }
+                };
+                if (!ecfg.use_file) {
+                    combo("Input device", ecfg.capture_index, eng.capture_devices());
+                    const char* chs[] = {"Average all", "1", "2", "3", "4", "5", "6", "7", "8"};
+                    int ch = ecfg.input_channel + 1;
+                    ImGui::Combo("Input channel", &ch, chs, 9);
+                    ecfg.input_channel = ch - 1;
+                } else {
+                    ImGui::InputText("Audio file", file_in, sizeof file_in);
+                    ImGui::TextDisabled("(or drop a .wav / .mp3 / .flac on the window)");
                 }
-            };
-            if (!ecfg.use_file) {
-                combo("Input device", ecfg.capture_index, eng.capture_devices());
-                const char* chs[] = {"Average all", "1", "2", "3", "4", "5", "6", "7", "8"};
-                int ch = ecfg.input_channel + 1;
-                ImGui::Combo("Input channel", &ch, chs, 9);
-                ecfg.input_channel = ch - 1;
-            } else {
-                ImGui::InputText("Audio file", file_in, sizeof file_in);
-                ImGui::TextDisabled("(or drop a .wav / .mp3 / .flac on the window)");
+                combo("Output device", ecfg.playback_index, eng.playback_devices());
+                const char* bs[] = {"64", "128", "256", "512"};
+                ImGui::Combo("Block size", &block_idx, bs, 4);
+                ImGui::Checkbox("WASAPI exclusive mode (lower latency)", &ecfg.exclusive);
+                if (ImGui::Button(eng.running() ? "Restart audio" : "Start audio")) restart_audio();
+                ImGui::SameLine();
+                if (ImGui::Button("Stop")) {
+                    std::lock_guard<std::mutex> l(eng_mu);
+                    eng.stop();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Rescan devices")) eng.refresh_devices();
+                ImGui::TextWrapped("%s", eng.status().c_str());
+                if (!audio_msg.empty()) ImGui::TextWrapped("%s", audio_msg.c_str());
+                ImGui::ProgressBar(std::min(1.0f, eng.in_peak.load()), ImVec2(ImGui::CalcItemWidth(), 0), "");
+                ImGui::SameLine();
+                ImGui::TextUnformatted("in");
+                ImGui::ProgressBar(std::min(1.0f, eng.out_peak.load()), ImVec2(ImGui::CalcItemWidth(), 0), "");
+                ImGui::SameLine();
+                ImGui::TextUnformatted("out");
+                float v = eng.in_gain.load();
+                if (ImGui::SliderFloat("Input gain", &v, 0.0f, 8.0f, "%.2f")) eng.in_gain = v;
+                v = eng.wet.load();
+                if (ImGui::SliderFloat("Wet", &v, 0.0f, 2.0f, "%.2f")) eng.wet = v;
+                v = eng.dry.load();
+                if (ImGui::SliderFloat("Dry", &v, 0.0f, 1.0f, "%.2f")) eng.dry = v;
+                v = eng.out_gain.load();
+                if (ImGui::SliderFloat("Output gain", &v, 0.0f, 2.0f, "%.2f")) eng.out_gain = v;
+                bool b = eng.bypass.load();
+                if (ImGui::Checkbox("Bypass", &b)) eng.bypass = b;
             }
-            combo("Output device", ecfg.playback_index, eng.playback_devices());
-            const char* bs[] = {"64", "128", "256", "512"};
-            ImGui::Combo("Block size", &block_idx, bs, 4);
-            ImGui::Checkbox("WASAPI exclusive mode (lower latency)", &ecfg.exclusive);
-            if (ImGui::Button(eng.running() ? "Restart audio" : "Start audio")) restart_audio();
-            ImGui::SameLine();
-            if (ImGui::Button("Stop")) {
-                std::lock_guard<std::mutex> l(eng_mu);
-                eng.stop();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Rescan devices")) eng.refresh_devices();
-            ImGui::TextWrapped("%s", eng.status().c_str());
-            if (!audio_msg.empty()) ImGui::TextWrapped("%s", audio_msg.c_str());
-            ImGui::ProgressBar(std::min(1.0f, eng.in_peak.load()), ImVec2(-150, 0), "");
-            ImGui::SameLine();
-            ImGui::TextUnformatted("in");
-            ImGui::ProgressBar(std::min(1.0f, eng.out_peak.load()), ImVec2(-150, 0), "");
-            ImGui::SameLine();
-            ImGui::TextUnformatted("out");
-            float v = eng.in_gain.load();
-            if (ImGui::SliderFloat("Input gain", &v, 0.0f, 8.0f, "%.2f")) eng.in_gain = v;
-            v = eng.wet.load();
-            if (ImGui::SliderFloat("Wet", &v, 0.0f, 2.0f, "%.2f")) eng.wet = v;
-            v = eng.dry.load();
-            if (ImGui::SliderFloat("Dry", &v, 0.0f, 1.0f, "%.2f")) eng.dry = v;
-            v = eng.out_gain.load();
-            if (ImGui::SliderFloat("Output gain", &v, 0.0f, 2.0f, "%.2f")) eng.out_gain = v;
-            bool b = eng.bypass.load();
-            if (ImGui::Checkbox("Bypass", &b)) eng.bypass = b;
-        }
-        painter.draw_panels(fs);
-        ImGui::PopItemWidth();
-        ImGui::EndChild();
-        ImGui::End();
+        });
 
         ImGui::Render();
         int w, h;
