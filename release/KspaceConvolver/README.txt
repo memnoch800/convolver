@@ -1,4 +1,4 @@
-K-space Convolver 0.5.0
+K-space Convolver 0.6.0
 =======================
 
 Paint on MRI k-space and hear it as a convolution reverb, live.
@@ -26,6 +26,28 @@ VST3 plugin
 Wet, Dry, Output and Bypass are automatable; the canvas and settings are
 saved with the project. Latency: 127 samples (reported to the host).
 
+New in 0.6: MIDI control for any instrument
+-------------------------------------------
+Open "MIDI control" in the right panel, tick "MIDI control on" and press
+"Mapping window...".
+- Mapping presets: generic keyboard (paint the canvas / play another
+  instrument live), Arturia KeyStep 37 (canvas / live, as in 0.5), pad
+  controller (notes 36-43), empty.
+- Each row binds a source (key range, note/pad, CC, pitch bend,
+  aftertouch, velocity, program change, Start/Stop/Record) on any or one
+  MIDI channel to an action with a range (min/max, invert). "Learn" takes
+  the next control you move. Rows light up when their control moves.
+- MIDI monitor: lists every message that arrives (even with MIDI control
+  off) and what it did. Nothing listed = the MIDI is not reaching the
+  plug-in/app (Ableton: MIDI track input = your instrument, Monitor In,
+  MIDI To = the convolver's track, "K-space Convolver"). "unmapped" =
+  learn that control.
+- "Copy as text" / "Paste" share a mapping as one KSM1:... line. The
+  mapping is also saved with presets, preset texts and the project.
+- App: MIDI input in the Audio panel (a KeyStep, else the first device,
+  opens automatically).
+Projects saved with 0.5's KeyStep 37 mode open with the KeyStep preset.
+
 New in 0.5
 ----------
 - Presets (top of the right panel):
@@ -36,11 +58,7 @@ New in 0.5
   %APPDATA%\K-space Convolver\Presets.
   Share as text - "Copy preset as text" puts one KSC1:... line on the
   clipboard to paste into a chat; "Paste preset" loads one.
-- KeyStep 37 mode: every MIDI control of an Arturia KeyStep 37 drives a
-  setting, one mapping for another instrument (live) and one for the
-  canvas. Plugin: send the KeyStep's MIDI track to the plug-in (Ableton:
-  MIDI To > this track > K-space Convolver). App: MIDI input in Audio.
-  Knob CCs can be learned (K1..K4 buttons).
+- MIDI control (any MIDI instrument): see "New in 0.6" above.
 
 New in 0.4: live impulse response (sidechain)
 ---------------------------------------------
