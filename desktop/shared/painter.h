@@ -19,6 +19,9 @@
 
 #include "canvas_model.h"
 
+struct ImDrawList;
+struct ImVec2;
+
 namespace kcui {
 
 // Builds impulse responses off the UI and audio threads. The sink is called
@@ -34,6 +37,10 @@ public:
     int last_fs();
     // Resend the last response to the sink (e.g. after an audio restart).
     void resend();
+    // Host tempo (plugin audio thread; lock-free). A tempo-synced response
+    // is rebuilt by the worker itself when this changes, editor open or not.
+    void set_host_bpm(float bpm) { host_bpm_.store(bpm, std::memory_order_relaxed); }
+    float host_bpm() const { return host_bpm_.load(std::memory_order_relaxed); }
 
 private:
     void run();
@@ -47,6 +54,7 @@ private:
     float job_fs_ = 48000.0f;
     std::vector<float> ir_;
     int ir_fs_ = 48000;
+    std::atomic<float> host_bpm_{0.0f};
 };
 
 // Right-hand panel width for a window of the given width (300..420 px).
@@ -97,6 +105,10 @@ public:
 private:
     bool load_cfl_path(const std::string& path);
     bool key_gate();
+    void draw_canvas(float fs, float side);
+    void draw_canvas_overlays(ImDrawList* dl, const ImVec2& p0, float side);
+    void draw_echo_list();
+    void fit_view() { zoom_ = 1.0f; u0_ = v0_ = 0.0f; }
 
     CanvasModel m_;
     Params posted_prm_;
@@ -106,6 +118,15 @@ private:
     std::chrono::steady_clock::time_point last_post_, last_key_;
 
     int brush_mode_ = 0;  // 0 paint, 1 erase
+    int tool_ = 0;        // 0 brush, 1 pencil
+    // View: zoom 1..16 about the cursor; (u0, v0) = top-left visible cell.
+    float zoom_ = 1.0f, u0_ = 0.0f, v0_ = 0.0f;
+    bool panning_ = false;
+    // Echo list cache.
+    std::vector<Event> events_;
+    unsigned events_rev_ = 0;
+    Params events_prm_;
+    bool events_valid_ = false;
 
     // Image view.
     std::vector<unsigned char> img_mem_;

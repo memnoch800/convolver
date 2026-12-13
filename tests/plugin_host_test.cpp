@@ -3,6 +3,7 @@
 #include "kc_plugin.h"
 #include "public.sdk/source/common/memorystream.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
+#include "pluginterfaces/vst/ivstprocesscontext.h"
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -38,6 +39,22 @@ int main(){
   tresult sr = q->setState(ms);
   std::vector<uint8_t> a,b; p->painter().serialize(a); q->painter().serialize(b);
   printf("state: %lld bytes, setState %s, painter blobs equal %d\n", (long long)sz, sr==kResultOk?"ok":"FAILED", (int)(a==b));
+  // host tempo: a tempo-synced coarse grid follows ProcessContext::tempo
+  { auto& m = p->painter().model();
+    m.clear_paint(); m.prm.mapping=0; m.prm.painted_only=true; m.prm.cells_per_row=16; m.prm.tempo_sync=true;
+    m.prm.note_div=16; m.prm.follow_host=true; m.brush.level_db=0.0f; m.pencil_down(1.0f, 17.0f); m.pencil_up(); }
+  p->painter().post_now(48000.0f);
+  ProcessContext ctx{}; ctx.state = ProcessContext::kTempoValid; ctx.tempo = 100.0; ctx.sampleRate = 48000.0;
+  std::vector<float> zl(256,0.0f), zr(256,0.0f), yl(256), yr(256);
+  int tempo_at=-1;
+  for(int k=0;k<100 && tempo_at!=16*7200;k++){
+    float* in[2]={zl.data(),zr.data()}; float* out[2]={yl.data(),yr.data()};
+    AudioBusBuffers ib{}; ib.numChannels=2; ib.channelBuffers32=in; AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
+    ProcessData pd; pd.numSamples=256; pd.numInputs=1; pd.inputs=&ib; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32; pd.processContext=&ctx;
+    p->process(pd); std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::vector<float> ir=p->painter().worker().last_ir(); tempo_at=-1;
+    for(size_t t=0;t<ir.size();t++) if(ir[t]!=0.0f){ tempo_at=(int)t; break; } }
+  printf("host tempo 100 BPM, 1/16 cells: echo at %d (expected %d)\n", tempo_at, 16*7200);
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
-  bool ok = err/pk<1e-5 && sr==kResultOk && a==b; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
+  bool ok = err/pk<1e-5 && sr==kResultOk && a==b && tempo_at==16*7200; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
 }

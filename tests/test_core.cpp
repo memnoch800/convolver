@@ -203,6 +203,105 @@ static void test_raster() {
     CHECK(at == row * nx + kx, "centric position");
 }
 
+static void test_cell_spacing() {
+    std::printf("Cell spacing: one cell lands at n * Delta; spacing 1 equals the plain raster\n");
+    const int nx = 256, ny = 256;
+    Mem m(16 << 20);
+    KGrid g;
+    g.nx = nx; g.ny = ny;
+    g.re = m.arena.alloc<float>(nx * ny);
+    g.im = m.arena.alloc<float>(nx * ny);
+    std::vector<int> order(ny);
+    std::vector<float> scratch(2 * nx * ny);
+    const int cap = 1 << 19;
+    std::vector<float> h1(cap + 1024), h2(cap + 1024);
+    ShapeParams s;
+    s.normalize = false;
+
+    // (1) spacing 1, native layout == raster_ir, on dense random data.
+    auto rnd = noise(2 * nx * ny, 31);
+    for (int i = 0; i < nx * ny; ++i) { g.re[i] = rnd[i]; g.im[i] = rnd[nx * ny + i]; }
+    for (LineOrder o : {LineOrder::Linear, LineOrder::Centric}) {
+        ShapeParams sh;  // normalised, with decay and pre-delay, as the app uses it
+        sh.decay_s = 0.3f; sh.predelay_s = 0.01f;
+        CellLayout lay;
+        int n1 = raster_ir(g, o, sh, h1.data(), 70000, order.data());
+        int n2 = raster_ir_spaced(g, o, lay, sh, h2.data(), 70000, scratch.data(), order.data());
+        bool same = n1 == n2;
+        for (int i = 0; same && i < n1; ++i) same = h1[i] == h2[i];
+        std::printf("  %s: spacing 1 vs raster: lengths %d/%d, identical %d\n",
+                    o == LineOrder::Linear ? "linear " : "centric", n1, n2, (int)same);
+        CHECK(same, "spacing 1 == raster");
+    }
+
+    // (2) single cells, several spacings, layouts and orders.
+    for (int i = 0; i < nx * ny; ++i) g.re[i] = g.im[i] = 0.0f;
+    struct C { int cpr; float d; LineOrder o; int kx, ky; };
+    const C cases[] = {{0, 1.0f, LineOrder::Linear, 37, 200},   {0, 7.0f, LineOrder::Linear, 37, 9},
+                       {0, 2.5f, LineOrder::Centric, 3, 140},   {16, 6000.0f, LineOrder::Linear, 5 * 16, 3 * 16},
+                       {16, 8000.0f, LineOrder::Centric, 15 * 16, 9 * 16}, {64, 1234.5f, LineOrder::Linear, 4 * 7, 4 * 2},
+                       {32, 4800.0f, LineOrder::Linear, 8 * 31, 8 * 31}};
+    for (const C& c : cases) {
+        CellLayout lay;
+        lay.cells_per_row = c.cpr;
+        lay.samples_per_cell = c.d;
+        const int bx = c.cpr ? nx / c.cpr : 1, by = c.cpr ? ny / c.cpr : 1;
+        // Fill the whole block of the coarse cell with 1 (its mean is 1).
+        for (int y = c.ky; y < c.ky + by; ++y)
+            for (int x = c.kx; x < c.kx + bx; ++x) g.r(x, y) = 1.0f;
+        const int n = cell_index(g, c.o, lay, c.kx, c.ky, order.data());
+        int cx, cy;
+        cell_coords(g, c.o, lay, n, &cx, &cy, order.data());
+        // Expected index straight from the definition n = C row(ky) + kx.
+        const int cols = c.cpr ? c.cpr : nx, rows = c.cpr ? c.cpr : ny;
+        std::vector<int> ord(rows);
+        line_order(c.o, rows, ord.data());
+        int row = 0;
+        for (int k = 0; k < rows; ++k) if (ord[k] == c.ky / by) row = k;
+        const int n_exp = row * cols + c.kx / bx;
+        long full = 0;
+        const int len = raster_ir_spaced(g, c.o, lay, s, h1.data(), cap, scratch.data(), order.data(), &full);
+        int at = -1, nz = 0;
+        for (int t = 0; t < len; ++t) if (h1[t] != 0.0f) { at = t; ++nz; }
+        const long t_exp = (long)std::floor((double)n_exp * c.d + 0.5);
+        std::printf("  C=%3d  Delta=%7.1f  cell (%3d,%3d) -> n=%5d, sample %7d (expected %7ld), "
+                    "value %.3f, canvas %.2f s\n", cols, c.d, c.kx, c.ky, n, at, t_exp,
+                    at >= 0 ? h1[at] : 0.0f, full / 48000.0);
+        CHECK(n == n_exp && cx == c.kx && cy == c.ky, "cell index / coords");
+        if (t_exp < cap) CHECK(at == t_exp && nz == 1 && std::fabs(h1[at] - 1.0f) < 1e-6f, "position");
+        else CHECK(at == -1 && len == cap, "beyond the cap is cut");
+        for (int y = c.ky; y < c.ky + by; ++y)
+            for (int x = c.kx; x < c.kx + bx; ++x) g.r(x, y) = 0.0f;
+    }
+
+    // (3) tempo: 1/16 at 120 BPM = 6000 samples at 48 kHz, 1/8 triplet = 8000.
+    const float q = note_samples(48000.0f, 120.0f, 16, false), t8 = note_samples(48000.0f, 120.0f, 8, true);
+    std::printf("  1/16 @ 120 BPM = %.1f samples, 1/8T = %.1f samples\n", q, t8);
+    CHECK(std::fabs(q - 6000.0f) < 1e-3f && std::fabs(t8 - 8000.0f) < 1e-3f, "note lengths");
+
+    // (4) sonified: spacing up to the stretch is unchanged; a wide spacing puts
+    //     a grain (carrier 0: the kernel itself, peak 1) centred on n * Delta.
+    SonifyParams sp;
+    sp.gamma = 1.0f; sp.stretch = 4; sp.carrier_hz = 0.0f; sp.order = LineOrder::Linear;
+    for (int i = 0; i < nx * ny; ++i) g.re[i] = rnd[i], g.im[i] = rnd[nx * ny + i];
+    CellLayout lay;
+    lay.samples_per_cell = 3.0f;
+    int a = sonified_ir(g, sp, s, h1.data(), cap, scratch.data(), order.data());
+    int b = sonified_ir_spaced(g, sp, lay, s, h2.data(), cap, scratch.data(), order.data());
+    bool same = a == b;
+    for (int i = 0; same && i < a; ++i) same = h1[i] == h2[i];
+    CHECK(same, "sonified spacing <= stretch unchanged");
+    for (int i = 0; i < nx * ny; ++i) g.re[i] = g.im[i] = 0.0f;
+    lay.cells_per_row = 16;
+    lay.samples_per_cell = 3000.0f;
+    for (int y = 16; y < 32; ++y) for (int x = 32; x < 48; ++x) g.r(x, y) = 1.0f;  // cell n = 16 + 2
+    int len = sonified_ir_spaced(g, sp, lay, s, h1.data(), cap, scratch.data(), order.data());
+    int pk = 0;
+    for (int t = 0; t < len; ++t) if (std::fabs(h1[t]) > std::fabs(h1[pk])) pk = t;
+    std::printf("  sonified grain peak at %d (expected %d), value %.4f\n", pk, 18 * 3000, h1[pk]);
+    CHECK(pk == 18 * 3000 && std::fabs(h1[pk] - 1.0f) < 1e-5f, "sonified grain position");
+}
+
 static void test_phantom() {
     std::printf("Shepp-Logan k-space -> image (written to phantom.pgm)\n");
     const int n = 256;
@@ -351,6 +450,7 @@ int main() {
     test_partition_split();
     test_switcher();
     test_raster();
+    test_cell_spacing();
     test_phantom();
     test_additive();
     test_sonified();
