@@ -14,6 +14,9 @@ function(kc_add_version_resource target filetype original description manifest m
   set(KC_RC_VERSION_H ${CMAKE_SOURCE_DIR}/resources/version.h)
   configure_file(${CMAKE_SOURCE_DIR}/resources/version.rc.in ${CMAKE_BINARY_DIR}/${target}_version.rc @ONLY)
   target_sources(${target} PRIVATE ${CMAKE_BINARY_DIR}/${target}_version.rc)
+  # The resource compiler's includes are not scanned: rebuild on any change.
+  set_source_files_properties(${CMAKE_BINARY_DIR}/${target}_version.rc PROPERTIES
+    OBJECT_DEPENDS "${KC_RC_VERSION_H};${KC_RC_MANIFEST}")
   if(MSVC)
     # The manifest comes from the resource; do not let the linker add another.
     target_link_options(${target} PRIVATE /MANIFEST:NO)
@@ -42,10 +45,12 @@ target_include_directories(kc_core PUBLIC core)
 
 # ---------------------------------------------------------------- canvas model
 # Painter data and editing logic without GUI (shared by app, plugin, tests).
-add_library(kc_model STATIC desktop/shared/canvas_model.cpp desktop/shared/image_io.cpp)
+add_library(kc_model STATIC desktop/shared/canvas_model.cpp desktop/shared/image_io.cpp
+  desktop/shared/live_runner.cpp)
+find_package(Threads REQUIRED)
 target_include_directories(kc_model PUBLIC desktop/shared)
 target_include_directories(kc_model PRIVATE third_party/stb)
-target_link_libraries(kc_model PUBLIC kc_core)
+target_link_libraries(kc_model PUBLIC kc_core Threads::Threads)
 
 # ---------------------------------------------------------------- tests
 if(KC_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)

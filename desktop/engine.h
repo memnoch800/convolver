@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "../core/ir_switcher.h"
+#include "../core/live_ir.h"
 #include "miniaudio.h"
 
 struct DeviceEntry {
@@ -31,7 +32,16 @@ public:
         std::string file_path;
         int input_channel = -1;   // -1 = average all capture channels
         int max_ir_samples = 1 << 19;  // 10.9 s at 48 kHz
+        // Live mode's second sound: 0 = a capture channel, 1 = the audio file.
+        bool live = false;
+        int side_source = 0;
+        int side_channel = 1;     // capture channel for side_source 0
+        float max_live_window_s = 2.0f;
     };
+    // Whether a configuration opens the capture device / the audio file.
+    static bool needs_capture(const Config& c) { return !c.use_file || (c.live && c.side_source == 0); }
+    static bool needs_file(const Config& c) { return c.use_file || (c.live && c.side_source == 1); }
+    const Config& config() const { return cfg_; }
 
     // Stops any running device, reallocates, starts. Returns false and fills
     // last_error() on failure.
@@ -45,10 +55,14 @@ public:
     bool try_load_ir(const float* h, int len);
 
     int sample_rate() const { return (int)sample_rate_.load(); }
+    int block_size() const { return B_; }
+    // Live mode, writer side (one thread, with the same lock as try_load_ir).
+    kc::IrSwitcher& switcher() { return sw_; }
+    kc::LiveIr& live_ir() { return live_; }
 
     std::atomic<float> wet{1.0f}, dry{0.0f}, out_gain{0.7f}, in_gain{1.0f};
     std::atomic<bool> bypass{false};
-    std::atomic<float> in_peak{0.0f}, out_peak{0.0f};
+    std::atomic<float> in_peak{0.0f}, out_peak{0.0f}, side_peak{0.0f};
     std::atomic<int> xruns{0};
 
 private:
@@ -68,6 +82,7 @@ private:
     std::vector<unsigned char> mem_;
     kc::Arena arena_;
     kc::IrSwitcher sw_;
+    kc::LiveIr live_;
     int B_ = 128;
     std::vector<float> in_fifo_, out_fifo_, blk_in_, blk_out_, dry_fifo_, dec_buf_;
     std::size_t in_count_ = 0, out_count_ = 0, out_read_ = 0;

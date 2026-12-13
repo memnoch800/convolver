@@ -107,6 +107,32 @@ The ready-built Windows binaries are in the repository under
    k-space is conjugate-symmetric. For batch conversion:
    `python tools/image_to_cfl.py [--crop] [--spectrogram] a.png b.jpg ...`.
 
+### Live impulse response (sidechain)
+
+Convolve the input with a second sound while both play: open *Live impulse
+response (sidechain)* and tick *Use the sidechain as the impulse response*.
+At most every *Update* ms the last *Window* ms of the second sound (up to
+2 s) are copied, given raised-cosine edges (*Edge fade*), scaled to unit
+energy and loaded through the same `IrSwitcher` as canvas edits, which
+crossfades from the previous snapshot over *Crossfade* ms. The default
+fade is equal-power ($\cos/\sin$), so the level holds steady between
+unrelated snapshots; a linear fade dips by 3 dB half-way. A new snapshot
+waits for the running fade, so updates come at most every
+Crossfade + one block. When the window's RMS is below the *Silence gate*,
+the last response is held, or the output is muted. The canvas response
+comes back when live mode is turned off.
+
+Sources: in the plugin, the **Sidechain** auxiliary input bus (mono or
+stereo, averaged) or the **right input channel** (the left one is then the
+main sound); in the app, another channel of the input device or the audio
+file (the main sound then comes from the device).
+
+No latency is added: the convolution is the same uniformly partitioned
+one. What lags is the response: it reflects the second sound up to
+Update + Crossfade late. If that turns out to be too slow, the next step is
+updating partitions as they arrive (sliding, no crossfade); it is not
+implemented.
+
 Real scanner data: `python tools/fetch_knee.py` downloads a fully sampled
 knee scan (mridata.org, via mikgroup/espirit-python) into `data/`. The app
 starts with a synthetic Shepp-Logan phantom, which needs no download.
@@ -122,12 +148,15 @@ starts with a synthetic Shepp-Logan phantom, which needs no download.
    the height and the right panel scales between 300 and 420 px. **Wet**,
    **Dry**, **Output** and **Bypass** are host parameters, so they
    automate; the canvas (both layers) and mapping settings are saved with
-   the project (state version 2; projects saved by v0.2 still load).
+   the project (state version 3; projects saved by v0.2 and v0.3 still
+   load).
 4. Ctrl+Z / Ctrl+Y work even when the host keeps the keyboard (the plugin
    handles VST3 `onKeyDown`); the Undo/Redo buttons always do.
 
 Notes: stereo or mono in and out (the convolution runs on the mono sum; dry
-keeps its stereo image). Latency is 127 samples and is reported to the host,
+keeps its stereo image). A second input bus, *Sidechain*, feeds live mode
+(in Reaper: send the second track to channels 3/4 of this track and connect
+the plug-in's input pins 3/4). Latency is 127 samples and is reported to the host,
 which compensates for it. Tempo-synced cell spacing follows the host tempo
 (*Follow host tempo*), also while the plugin window is closed. File paths
 typed in the plugin are relative to the host's working folder, so use full
@@ -157,7 +186,7 @@ Windows `.exe` and `.vst3` from Linux/macOS with zig as the cross-compiler:
     cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/windows-zig.cmake
     cmake --build build-win
     sh tests/run_win_load_test.sh          # optional: builds a .vst3 load test (runs it under Wine if present)
-    sh packaging/make_zip.sh build-win     # dist/KspaceConvolver-0.3.0.zip and release/KspaceConvolver/
+    sh packaging/make_zip.sh build-win     # dist/KspaceConvolver-0.4.0.zip and release/KspaceConvolver/
 
 On Windows with Visual Studio, plain
 `cmake -B build && cmake --build build --config Release` works (MinGW too).
@@ -198,7 +227,7 @@ $$Y_t = \sum_{p=0}^{P-1} X_{t-p}\, H_p, \qquad y_t = \text{last } B \text{ sampl
 
 Latency is one block ($B - 1$ samples in the desktop host).
 
-## Test results (v0.3)
+## Test results (v0.4)
 
     RealFft vs naive DFT                 rel err ≤ 1.4e-07
     PartitionedConvolver vs direct       rel err ≤ 3.4e-07  (5 cases)
@@ -226,9 +255,21 @@ Latency is one block ($B - 1$ samples in the desktop host).
     Plugin process() vs direct conv      rel err 4.1e-07 (latency 127 compensated)
     Plugin getState/setState round trip  identical
     Plugin follows host tempo            echo at 16 × 7200 samples (100 BPM)
+    Equal-power vs linear crossfade      rel err 3.1e-07 vs reference
+    LiveIr snapshots (update 3000)       7 loads in 20 000 samples, exact copy
+    LiveIr convolution vs direct         rel err 1.8e-07; gate hold/mute ok
+    State v3 round trip, v2 load         byte-identical / live defaults
+    Plugin sidechain bus → live IR       8 snapshots in 0.53 s, tail 2400
+    Plugin output vs held snapshot       rel err 2.7e-07; mute → 0; off → canvas
     Cost per 2.67 ms block, B = 128      65 536 taps ~38 µs (1 %)
                                          262 144 taps ~171 µs (6 %)
                                          524 288 taps ~340 µs (13 %)
+
+Not tested here (Linux container, no Windows, no DAW, no sound card): the
+GUI and audio inside a DAW, the plugin's sidechain routing in a real host,
+the Windows binaries running (they are cross-built and inspected only), and
+live audio through a device. The plugin's processing, state and sidechain
+path are tested by driving the processor directly (`plugin_host_test`).
 
 ## Licences
 

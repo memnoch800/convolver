@@ -37,6 +37,8 @@ tresult PLUGIN_API KspacePlugin::initialize(FUnknown* context) {
     tresult r = SingleComponentEffect::initialize(context);
     if (r != kResultOk) return r;
     addAudioInput(STR16("Input"), SpeakerArr::kStereo);
+    // Second sound for live mode: an auxiliary (sidechain) bus, off by default.
+    addAudioInput(STR16("Sidechain"), SpeakerArr::kStereo, kAux, 0);
     addAudioOutput(STR16("Output"), SpeakerArr::kStereo);
 
     parameters.addParameter(new RangeParameter(STR16("Wet"), kWet, STR16(""), 0.0, 2.0, 1.0));
@@ -46,6 +48,10 @@ tresult PLUGIN_API KspacePlugin::initialize(FUnknown* context) {
                             ParameterInfo::kCanAutomate | ParameterInfo::kIsBypass, kBypass);
 
     painter_ = std::make_unique<kcui::Painter>([this](const float* h, int n) { return sink(h, n); });
+    runner_ = std::make_unique<kcui::LiveRunner>([this](kcui::LiveRunner& r) { live_tick(r); },
+                                                 [this] { painter_->worker().resend(); });
+    painter_->set_live(runner_.get(), {"Sidechain bus", "Right input (main uses left)"},
+                       [this] { return side_peak_.load(); });
     painter_->post_now(fs_.load());
     return kResultOk;
 }
@@ -55,6 +61,8 @@ tresult PLUGIN_API KspacePlugin::terminate() {
         std::lock_guard<std::mutex> l(dsp_mu_);
         active_ = false;
     }
+    painter_->set_live(nullptr, {}, nullptr);
+    runner_.reset();   // joins the live thread
     painter_.reset();  // joins the worker thread
     return SingleComponentEffect::terminate();
 }
@@ -63,9 +71,19 @@ tresult PLUGIN_API KspacePlugin::terminate() {
 bool KspacePlugin::sink(const float* h, int n) {
     std::lock_guard<std::mutex> l(dsp_mu_);
     if (!active_) return true;  // kept by the worker; loaded on activation
+    if (runner_ && runner_->enabled()) return true;  // live mode: resent when it ends
+    kcui::LiveRunner::canvas_fade(sw_, fs_.load(), kBlock);
     if (!sw_.try_load(h, n)) return false;
     ir_len_ = n;
     return true;
+}
+
+// Live thread, every few ms while live mode is on.
+void KspacePlugin::live_tick(kcui::LiveRunner& r) {
+    std::lock_guard<std::mutex> l(dsp_mu_);
+    if (!active_) return;
+    const int res = r.step(live_, sw_, fs_.load(), kBlock);
+    if (res == kc::LiveIr::kLoaded || res == kc::LiveIr::kSilentMuted) ir_len_ = live_.last_len();
 }
 
 tresult PLUGIN_API KspacePlugin::setupProcessing(ProcessSetup& setup) {
@@ -75,9 +93,10 @@ tresult PLUGIN_API KspacePlugin::setupProcessing(ProcessSetup& setup) {
 
 tresult PLUGIN_API KspacePlugin::setBusArrangements(SpeakerArrangement* inputs, int32 numIns,
                                                     SpeakerArrangement* outputs, int32 numOuts) {
-    // Mono or stereo, same layout in and out.
-    if (numIns == 1 && numOuts == 1 && inputs[0] == outputs[0] &&
-        (inputs[0] == SpeakerArr::kMono || inputs[0] == SpeakerArr::kStereo))
+    // Mono or stereo, same layout in and out; sidechain mono or stereo.
+    auto ms = [](SpeakerArrangement a) { return a == SpeakerArr::kMono || a == SpeakerArr::kStereo; };
+    if ((numIns == 1 || numIns == 2) && numOuts == 1 && inputs[0] == outputs[0] && ms(inputs[0]) &&
+        (numIns == 1 || ms(inputs[1])))
         return SingleComponentEffect::setBusArrangements(inputs, numIns, outputs, numOuts);
     return kResultFalse;
 }
@@ -94,10 +113,12 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
             const int maxIr = 1 << 19;
             const int maxP = (maxIr + kBlock - 1) / kBlock;
             const std::size_t K = kBlock + 1;
-            mem_.assign((std::size_t)maxP * K * 4 * 6 + (1 << 20), 0);
+            const int maxWin = (int)std::ceil(kcui::kLiveMaxWindowS * fs_.load());
+            mem_.assign((std::size_t)maxP * K * 4 * 6 + (std::size_t)maxWin * 4 * 5 + (1 << 20), 0);
             arena_.reset(mem_.data(), mem_.size());
-            const int fade = std::max(1, (int)std::lround(0.05 * fs_.load() / kBlock));
+            const int fade = kcui::canvas_fade_blocks(fs_.load(), kBlock);
             sw_.init(arena_, kBlock, maxP, fade);
+            live_.init(arena_, maxWin);
             const std::vector<float> ir = painter_->worker().last_ir();
             if (!ir.empty() && painter_->worker().last_fs() == (int)fs_.load()) {
                 sw_.try_load(ir.data(), (int)ir.size());
@@ -157,6 +178,19 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
     AudioBusBuffers& ob = data.outputs[0];
     const int nin = ib.numChannels, nout = ob.numChannels;
     float** in = ib.channelBuffers32;
+    // Live mode: the second sound comes from the sidechain bus (average of
+    // its channels) or from the right input channel (the main sound is then
+    // the left channel alone).
+    const bool live = runner_->enabled();
+    const int src = runner_->source();
+    const bool right_side = live && src == 1 && nin > 1;
+    int nside = 0;
+    float** side = nullptr;
+    if (live && src == 0 && data.numInputs > 1 && data.inputs[1].channelBuffers32) {
+        nside = data.inputs[1].numChannels;
+        side = data.inputs[1].channelBuffers32;
+    }
+    float spk = 0.0f;
     float** out = ob.channelBuffers32;
     const float wg = wet_.load(), dg = dry_.load(), og = out_.load();
     const bool byp = bypass_.load();
@@ -164,7 +198,19 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
 
     for (int32 f = 0; f < data.numSamples; ++f) {
         const float l = nin > 0 ? in[0][f] : 0.0f;
-        const float r = nin > 1 ? in[1][f] : l;
+        float r = nin > 1 ? in[1][f] : l;
+        if (live) {
+            float sx = 0.0f;
+            if (right_side) {
+                sx = r;
+                r = l;
+            } else if (nside > 0) {
+                for (int c = 0; c < nside; ++c) sx += side[c][f];
+                sx /= (float)nside;
+            }
+            spk = std::max(spk, std::fabs(sx));
+            live_.push1(sx);
+        }
         const float x = 0.5f * (l + r);
         ipk = std::max(ipk, std::fabs(x));
         blk_in_[in_count_] = x;
@@ -192,6 +238,7 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
     ob.silenceFlags = 0;
     in_peak_ = std::max(ipk, in_peak_.load() * 0.9f);
     out_peak_ = std::max(opk, out_peak_.load() * 0.9f);
+    side_peak_ = std::max(spk, side_peak_.load() * 0.9f);
     return kResultOk;
 }
 

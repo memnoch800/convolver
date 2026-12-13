@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "canvas_model.h"
+#include "live_runner.h"
 
 struct ImDrawList;
 struct ImVec2;
@@ -94,6 +95,11 @@ public:
     // the plugin loads state or the sample rate changes.
     void post_now(float fs);
     IrWorker& worker() { return worker_; }
+    // Live mode (sidechain as the impulse response). The host owns the
+    // runner; sources are the host's names for Params::live_source, meter
+    // returns the sidechain peak (0..1). The painter keeps the runner's
+    // settings in step with the parameters.
+    void set_live(LiveRunner* runner, std::vector<std::string> sources, std::function<float()> meter);
     CanvasModel& model() { return m_; }
 
     // Plugin state: parameters + canvas.
@@ -110,10 +116,17 @@ private:
     void draw_canvas(float fs, float side);
     void draw_canvas_overlays(ImDrawList* dl, const ImVec2& p0, float side);
     void draw_echo_list();
+    void draw_live_panel(float fs);
+    void sync_live();
     void fit_view() { zoom_ = 1.0f; u0_ = v0_ = 0.0f; }
 
     CanvasModel m_;
     Params posted_prm_;
+    LiveRunner* live_ = nullptr;
+    std::vector<std::string> live_sources_;
+    std::function<float()> live_meter_;
+    Params live_prm_;
+    bool live_synced_ = false;
     IrWorker worker_;
     unsigned posted_rev_ = 0, view_rev_ = 0;
     bool force_post_ = true, view_dirty_ = true, auto_apply_ = true;

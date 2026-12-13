@@ -302,10 +302,31 @@ void Painter::handle_shortcuts() {
 bool Painter::deserialize(const std::uint8_t* data, std::size_t size) {
     if (!m_.deserialize(data, size)) return false;
     view_dirty_ = true;
+    sync_live();
     return true;
 }
 
+void Painter::set_live(LiveRunner* runner, std::vector<std::string> sources, std::function<float()> meter) {
+    live_ = runner;
+    live_sources_ = std::move(sources);
+    live_meter_ = std::move(meter);
+    live_synced_ = false;
+    sync_live();
+}
+
+void Painter::sync_live() {
+    if (!live_) return;
+    Params& p = m_.prm;
+    if (live_sources_.empty()) p.live_source = 0;
+    else p.live_source = std::clamp(p.live_source, 0, (int)live_sources_.size() - 1);
+    if (live_synced_ && p == live_prm_) return;
+    live_->configure(p);
+    live_prm_ = p;
+    live_synced_ = true;
+}
+
 void Painter::update(float fs) {
+    sync_live();
     m_.fs = fs;
     m_.host_bpm = worker_.host_bpm();
     if ((view_dirty_ || view_rev_ != m_.revision() || m_.prm.bg_level != posted_prm_.bg_level ||
@@ -331,6 +352,7 @@ void Painter::update(float fs) {
 }
 
 void Painter::post_now(float fs) {
+    sync_live();
     worker_.post(m_.cv, m_.prm, fs);
     posted_prm_ = m_.prm;
     posted_rev_ = m_.revision();
@@ -409,10 +431,23 @@ void Painter::draw_views(float fs, float width, float height) {
     ImGui::Image((ImTextureID)(intptr_t)tex_i_, ImVec2(side, side));
     ImGui::EndGroup();
     // ---- impulse response
-    const std::vector<float> ir = worker_.last_ir();
-    const int irfs = worker_.last_fs();
-    ImGui::Text("impulse response: %d samples, %.3f s at %d Hz", (int)ir.size(),
-                ir.size() / (double)std::max(1, irfs), irfs);
+    const bool live = live_ && live_->enabled();
+    int irfs = 48000;
+    std::vector<float> ir;
+    if (live) {
+        ir = live_->snapshot(&irfs);
+    } else {
+        ir = worker_.last_ir();
+        irfs = worker_.last_fs();
+    }
+    if (live && ir.empty())
+        ImGui::TextUnformatted("live impulse response: waiting for the sidechain (audio must be running)");
+    else if (live)
+        ImGui::Text("live impulse response (sidechain snapshot): %d samples, %.3f s, %d loaded",
+                    (int)ir.size(), ir.size() / (double)std::max(1, irfs), live_->loads());
+    else
+        ImGui::Text("impulse response: %d samples, %.3f s at %d Hz", (int)ir.size(),
+                    ir.size() / (double)std::max(1, irfs), irfs);
     const int W = 1200;
     std::vector<float> env(W, 0.0f);
     for (size_t n = 0; n < ir.size(); ++n) {
@@ -686,6 +721,50 @@ void Painter::draw_echo_list() {
     }
 }
 
+void Painter::draw_live_panel(float fs) {
+    Params& p = m_.prm;
+    if (!ImGui::CollapsingHeader("Live impulse response (sidechain)")) return;
+    ImGui::Checkbox("Use the sidechain as the impulse response", &p.live_on);
+    ImGui::SetItemTooltip("Convolve the input with recent snapshots of a second sound, crossfading "
+                          "from one snapshot to the next. The canvas comes back when this is off.");
+    if (!live_sources_.empty()) {
+        std::vector<const char*> names;
+        for (const std::string& s : live_sources_) names.push_back(s.c_str());
+        ImGui::Combo("Source", &p.live_source, names.data(), (int)names.size());
+    }
+    ImGui::SliderFloat("Window (ms)", &p.live_window_ms, 10.0f, 1000.0f * kLiveMaxWindowS, "%.0f",
+                       ImGuiSliderFlags_Logarithmic);
+    ImGui::SetItemTooltip("Length of each snapshot, i.e. of the impulse response.");
+    ImGui::SliderFloat("Update (ms)", &p.live_update_ms, 10.0f, 2000.0f, "%.0f",
+                       ImGuiSliderFlags_Logarithmic);
+    ImGui::SetItemTooltip("Time between snapshots. A new one waits for the running crossfade.");
+    ImGui::SliderFloat("Crossfade (ms)", &p.live_fade_ms, 3.0f, 1000.0f, "%.0f",
+                       ImGuiSliderFlags_Logarithmic);
+    ImGui::Checkbox("Equal-power crossfade", &p.live_equal_power);
+    ImGui::SetItemTooltip("Keeps the level steady between unrelated snapshots (linear dips 3 dB).");
+    ImGui::SliderFloat("Edge fade (ms)", &p.live_edge_ms, 0.0f, 50.0f, "%.1f");
+    ImGui::SliderFloat("Silence gate (dB)", &p.live_gate_db, -100.0f, -10.0f, "%.0f");
+    int mute = p.live_mute ? 1 : 0;
+    ImGui::TextUnformatted("When the sidechain is silent:");
+    ImGui::RadioButton("Hold the last response", &mute, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("Mute", &mute, 1);
+    p.live_mute = mute == 1;
+    const float block_ms = 1000.0f * 128.0f / std::max(fs, 1.0f);
+    if (p.live_update_ms < p.live_fade_ms + block_ms)
+        ImGui::TextDisabled("Updates come every %.0f ms (fade + load).", p.live_fade_ms + block_ms);
+    if (live_meter_) {
+        ImGui::ProgressBar(std::min(1.0f, live_meter_()), ImVec2(ImGui::CalcItemWidth(), 0), "");
+        ImGui::SameLine();
+        ImGui::TextUnformatted("sidechain");
+    }
+    if (p.live_on && live_) {
+        const float rms = live_->window_rms();
+        ImGui::Text("%s (window %.0f dBFS)", live_status_text(live_->status()),
+                    rms > 0.0f ? 20.0f * std::log10(rms) : -120.0f);
+    }
+}
+
 void Painter::draw_panels(float fs) {
     Params& prm = m_.prm;
     BrushSettings& br = m_.brush;
@@ -914,6 +993,7 @@ void Painter::draw_panels(float fs) {
                           ? "exported impulse response" : err;
         }
     }
+    if (live_) draw_live_panel(fs);
     if (ImGui::CollapsingHeader("Echo list")) draw_echo_list();
     if (!message.empty()) ImGui::TextWrapped("%s", message.c_str());
 }

@@ -55,6 +55,52 @@ int main(){
     std::vector<float> ir=p->painter().worker().last_ir(); tempo_at=-1;
     for(size_t t=0;t<ir.size();t++) if(ir[t]!=0.0f){ tempo_at=(int)t; break; } }
   printf("host tempo 100 BPM, 1/16 cells: echo at %d (expected %d)\n", tempo_at, 16*7200);
+  // Live mode: the sidechain bus becomes the impulse response.
+  bool live_ok=false;
+  { auto& m = p->painter().model();
+    m.prm.live_on=true; m.prm.live_source=0; m.prm.live_window_ms=50.0f; m.prm.live_update_ms=60.0f;
+    m.prm.live_fade_ms=10.0f; m.prm.live_edge_ms=1.0f; m.prm.live_gate_db=-60.0f; m.prm.live_mute=false;
+    p->painter().post_now(48000.0f);
+    const int B=256; std::vector<float> ml(B),mr(B),sl(B),sr2(B),ol(B),or_(B);
+    std::vector<float> outs, mains;
+    auto run=[&](int blocks, bool side_on, bool main_on, bool record){
+      for(int k=0;k<blocks;k++){
+        for(int i=0;i<B;i++){ sl[i]=side_on?d(rng):0.0f; sr2[i]=side_on?d(rng):0.0f; ml[i]=main_on?d(rng):0.0f; mr[i]=main_on?d(rng):0.0f; }
+        float* in[2]={ml.data(),mr.data()}; float* sc[2]={sl.data(),sr2.data()}; float* out[2]={ol.data(),or_.data()};
+        AudioBusBuffers ibs[2]{}; ibs[0].numChannels=2; ibs[0].channelBuffers32=in; ibs[1].numChannels=2; ibs[1].channelBuffers32=sc;
+        AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
+        ProcessData pd; pd.numSamples=B; pd.numInputs=2; pd.inputs=ibs; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32;
+        p->process(pd);
+        if(record) for(int i=0;i<B;i++){ mains.push_back(0.5f*(ml[i]+mr[i])); outs.push_back(ol[i]); }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2)); } };
+    auto& r = p->live_runner();
+    run(100, true, false, false);                 // 0.53 s of sidechain noise
+    const int loads_noise = r.loads();
+    run(60, false, false, false);                 // sidechain silent: hold the last snapshot
+    const int loads_held = r.loads(); const int st_hold = r.status();
+    std::vector<float> hs = r.snapshot();
+    run(60, false, true, true);                   // main noise through the held snapshot
+    const int loads_after = r.loads();
+    double e2=0, pk2=0;
+    for(size_t n=lat+hs.size(); n<outs.size(); n+=5){ size_t mm=n-lat; double c=0;
+      for(size_t j=0;j<hs.size()&&j<=mm;j++) c+=mains[mm-j]*hs[j];
+      double ref=0.7*c; pk2=std::fmax(pk2,std::fabs(ref)); e2=std::fmax(e2,std::fabs(outs[n]-ref)); }
+    printf("live: %d snapshots from 0.53 s of sidechain, held %d (%s), tail %u (window 2400)\n",
+           loads_noise, loads_held, kcui::live_status_text(st_hold), p->getTailSamples());
+    printf("live: output vs convolution with the held snapshot: max rel err %.2e, no reload %d\n", e2/std::fmax(pk2,1e-30), (int)(loads_after==loads_held));
+    // Mute on silence: the response becomes silence.
+    m.prm.live_mute=true; p->painter().post_now(48000.0f);
+    outs.clear(); mains.clear(); run(60, false, true, true);
+    double tail_pk=0; for(size_t n=outs.size()/2;n<outs.size();n++) tail_pk=std::fmax(tail_pk,std::fabs(outs[n]));
+    printf("live: mute on silence -> output peak %.2e\n", tail_pk);
+    // Live off: the canvas response comes back.
+    m.prm.live_on=false; p->painter().post_now(48000.0f);
+    const uint32 canvas_len=(uint32)p->painter().worker().last_ir().size(); uint32 tl=0;
+    for(int k=0;k<100 && (tl=p->getTailSamples())!=canvas_len;k++) run(1,false,false,false);
+    printf("live off: tail %u (canvas response %u)\n", tl, canvas_len);
+    live_ok = loads_noise>=3 && loads_held>=loads_noise && st_hold==kc::LiveIr::kSilentHold &&
+              hs.size()==2400 && e2/pk2<1e-5 && loads_after==loads_held && tail_pk<1e-6 && tl==canvas_len;
+  }
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
-  bool ok = err/pk<1e-5 && sr==kResultOk && a==b && tempo_at==16*7200; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
+  bool ok = err/pk<1e-5 && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
 }

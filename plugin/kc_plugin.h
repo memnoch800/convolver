@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../core/ir_switcher.h"
+#include "../core/live_ir.h"
 #include "../desktop/shared/painter.h"
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 
@@ -36,6 +37,7 @@ public:
     tresult PLUGIN_API canProcessSampleSize(int32 size) SMTG_OVERRIDE;
     tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE;
     uint32 PLUGIN_API getLatencySamples() SMTG_OVERRIDE { return (uint32)(kBlock - 1); }
+    // Tail: the response loaded (a canvas response or a live snapshot).
     uint32 PLUGIN_API getTailSamples() SMTG_OVERRIDE { return (uint32)ir_len_.load(); }
     tresult PLUGIN_API setState(IBStream* state) SMTG_OVERRIDE;
     tresult PLUGIN_API getState(IBStream* state) SMTG_OVERRIDE;
@@ -46,6 +48,8 @@ public:
     float sample_rate() const { return fs_.load(); }
     float meter_in() const { return in_peak_.load(); }
     float meter_out() const { return out_peak_.load(); }
+    float meter_side() const { return side_peak_.load(); }
+    kcui::LiveRunner& live_runner() { return *runner_; }
     // Parameter edit from the editor (informs the host for automation).
     void edit_param(ParamID id, double plain, int phase);  // phase: 0 begin, 1 perform, 2 end
     double param_plain(ParamID id);
@@ -54,9 +58,11 @@ public:
 
 private:
     bool sink(const float* h, int n);
+    void live_tick(kcui::LiveRunner& r);
     void apply_param(ParamID id, double normalized);
 
     std::unique_ptr<kcui::Painter> painter_;
+    std::unique_ptr<kcui::LiveRunner> runner_;
     std::mutex dsp_mu_;
     std::atomic<bool> active_{false};
     std::atomic<float> fs_{48000.0f};
@@ -66,12 +72,13 @@ private:
     std::vector<unsigned char> mem_;
     kc::Arena arena_;
     kc::IrSwitcher sw_;
+    kc::LiveIr live_;
     std::vector<float> blk_in_, blk_out_, out_l_, out_r_, dry_l_, dry_r_;
     int in_count_ = 0, out_read_ = kBlock;
 
     std::atomic<float> wet_{1.0f}, dry_{0.0f}, out_{0.7f};
     std::atomic<bool> bypass_{false};
-    std::atomic<float> in_peak_{0.0f}, out_peak_{0.0f};
+    std::atomic<float> in_peak_{0.0f}, out_peak_{0.0f}, side_peak_{0.0f};
 };
 
 }  // namespace kcvst

@@ -2,6 +2,7 @@
 // driving the miniaudio engine.
 #include <algorithm>
 #include <cstdio>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -50,10 +51,28 @@ int main() {
     std::mutex eng_mu;
     eng.init_context();
     Engine::Config ecfg;
+    kcui::LiveRunner* live = nullptr;  // guarded by eng_mu
     kcui::Painter painter([&](const float* h, int n) {
         std::lock_guard<std::mutex> l(eng_mu);
-        return !eng.running() || eng.try_load_ir(h, n);
+        if (!eng.running()) return true;
+        if (live && live->enabled()) return true;  // live mode: resent when it ends
+        kcui::LiveRunner::canvas_fade(eng.switcher(), (float)eng.sample_rate(), eng.block_size());
+        return eng.try_load_ir(h, n);
     });
+    // Live mode: the second sound (a capture channel or the audio file) as
+    // the impulse response, refreshed by this runner's thread.
+    auto runner = std::make_unique<kcui::LiveRunner>(
+        [&](kcui::LiveRunner& r) {
+            std::lock_guard<std::mutex> l(eng_mu);
+            if (eng.running()) r.step(eng.live_ir(), eng.switcher(), (float)eng.sample_rate(), eng.block_size());
+        },
+        [&] { painter.worker().resend(); });
+    {
+        std::lock_guard<std::mutex> l(eng_mu);
+        live = runner.get();
+    }
+    painter.set_live(runner.get(), {"Interface channel (see Audio)", "Audio file (see Audio)"},
+                     [&] { return eng.side_peak.load(); });
     painter.init_gl();
 
     char file_in[512] = "";
@@ -84,6 +103,17 @@ int main() {
 
         const float fs = (float)eng.sample_rate();
         painter.update(fs);
+        // Live mode may need the capture device or the file opened: restart
+        // the audio when what it needs changes.
+        ecfg.live = painter.model().prm.live_on;
+        ecfg.side_source = painter.model().prm.live_source;
+        if (eng.running()) {
+            const Engine::Config& run = eng.config();
+            if (Engine::needs_capture(run) != Engine::needs_capture(ecfg) ||
+                Engine::needs_file(run) != Engine::needs_file(ecfg) ||
+                (ecfg.live && (run.side_source != ecfg.side_source || run.side_channel != ecfg.side_channel)))
+                restart_audio();
+        }
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
@@ -112,8 +142,16 @@ int main() {
                     ImGui::Combo("Input channel", &ch, chs, 9);
                     ecfg.input_channel = ch - 1;
                 } else {
+                }
+                if (ecfg.use_file || (ecfg.live && ecfg.side_source == 1)) {
                     ImGui::InputText("Audio file", file_in, sizeof file_in);
-                    ImGui::TextDisabled("(or drop a .wav / .mp3 / .flac on the window)");
+                    ImGui::TextDisabled(ecfg.use_file ? "(or drop a .wav / .mp3 / .flac on the window)"
+                                                      : "(sidechain for live mode; or drop a file)");
+                }
+                if (ecfg.live && ecfg.side_source == 0) {
+                    const char* chs[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
+                    ImGui::Combo("Sidechain channel", &ecfg.side_channel, chs, 8);
+                    ImGui::SetItemTooltip("Capture channel used as the live impulse response.");
                 }
                 combo("Output device", ecfg.playback_index, eng.playback_devices());
                 const char* bs[] = {"64", "128", "256", "512"};
@@ -158,6 +196,12 @@ int main() {
         glfwSwapBuffers(win);
     }
 
+    painter.set_live(nullptr, {}, nullptr);
+    {
+        std::lock_guard<std::mutex> l(eng_mu);
+        live = nullptr;
+    }
+    runner.reset();
     {
         std::lock_guard<std::mutex> l(eng_mu);
         eng.stop();

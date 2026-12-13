@@ -37,7 +37,8 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     B_ = c.block_size;
 
     // Device first, so the sample rate is known.
-    ma_device_type type = c.use_file ? ma_device_type_playback : ma_device_type_duplex;
+    const bool cap = needs_capture(c), file = needs_file(c);
+    ma_device_type type = cap ? ma_device_type_duplex : ma_device_type_playback;
     ma_device_config dc = ma_device_config_init(type);
     dc.playback.format = ma_format_f32;
     dc.playback.channels = 2;
@@ -72,10 +73,10 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     }
     dev_ok_ = true;
     sample_rate_.store((float)dev_.sampleRate);
-    cap_channels_ = c.use_file ? 0 : (int)dev_.capture.channels;
+    cap_channels_ = cap ? (int)dev_.capture.channels : 0;
     play_channels_ = (int)dev_.playback.channels;
 
-    if (c.use_file) {
+    if (file) {
         ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 1, dev_.sampleRate);
         if (ma_decoder_init_file(c.file_path.c_str(), &cfg, &dec_) != MA_SUCCESS) {
             error_ = "could not open the audio file";
@@ -88,12 +89,19 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     // Real-time memory: convolver with two banks plus scratch.
     const int maxP = (c.max_ir_samples + B_ - 1) / B_;
     const std::size_t K = (std::size_t)B_ + 1;
-    std::size_t bytes = (std::size_t)maxP * K * 4 * 6 + (std::size_t)B_ * 4 * 64 + (1 << 20);
+    const int maxWin = (int)std::ceil(c.max_live_window_s * dev_.sampleRate);
+    std::size_t bytes = (std::size_t)maxP * K * 4 * 6 + (std::size_t)B_ * 4 * 64 +
+                        (std::size_t)maxWin * 4 * 5 + (1 << 20);
     mem_.assign(bytes, 0);
     arena_.reset(mem_.data(), mem_.size());
     const int fade_blocks = (int)std::lround(0.05 * dev_.sampleRate / B_);
     if (!sw_.init(arena_, B_, maxP, fade_blocks < 1 ? 1 : fade_blocks)) {
         error_ = "out of memory for the convolver";
+        stop();
+        return false;
+    }
+    if (!live_.init(arena_, maxWin)) {
+        error_ = "out of memory for live mode";
         stop();
         return false;
     }
@@ -143,7 +151,7 @@ std::string Engine::status() const {
     if (!running_) return "stopped";
     char buf[256];
     std::snprintf(buf, sizeof buf, "%s | %u Hz | block %d (%.1f ms) | %s",
-                  cfg_.use_file ? "file input" : "live input", dev_.sampleRate, B_,
+                  cfg_.use_file ? "file input" : "interface input", dev_.sampleRate, B_,
                   1000.0 * B_ / dev_.sampleRate,
                   dev_.playback.shareMode == ma_share_mode_exclusive ? "exclusive"
                                                                               : "shared");
@@ -182,9 +190,21 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
         file = dec_buf_.data();
     }
 
+    // Live mode's second sound: a capture channel or the file.
+    const bool side_cap = cfg_.side_source == 0 && in && cfg_.side_channel >= 0 &&
+                          cfg_.side_channel < cap_channels_;
+    const bool side_file = cfg_.side_source == 1 && file;
+    float spk = 0.0f;
+
     for (ma_uint32 f = 0; f < frames; ++f) {
+        if (side_cap || side_file) {
+            const float sx = side_file ? (f < dec_buf_.size() ? file[f] : 0.0f)
+                                       : in[(std::size_t)f * cap_channels_ + cfg_.side_channel];
+            spk = std::fmax(spk, std::fabs(sx));
+            live_.push1(sx);
+        }
         float x = 0.0f;
-        if (file) {
+        if (file && cfg_.use_file) {
             x = f < dec_buf_.size() ? file[f] : 0.0f;
         } else if (in && cap_channels_ > 0) {
             const float* fr = in + (std::size_t)f * cap_channels_;
@@ -220,4 +240,6 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
                   std::memory_order_relaxed);
     out_peak.store(std::fmax(opk, out_peak.load(std::memory_order_relaxed) * 0.9f),
                    std::memory_order_relaxed);
+    side_peak.store(std::fmax(spk, side_peak.load(std::memory_order_relaxed) * 0.9f),
+                    std::memory_order_relaxed);
 }
