@@ -11,7 +11,7 @@ The repository has two halves:
 | `plugin/` | VST3 effect (VST 3 SDK, MIT): the same painter in the plugin window, convolution in the host's audio thread | Windows |
 | `tests/` | Core checks against direct convolution and reference DFTs; canvas-model, plugin-host and Windows load tests | Any host |
 | `tools/` | Helper scripts (example k-space download, image → `.cfl` converter, sound demo) | Python 3 |
-| `third_party/` | Dear ImGui, GLFW, miniaudio, stb_image, VST 3 SDK subset (vendored, see their licences) | |
+| `third_party/` | Dear ImGui, GLFW, miniaudio, stb_image, stb_image_write, VST 3 SDK subset (vendored, see their licences) | |
 
 ## Running the app (Windows)
 
@@ -107,6 +107,92 @@ The ready-built Windows binaries are in the repository under
    k-space is conjugate-symmetric. For batch conversion:
    `python tools/image_to_cfl.py [--crop] [--spectrogram] a.png b.jpg ...`.
 
+### Presets and the library
+
+The **Presets** section (top of the right panel) has three parts:
+
+- **Library**: ready-made canvases that behave like familiar effects. Pick
+  one and press *Load from library* (one undo step; live and KeyStep
+  settings are kept).
+
+  | Group | Presets | How it is made |
+  |---|---|---|
+  | Reverb | Small room, Concert hall | Complex noise in every cell (raster) with an exponential *Decay* |
+  | Reverb | Dark plate | 256 sine partials (spectrogram); highs die faster than lows |
+  | Reverb | MRI phantom | The Shepp-Logan phantom, the starting canvas |
+  | Echo | Slapback (100 ms), Tempo delay (1/8, 6 repeats), Rhythmic gate (1/16) | Pencil cells on a 16-per-row grid; cell 0 is the direct sound |
+  | Filter | Low-pass, High-pass, Telephone, Wah heel / middle / toe, Amp cabinet | A short (0.12 s) spectrogram: brightness per row = gain at that frequency |
+  | Special | Comb / flanger (3 ms), Resonator (A minor) | Two taps 3 ms apart; only the rows of A, C and E ring |
+
+  Convolution is linear and time-invariant, so it cannot **distort** or
+  **move**. *Amp cabinet (overdrive tone)* is the tone of a guitar speaker
+  cabinet: put a drive pedal or plug-in before it for real overdrive. The
+  wah presets are the pedal at three fixed positions; for a moving wah,
+  switch between them, or use live mode / KeyStep 37 mode.
+
+  The filter presets are partials of the spectrogram mapping: where the log
+  spaced rows sit closer than a 20 ms envelope can resolve they are thinned,
+  each kept partial is weighted by the square root of the gap it covers
+  (flat response for gain 1), and the envelope has a short smooth attack
+  so the stop bands stay clean (30 dB or more, see Test results).
+
+- **My presets**: *Save* writes everything (settings, both layers) as
+  `<name>.kcpreset` into `%APPDATA%\K-space Convolver\Presets` on Windows
+  (`~/.config/kspace-convolver/presets` elsewhere). *Load*, *Load settings
+  only* (keeps your canvas), *Delete*; double-click loads. The plugin and
+  the app share the folder.
+
+- **Share as text**: *Copy preset as text* puts one line starting `KSC1:`
+  on the clipboard (base64 of the zlib-compressed preset), to paste into a
+  chat, an issue or an e-mail. The receiver copies it and presses *Paste
+  preset* (or *Settings only*). Settings and the paint layer always travel;
+  an empty, phantom or library background travels as a short reference.
+  A background from an image or `.cfl` file is left out unless *Include
+  image background* is on, and the receiver then keeps their own. Typical
+  sizes: 14 kB for a library preset, 24 kB for the phantom with a few
+  strokes, about 90 kB with an image background included.
+
+### KeyStep 37 mode
+
+For an Arturia KeyStep 37 (or any MIDI keyboard with the same controls):
+open *KeyStep 37 mode*, tick *Use a KeyStep 37 (MIDI)* and pick a mapping.
+The panel draws the controls; the one you touch lights up, and hovering one
+says what it does. Two mappings:
+
+| Control | Another instrument (live) | Image / canvas |
+|---|---|---|
+| Keys | Hold: grab the sidechain now and freeze it; the key's pitch plays the snapshot faster or slower (C3 = as heard) | Spectrogram: paint the note at the step cursor (held keys stack into chords, the next key moves on a step). Raster: key = step (C3 = step 0), toggles an echo |
+| Velocity | Wet | Note / echo level |
+| Aftertouch | Edge fade 0-50 ms | Dry |
+| Pitch strip | Bend the snapshot +-2 semitones | Flick up / down: step cursor +-1 |
+| Mod strip | Window 10 ms-2 s | Background level |
+| Knob 1 | Update 10 ms-2 s | Decay 0-10 s |
+| Knob 2 | Crossfade 3 ms-1 s | Pre-delay 0-500 ms |
+| Knob 3 | Silence gate -100..-10 dB | Spectrogram duration, or cell spacing / note value |
+| Knob 4 | Dry | Wet |
+| Sustain pedal | Freeze while down | Tie: hold the step cursor |
+| Play | Live mode on | Step cursor to the start |
+| Stop | Live mode off (canvas back) | Undo |
+| Rec | Grab and latch the freeze | Erase mode on / off |
+
+The knobs are assumed to send CC 74, 71, 76, 77 (check in Arturia's MIDI
+Control Center); click *K1..K4* and turn a knob to learn its CC instead.
+Shift, Hold, Chord, Arp/Seq, Tap and Octave work inside the KeyStep and
+arrive as the notes they play, so the arpeggiator can drive grabs or paint
+the step sequence. *Step grid* sets the raster up as 16 steps per row at
+1/16 notes.
+
+- Plugin: it has a MIDI input. In Ableton, make a MIDI track with the
+  KeyStep as input and set *MIDI To* to the plug-in's track and
+  *K-space Convolver*. VST3 delivers CCs, aftertouch and pitch bend
+  through 130 hidden parameters (*MIDI CC n*) mapped with `IMidiMapping`.
+  Play / Stop / Rec follow the host's transport (the KeyStep's transport
+  buttons usually drive the host). MIDI is applied while the window is
+  closed too.
+- App: choose *MIDI input* in the Audio panel (Windows; a KeyStep is
+  picked automatically). Play / Stop are MIDI Start / Stop; Rec (MMC) is
+  not read by the app.
+
 ### Live impulse response (sidechain)
 
 Convolve the input with a second sound while both play: open *Live impulse
@@ -148,7 +234,7 @@ starts with a synthetic Shepp-Logan phantom, which needs no download.
    the height and the right panel scales between 300 and 420 px. **Wet**,
    **Dry**, **Output** and **Bypass** are host parameters, so they
    automate; the canvas (both layers) and mapping settings are saved with
-   the project (state version 3; projects saved by v0.2 and v0.3 still
+   the project (state version 4; projects saved by v0.2 to v0.4 still
    load).
 4. Ctrl+Z / Ctrl+Y work even when the host keeps the keyboard (the plugin
    handles VST3 `onKeyDown`); the Undo/Redo buttons always do.
@@ -186,7 +272,7 @@ Windows `.exe` and `.vst3` from Linux/macOS with zig as the cross-compiler:
     cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/windows-zig.cmake
     cmake --build build-win
     sh tests/run_win_load_test.sh          # optional: builds a .vst3 load test (runs it under Wine if present)
-    sh packaging/make_zip.sh build-win     # dist/KspaceConvolver-0.4.0.zip and release/KspaceConvolver/
+    sh packaging/make_zip.sh build-win     # dist/KspaceConvolver-0.5.0.zip and release/KspaceConvolver/
 
 On Windows with Visual Studio, plain
 `cmake -B build && cmake --build build --config Release` works (MinGW too).
@@ -227,7 +313,7 @@ $$Y_t = \sum_{p=0}^{P-1} X_{t-p}\, H_p, \qquad y_t = \text{last } B \text{ sampl
 
 Latency is one block ($B - 1$ samples in the desktop host).
 
-## Test results (v0.4)
+## Test results (v0.5)
 
     RealFft vs naive DFT                 rel err ≤ 1.4e-07
     PartitionedConvolver vs direct       rel err ≤ 3.4e-07  (5 cases)
@@ -261,12 +347,33 @@ Latency is one block ($B - 1$ samples in the desktop host).
     State v3 round trip, v2 load         byte-identical / live defaults
     Plugin sidechain bus → live IR       8 snapshots in 0.53 s, tail 2400
     Plugin output vs held snapshot       rel err 2.7e-07; mute → 0; off → canvas
+    LiveIr playback rate 2, 0.5, 4       max err 2.2e-07 (ramp), force() exact
+    KeyStep, image / spectrogram         notes at the step cursor, chords stack,
+                                         velocity 64 = -5.95 dB, Stop = undo
+    KeyStep, image / raster              key = step, toggle, erase; echo at 18 000
+    KeyStep, live                        grab+freeze, rate 2 for C4, bend, pedal,
+                                         knobs, play / rec latch / stop
+    Plugin MIDI (event + mapped CCs)     note painted, knobs set decay and wet
+    State v4 round trip, v1-v3 load      byte-identical / defaults
+    Library: 16 presets                  each one undo step
+    Low-pass / high-pass                 +29.5 / +32.0 dB pass vs stop band
+    Telephone                            +30.5 dB vs 70-140 Hz, +33.1 vs 7-11 kHz
+    Amp cabinet                          +28.0 dB vs 8-11 kHz, +20.2 vs 35-50 Hz
+    Wah peaks                            437 / 1044 / 2261 Hz (450 / 1000 / 2200)
+    Slapback, tempo delay, comb          4800 / 12 000 (-4 dB per repeat) / 144 samples
+    Resonator A minor                    A4 +61 dB over A#4
+    Preset files, settings-only, delete  ok
+    Preset text round trip               exact; 24 kB (phantom + strokes),
+                                         14 kB (library), damaged text refused
     Cost per 2.67 ms block, B = 128      65 536 taps ~38 µs (1 %)
                                          262 144 taps ~171 µs (6 %)
                                          524 288 taps ~340 µs (13 %)
 
-Not tested here (Linux container, no Windows, no DAW, no sound card): the
-GUI and audio inside a DAW, the plugin's sidechain routing in a real host,
+Not tested here (Linux container, no Windows, no DAW, no sound card, no
+KeyStep): the GUI and audio inside a DAW, the plugin's sidechain routing and
+MIDI routing in a real host, a real KeyStep 37 (its default knob CCs are an
+assumption; learn fixes them), the app's Windows MIDI input, the clipboard
+inside a DAW window,
 the Windows binaries running (they are cross-built and inspected only), and
 live audio through a device. The plugin's processing, state and sidechain
 path are tested by driving the processor directly (`plugin_host_test`).
@@ -275,7 +382,8 @@ path are tested by driving the processor directly (`plugin_host_test`).
 
 Code in `core/`, `desktop/`, `plugin/`, `tests/`, `tools/`: yours to licence.
 The VST 3 SDK subset in `third_party/vst3sdk` is MIT-licensed (Steinberg).
-`third_party/stb/stb_image.h` is public domain (or MIT, at your choice). Vendored
+`third_party/stb/stb_image.h` and `stb_image_write.h` (used only for its zlib
+compressor, for preset text) are public domain (or MIT, at your choice). Vendored
 libraries keep their own licences (`third_party/*/LICENSE*`). The knee data
 is not included in the repository; the fetch script downloads it from its
 public source.
