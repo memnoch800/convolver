@@ -1,4 +1,4 @@
-K-space Convolver 0.4.0
+K-space Convolver 0.5.0
 =======================
 
 Paint on MRI k-space and hear it as a convolution reverb, live.
@@ -25,6 +25,22 @@ VST3 plugin
    VST > Re-scan) and add "K-space Convolver" to a track.
 Wet, Dry, Output and Bypass are automatable; the canvas and settings are
 saved with the project. Latency: 127 samples (reported to the host).
+
+New in 0.5
+----------
+- Presets (top of the right panel):
+  Library - reverbs, echoes, filters (low/high-pass, telephone, wah at
+  three positions, amp cabinet tone), comb, chord resonator. Convolution
+  cannot distort: the amp cabinet is the overdrive's tone, not its grit.
+  My presets - save / load / load settings only, in
+  %APPDATA%\K-space Convolver\Presets.
+  Share as text - "Copy preset as text" puts one KSC1:... line on the
+  clipboard to paste into a chat; "Paste preset" loads one.
+- KeyStep 37 mode: every MIDI control of an Arturia KeyStep 37 drives a
+  setting, one mapping for another instrument (live) and one for the
+  canvas. Plugin: send the KeyStep's MIDI track to the plug-in (Ableton:
+  MIDI To > this track > K-space Convolver). App: MIDI input in Audio.
+  Knob CCs can be learned (K1..K4 buttons).
 
 New in 0.4: live impulse response (sidechain)
 ---------------------------------------------
@@ -72,6 +88,6 @@ most of these.
 Licences
 --------
 Program: see the repository. Third-party: Dear ImGui (MIT), GLFW (zlib),
-miniaudio (public domain / MIT-0), stb_image (public domain / MIT),
+miniaudio (public domain / MIT-0), stb_image and stb_image_write (public domain / MIT),
 VST 3 SDK subset (MIT, Steinberg Media Technologies). VST is a trademark of
 Steinberg Media Technologies GmbH.
