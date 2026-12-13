@@ -1,4 +1,4 @@
-K-space Convolver 0.3.0
+K-space Convolver 0.4.0
 =======================
 
 Paint on MRI k-space and hear it as a convolution reverb, live.
@@ -25,6 +25,23 @@ VST3 plugin
    VST > Re-scan) and add "K-space Convolver" to a track.
 Wet, Dry, Output and Bypass are automatable; the canvas and settings are
 saved with the project. Latency: 127 samples (reported to the host).
+
+New in 0.4: live impulse response (sidechain)
+---------------------------------------------
+Convolve the input with a second sound as it plays. Open "Live impulse
+response (sidechain)" in the right panel and tick "Use the sidechain as
+the impulse response". Every Update ms the last Window ms of the second
+sound becomes the impulse response, crossfading (equal-power by default)
+from the previous one over Crossfade ms. The canvas comes back when it
+is turned off.
+- Plugin: route the second sound to the "Sidechain" input bus (in Reaper:
+  a track send to channels 3/4 of this track, and enable the plug-in's
+  pins 3/4), or choose "Right input": left = main sound, right = second.
+- App: the second sound is another channel of the input device
+  ("Sidechain channel" in Audio) or the audio file (main from the device).
+- Silence gate: when the second sound is quiet, hold the last response or
+  mute. Window up to 2 s. Added latency: none; the response changes with
+  a delay of up to Update + Crossfade.
 
 New in 0.3
 ----------
