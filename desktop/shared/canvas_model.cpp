@@ -18,7 +18,10 @@ bool Params::operator==(const Params& o) const {
            cell_samples == o.cell_samples && tempo_sync == o.tempo_sync &&
            note_div == o.note_div && triplet == o.triplet && bpm == o.bpm &&
            follow_host == o.follow_host && bg_level == o.bg_level &&
-           painted_only == o.painted_only;
+           painted_only == o.painted_only && live_on == o.live_on && live_source == o.live_source &&
+           live_window_ms == o.live_window_ms && live_update_ms == o.live_update_ms &&
+           live_fade_ms == o.live_fade_ms && live_equal_power == o.live_equal_power &&
+           live_edge_ms == o.live_edge_ms && live_gate_db == o.live_gate_db && live_mute == o.live_mute;
 }
 
 void Layer::zero() {
@@ -38,6 +41,26 @@ void composite(const Canvas& c, const Params& p, std::vector<float>& re, std::ve
     const float b = p.painted_only ? 0.0f : std::clamp(p.bg_level, 0.0f, 1.0f);
     kc::mix_layers(c.bg.re.data(), c.bg.im.data(), c.paint.re.data(), c.paint.im.data(), b, NX * NY,
                    re.data(), im.data());
+}
+
+kc::LiveIrParams live_params(const Params& p, float fs) {
+    kc::LiveIrParams lp;
+    const float w = std::clamp(p.live_window_ms, 5.0f, 1000.0f * kLiveMaxWindowS);
+    lp.window = std::max(1, (int)std::lround(w / 1000.0f * fs));
+    lp.update = std::max(1, (int)std::lround(std::max(p.live_update_ms, 1.0f) / 1000.0f * fs));
+    lp.edge = std::max(0, (int)std::lround(std::max(p.live_edge_ms, 0.0f) / 1000.0f * fs));
+    lp.gate_rms = std::pow(10.0f, std::clamp(p.live_gate_db, -120.0f, 0.0f) / 20.0f);
+    lp.mute_on_silence = p.live_mute;
+    lp.normalize = true;
+    return lp;
+}
+
+int live_fade_blocks(const Params& p, float fs, int block) {
+    return std::max(1, (int)std::lround(std::max(p.live_fade_ms, 0.0f) / 1000.0f * fs / block));
+}
+
+int canvas_fade_blocks(float fs, int block) {
+    return std::max(1, (int)std::lround(0.05 * fs / block));
 }
 
 float effective_bpm(const Params& p, float host_bpm) {
@@ -688,7 +711,7 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     out.clear();
     Writer w{out};
     w.put(std::uint32_t(0x3156434B));  // "KCV1"
-    w.put(std::uint32_t(2));
+    w.put(std::uint32_t(3));
     const Params& p = prm;
     w.put(p.mapping); w.put(p.max_len_s); w.put(p.decay_s); w.put(p.predelay_ms);
     w.put(p.spec_duration_s); w.put(p.spec_fmin); w.put(p.spec_fmax);
@@ -698,6 +721,10 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     w.put(p.cells_per_row); w.put(p.cell_samples); w.put(std::uint8_t(p.tempo_sync));
     w.put(p.note_div); w.put(std::uint8_t(p.triplet)); w.put(p.bpm); w.put(std::uint8_t(p.follow_host));
     w.put(p.bg_level); w.put(std::uint8_t(p.painted_only));
+    // version 3 fields
+    w.put(std::uint8_t(p.live_on)); w.put(p.live_source); w.put(p.live_window_ms);
+    w.put(p.live_update_ms); w.put(p.live_fade_ms); w.put(std::uint8_t(p.live_equal_power));
+    w.put(p.live_edge_ms); w.put(p.live_gate_db); w.put(std::uint8_t(p.live_mute));
     w.put(std::uint32_t(cv.bg.re.size()));
     for (float v : cv.bg.re) w.put(v);
     for (float v : cv.bg.im) w.put(v);
@@ -708,11 +735,12 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
 
 // Version 1: "KCV1", 1, v1 Params fields, n, re[n], im[n], peak (one layer,
 // read as the background). Version 2 adds the spacing/tempo/layer fields
-// after the v1 fields and stores background then paint.
+// after the v1 fields and stores background then paint. Version 3 adds the
+// live (sidechain) fields after the v2 ones.
 bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
     Reader r{data, size};
     std::uint32_t magic = 0, ver = 0, n = 0;
-    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || (ver != 1 && ver != 2)) return false;
+    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 3) return false;
     Params p;
     std::uint8_t b1 = 0, b2 = 0;
     bool ok = r.get(p.mapping) && r.get(p.max_len_s) && r.get(p.decay_s) && r.get(p.predelay_ms) &&
@@ -731,6 +759,16 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
         p.triplet = tr != 0;
         p.follow_host = fh != 0;
         p.painted_only = po != 0;
+    }
+    if (ver >= 3) {
+        std::uint8_t on = 0, ep = 0, mu = 0;
+        ok = r.get(on) && r.get(p.live_source) && r.get(p.live_window_ms) && r.get(p.live_update_ms) &&
+             r.get(p.live_fade_ms) && r.get(ep) && r.get(p.live_edge_ms) && r.get(p.live_gate_db) &&
+             r.get(mu);
+        if (!ok) return false;
+        p.live_on = on != 0;
+        p.live_equal_power = ep != 0;
+        p.live_mute = mu != 0;
     }
     if (!r.get(n) || n != (std::uint32_t)(NX * NY)) return false;
     Canvas c;

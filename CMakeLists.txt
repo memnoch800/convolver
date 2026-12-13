@@ -36,7 +36,8 @@ add_library(kc_core STATIC
   core/fft.cpp
   core/convolver.cpp
   core/ir_switcher.cpp
-  core/kspace_ir.cpp)
+  core/kspace_ir.cpp
+  core/live_ir.cpp)
 target_include_directories(kc_core PUBLIC core)
 
 # ---------------------------------------------------------------- canvas model

@@ -19,9 +19,17 @@
 
 namespace kc {
 
+enum class FadeShape { Linear, EqualPower };
+
 class IrSwitcher {
 public:
     bool init(Arena& a, int block_size, int max_partitions, int fade_blocks);
+
+    // Writer side: length and shape of the crossfades started by later
+    // try_load() calls. Linear (default) keeps the sum exact for identical
+    // or correlated responses; equal-power (cos/sin) keeps the level of
+    // unrelated responses (a linear fade dips 3 dB half-way).
+    void set_fade(int fade_blocks, FadeShape shape);
 
     // Writer side. Returns false if a previous change is still fading.
     bool try_load(const float* h, int length);
@@ -39,8 +47,13 @@ private:
     PartitionedConvolver conv_;
     Spectrum acc_a_, acc_b_;
     float* out_b_ = nullptr;
-    int fade_blocks_ = 1;
+    float* sine_ = nullptr;       // quarter sine, kSineN + 1 points
+    int fade_blocks_ = 1;         // the running fade (latched by try_load)
+    FadeShape shape_ = FadeShape::Linear;
+    int next_fade_blocks_ = 1;    // what the next try_load uses
+    FadeShape next_shape_ = FadeShape::Linear;
     int fade_pos_ = 0;
+    static constexpr int kSineN = 1024;
     std::atomic<int> state_{kIdle};
     std::atomic<int> active_{0};
 };

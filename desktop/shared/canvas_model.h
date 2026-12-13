@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../../core/kspace_ir.h"
+#include "../../core/live_ir.h"
 
 namespace kcui {
 
@@ -43,6 +44,16 @@ struct Params {
     // v2: layers. S = b * background + paint.
     float bg_level = 1.0f;
     bool painted_only = false;
+    // v3: live impulse response from a second sound (sidechain).
+    bool live_on = false;
+    int live_source = 0;           // host-specific (see the host's source list)
+    float live_window_ms = 500.0f; // length of the snapshot used as the response
+    float live_update_ms = 100.0f; // time between snapshots (at least the fade)
+    float live_fade_ms = 30.0f;    // crossfade between snapshots
+    bool live_equal_power = true;  // equal-power crossfade (else linear)
+    float live_edge_ms = 5.0f;     // raised-cosine edges of the window
+    float live_gate_db = -60.0f;   // window RMS below this (dBFS) is silence
+    bool live_mute = false;        // on silence: mute (else hold the last response)
     bool operator==(const Params& o) const;
     bool operator!=(const Params& o) const { return !(*this == o); }
 };
@@ -61,6 +72,13 @@ struct Canvas {
 
 // Combined grid S = b * background + paint.
 void composite(const Canvas& c, const Params& p, std::vector<float>& re, std::vector<float>& im);
+
+// Live mode: snapshot parameters and crossfade for a block size.
+constexpr float kLiveMaxWindowS = 2.0f;
+kc::LiveIrParams live_params(const Params& p, float fs);
+int live_fade_blocks(const Params& p, float fs, int block);
+// Canvas edits: 50 ms linear crossfade (as in v0.2).
+int canvas_fade_blocks(float fs, int block);
 
 // Effective tempo, spacing and layout for a build.
 float effective_bpm(const Params& p, float host_bpm);
@@ -190,7 +208,7 @@ public:
     unsigned revision() const { return revision_; }
     void touch() { ++revision_; }
 
-    // State blob (plugin state). Writes version 2, reads 1 and 2.
+    // State blob (plugin state). Writes version 3, reads 1, 2 and 3.
     void serialize(std::vector<std::uint8_t>& out) const;
     bool deserialize(const std::uint8_t* data, std::size_t size);
 

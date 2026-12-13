@@ -1,5 +1,6 @@
 // test_core.cpp - checks the portable core against reference computations.
 // Build: cmake -B build && cmake --build build && ./build/test_core
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include "../core/fft.h"
 #include "../core/ir_switcher.h"
 #include "../core/kspace_ir.h"
+#include "../core/live_ir.h"
 
 using namespace kc;
 
@@ -172,6 +174,129 @@ static void test_switcher() {
     std::printf("  rel err before %.2e  during fade %.2e  after %.2e\n", e_before / pk,
                 e_fade / pk, e_after / pk);
     CHECK(e_before / pk < 1e-5 && e_fade / pk < 1e-5 && e_after / pk < 1e-5, "switcher");
+}
+
+static void test_fade_shapes() {
+    std::printf("IrSwitcher fade options: equal-power (cos/sin) and a different length\n");
+    const int B = 64, P = 40;
+    Mem m(16 << 20);
+    IrSwitcher sw;
+    sw.init(m.arena, B, P, 8);
+    auto h1 = noise(1500, 41), h2 = noise(2200, 42);
+    std::vector<float> z(B, 0.0f), t(B);
+    sw.try_load(h1.data(), (int)h1.size());
+    while (sw.busy()) sw.process(z.data(), t.data());
+    const int fade = 5, at = 30, blocks = 60;
+    sw.set_fade(fade, FadeShape::EqualPower);
+    auto x = noise(B * blocks, 43);
+    std::vector<float> y(x.size());
+    int busy_blocks = 0;
+    for (int b = 0; b < blocks; ++b) {
+        if (b == at) CHECK(sw.try_load(h2.data(), (int)h2.size()), "load");
+        if (sw.busy()) ++busy_blocks;
+        sw.process(&x[b * B], &y[b * B]);
+    }
+    auto r1 = direct_conv(x, h1), r2 = direct_conv(x, h2);
+    double e = 0, pk = 0;
+    for (int n = 0; n < blocks * B; ++n) {
+        const int blk = n / B;
+        double ref = r1[n];
+        if (blk >= at + fade) ref = r2[n];
+        else if (blk >= at) {
+            const double g = (double)((blk - at) * B + n % B + 1) / (fade * B);
+            ref = std::cos(M_PI / 2 * g) * r1[n] + std::sin(M_PI / 2 * g) * r2[n];
+        }
+        e = std::fmax(e, std::fabs(y[n] - ref));
+        pk = std::fmax(pk, std::fabs(ref));
+    }
+    std::printf("  equal-power over %d blocks: busy %d blocks, max rel err vs cos/sin %.2e\n", fade,
+                busy_blocks, e / pk);
+    CHECK(busy_blocks == fade && e / pk < 2e-5, "equal-power fade");
+}
+
+static void test_live_ir() {
+    std::printf("LiveIr: snapshots of a second signal become the response, at most once per update\n");
+    const int B = 64, W = 1000, P = (W + B - 1) / B;
+    Mem m(16 << 20);
+    IrSwitcher sw;
+    sw.init(m.arena, B, P, 4);
+    LiveIr live;
+    CHECK(live.init(m.arena, W), "init");
+    LiveIrParams lp;
+    lp.window = W;
+    lp.update = 3000;
+    lp.edge = 50;
+    lp.gate_rms = 1e-3f;
+    // Second signal: noise, pushed in odd-sized chunks; long enough to wrap the ring.
+    auto s = noise(20000, 51);
+    for (auto& v : s) v *= 0.3f;
+    int loads = 0, pos = 0;
+    std::vector<float> zb(B, 0.0f), ob(B);
+    unsigned pushed = 0;
+    while (pos < (int)s.size()) {
+        const int n = std::min(77, (int)s.size() - pos);
+        live.push(&s[pos], n);
+        pos += n;
+        pushed += n;
+        const int r = live.poll(sw, lp);
+        if (r == LiveIr::kLoaded) ++loads;
+        sw.process(zb.data(), ob.data());  // let fades finish
+    }
+    // 20000 samples with update 3000: about one load per 3000 (+ rounding to chunks).
+    std::printf("  %d loads for %u samples (update every %d)\n", loads, pushed, lp.update);
+    CHECK(loads >= 6 && loads <= 7, "update rate");
+    // The last snapshot is the last W samples, edges shaped, unit energy.
+    while (sw.busy()) sw.process(zb.data(), ob.data());
+    live.push(&s[0], 3000);  // 3000 new samples: s[0..3000)
+    CHECK(live.poll(sw, lp) == LiveIr::kLoaded, "load after update");
+    std::vector<double> ref(W);
+    double e = 0;
+    for (int i = 0; i < W; ++i) {
+        double g = 1.0;
+        if (i < lp.edge) g = 0.5 - 0.5 * std::cos(M_PI * (i + 0.5) / lp.edge);
+        if (W - 1 - i < lp.edge) g = 0.5 - 0.5 * std::cos(M_PI * (W - 1 - i + 0.5) / lp.edge);
+        ref[i] = s[3000 - W + i] * g;
+        e += ref[i] * ref[i];
+    }
+    double err = 0;
+    for (int i = 0; i < W; ++i) err = std::fmax(err, std::fabs(live.last_ir()[i] - ref[i] / std::sqrt(e)));
+    std::printf("  snapshot vs last %d samples (shaped, unit energy): max err %.2e\n", W, err);
+    CHECK(live.last_len() == W && err < 1e-6, "snapshot content");
+    // After the fade, the output is exactly the convolution with that snapshot.
+    while (sw.busy()) sw.process(zb.data(), ob.data());
+    sw.reset_state();
+    auto x = noise(B * 40, 52);
+    std::vector<float> y(x.size());
+    for (int b = 0; b < 40; ++b) sw.process(&x[b * B], &y[b * B]);
+    std::vector<float> h(live.last_ir(), live.last_ir() + W);
+    auto r = direct_conv(x, h);
+    double ce = 0, pk = 0;
+    for (size_t n = 0; n < y.size(); ++n) {
+        ce = std::fmax(ce, std::fabs(y[n] - r[n]));
+        pk = std::fmax(pk, std::fabs(r[n]));
+    }
+    std::printf("  convolution with the live snapshot: rel err %.2e\n", ce / pk);
+    CHECK(ce / pk < 1e-5, "live convolution");
+    // Silence: hold keeps the last response; mute loads an empty one once.
+    std::vector<float> quiet(3000, 0.0f);
+    live.push(quiet.data(), 3000);
+    CHECK(live.poll(sw, lp) == LiveIr::kSilentHold && !sw.busy(), "hold on silence");
+    lp.mute_on_silence = true;
+    live.push(quiet.data(), 3000);
+    CHECK(live.poll(sw, lp) == LiveIr::kSilentMuted && sw.busy(), "mute on silence");
+    while (sw.busy()) sw.process(zb.data(), ob.data());
+    sw.process(x.data(), y.data());
+    double mx = 0;
+    for (int i = 0; i < B; ++i) mx = std::fmax(mx, std::fabs(y[i]));
+    live.push(quiet.data(), 3000);
+    CHECK(live.poll(sw, lp) == LiveIr::kSilentMuted && !sw.busy() && mx == 0.0, "muted output silent");
+    // Busy switcher: poll waits and retries without losing the update.
+    live.push(&s[0], 3000);
+    sw.try_load(h.data(), W);
+    CHECK(live.poll(sw, lp) == LiveIr::kBusy, "busy");
+    while (sw.busy()) sw.process(zb.data(), ob.data());
+    CHECK(live.poll(sw, lp) == LiveIr::kLoaded, "retry after busy");
+    std::printf("  silence hold / mute and busy retry ok\n");
 }
 
 static void test_raster() {
@@ -449,6 +574,8 @@ int main() {
     test_convolver();
     test_partition_split();
     test_switcher();
+    test_fade_shapes();
+    test_live_ir();
     test_raster();
     test_cell_spacing();
     test_phantom();

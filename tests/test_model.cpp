@@ -117,7 +117,7 @@ static std::vector<std::uint8_t> v1_blob(const Params& p, const std::vector<floa
 }
 
 static void test_state() {
-    std::printf("State: version-1 blobs load; version-2 round trip is exact\n");
+    std::printf("State: version-1 and -2 blobs load; version-3 round trip is exact\n");
     // v1: canvas becomes the background, paint layer empty, parameters kept.
     CanvasModel ref;  // phantom
     Params p1;
@@ -149,6 +149,9 @@ static void test_state() {
     b.prm.cells_per_row = 32; b.prm.cell_samples = 123.5f; b.prm.tempo_sync = true;
     b.prm.note_div = 8; b.prm.triplet = true; b.prm.bpm = 97.0f; b.prm.follow_host = false;
     b.prm.bg_level = 0.25f; b.prm.painted_only = true;
+    b.prm.live_on = true; b.prm.live_source = 1; b.prm.live_window_ms = 250.0f;
+    b.prm.live_update_ms = 75.0f; b.prm.live_fade_ms = 12.0f; b.prm.live_equal_power = false;
+    b.prm.live_edge_ms = 2.5f; b.prm.live_gate_db = -42.0f; b.prm.live_mute = true;
     b.brush.hard = true;
     b.begin_stroke(30, 40, false);
     b.stroke_to(60, 80);
@@ -158,10 +161,34 @@ static void test_state() {
     CanvasModel c;
     const bool ok2 = c.deserialize(s1.data(), s1.size());
     c.serialize(s2);
-    std::printf("  v2 blob %zu bytes: loaded %d, re-serialised identical %d\n", s1.size(), (int)ok2,
+    std::printf("  v3 blob %zu bytes: loaded %d, re-serialised identical %d\n", s1.size(), (int)ok2,
                 (int)(s1 == s2));
     CHECK(ok2 && s1 == s2 && c.prm == b.prm && c.cv.paint.re == b.cv.paint.re &&
-          c.cv.bg.im == b.cv.bg.im && c.cv.peak == b.cv.peak, "v2 round trip");
+          c.cv.bg.im == b.cv.bg.im && c.cv.peak == b.cv.peak, "v3 round trip");
+    // A v2 blob (v3 without the 27 bytes of live fields) loads with live defaults.
+    {
+        const std::size_t tail = 4 + 4 * 4 * (std::size_t)(NX * NY) + 4;  // n, 2 layers re/im, peak
+        std::vector<std::uint8_t> v2(s1);
+        const std::size_t at = v2.size() - tail - 27;
+        v2.erase(v2.begin() + (long)at, v2.begin() + (long)(at + 27));
+        v2[4] = 2;
+        CanvasModel d;
+        const bool ok3 = d.deserialize(v2.data(), v2.size());
+        const Params defs;
+        std::printf("  v2 blob %zu bytes: loaded %d, live fields at defaults %d\n", v2.size(), (int)ok3,
+                    (int)(d.prm.live_on == defs.live_on && d.prm.live_window_ms == defs.live_window_ms));
+        CHECK(ok3 && !d.prm.live_on && d.prm.live_window_ms == defs.live_window_ms &&
+              d.prm.live_equal_power == defs.live_equal_power && d.prm.bg_level == 0.25f &&
+              d.prm.cells_per_row == 32 && d.cv.paint.re == b.cv.paint.re, "v2 load");
+    }
+    // Live parameter conversion.
+    {
+        const kc::LiveIrParams lp = live_params(b.prm, 48000.0f);
+        CHECK(lp.window == 12000 && lp.update == 3600 && lp.edge == 120 && lp.mute_on_silence &&
+              std::fabs(lp.gate_rms - std::pow(10.0f, -42.0f / 20.0f)) < 1e-7f, "live params");
+        CHECK(live_fade_blocks(b.prm, 48000.0f, 128) == 5 && canvas_fade_blocks(48000.0f, 128) == 19,
+              "fade blocks");
+    }
     // Truncated or foreign blobs are refused without touching the model.
     CHECK(!c.deserialize(s1.data(), s1.size() - 1), "truncated blob refused");
     s1[4] = 9;
