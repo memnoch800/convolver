@@ -133,6 +133,10 @@ public:
     bool init(Arena& a, int nx, int ny);
     // Writes nx*ny magnitudes (row-major), image centred.
     void reconstruct(const KGrid& g, float* mag_out);
+    // The other way: a real image (nx*ny, row-major, centred) to its
+    // centred k-space, S = fftshift(FFT2(ifftshift(rho))), so k = 0 sits at
+    // (nx/2, ny/2). reconstruct() of the result gives |rho| back.
+    void forward(const float* image, KGrid& out);
 
 private:
     int nx_ = 0, ny_ = 0;

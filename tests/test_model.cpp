@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "../desktop/shared/canvas_model.h"
+#include "../desktop/shared/image_io.h"
 
 using namespace kcui;
 
@@ -514,6 +515,112 @@ static void test_comb_spatter_stamp() {
           "stamp levels");
 }
 
+// 24-bit BMP writer (bottom-up rows, padded to 4 bytes).
+static bool write_bmp(const char* path, const std::vector<unsigned char>& g, int w, int h) {
+    FILE* f = std::fopen(path, "wb");
+    if (!f) return false;
+    const int row = (3 * w + 3) & ~3, size = 54 + row * h;
+    unsigned char hd[54] = {'B', 'M'};
+    auto le32 = [&](int at, int v) { for (int k = 0; k < 4; ++k) hd[at + k] = (unsigned char)(v >> (8 * k)); };
+    le32(2, size); le32(10, 54); le32(14, 40); le32(18, w); le32(22, h);
+    hd[26] = 1; hd[28] = 24; le32(34, row * h);
+    std::fwrite(hd, 1, 54, f);
+    std::vector<unsigned char> line(row, 0);
+    for (int y = h - 1; y >= 0; --y) {
+        for (int x = 0; x < w; ++x) line[3 * x] = line[3 * x + 1] = line[3 * x + 2] = g[(size_t)y * w + x];
+        std::fwrite(line.data(), 1, row, f);
+    }
+    std::fclose(f);
+    return true;
+}
+
+static void test_image_converter() {
+    std::printf("Image converter: reconstruct(converted image) matches the input to 8-bit rounding\n");
+    // A 256 x 256 test picture: gradient, disc, stripes, a few single pixels.
+    const int n = 256;
+    std::vector<unsigned char> g8((size_t)n * n);
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            int v = (x + y) / 2;
+            if ((x - 150) * (x - 150) + (y - 90) * (y - 90) < 40 * 40) v = 255;
+            if (y > 200 && (x / 4) % 2) v = 30;
+            g8[(size_t)y * n + x] = (unsigned char)v;
+        }
+    g8[5 * n + 7] = 255;
+    g8[250 * n + 3] = 0;
+    CHECK(write_bmp("test_image.bmp", g8, n, n), "write bmp");
+    std::vector<float> px, fit, re, im;
+    int w = 0, h = 0;
+    std::string err;
+    const bool ok = load_image_grey("test_image.bmp", px, w, h, err);
+    CHECK(ok && w == n && h == n, "load bmp: %s", err.c_str());
+    if (!ok) return;
+    fit_image(px, w, h, n, false, fit);
+    image_to_kspace(fit, n, re, im);
+    // k = 0 at the centre holds the sum of the image; S(-k) = S*(k).
+    double sum = 0.0;
+    for (float v : fit) sum += v;
+    double herm = 0.0;
+    for (int y = 1; y < n; ++y)
+        for (int x = 1; x < n; ++x) {
+            const int i = y * n + x, j = (n - y) * n + (n - x);
+            herm = std::fmax(herm, std::fabs(re[i] - re[j]) + std::fabs(im[i] + im[j]));
+        }
+    // Back through the app's own reconstruction.
+    std::vector<unsigned char> mem(16 << 20);
+    kc::Arena a(mem.data(), mem.size());
+    kc::KspaceImage k;
+    k.init(a, n, n);
+    kc::KGrid gr;
+    gr.nx = gr.ny = n;
+    gr.re = re.data();
+    gr.im = im.data();
+    std::vector<float> mag((size_t)n * n);
+    k.reconstruct(gr, mag.data());
+    int mism = 0;
+    float worst = 0.0f;
+    for (int i = 0; i < n * n; ++i) {
+        const int back = (int)std::lround(255.0f * mag[i]);
+        if (back != g8[i]) ++mism;
+        worst = std::fmax(worst, std::fabs(255.0f * mag[i] - g8[i]));
+    }
+    std::printf("  DC %.1f (sum %.1f), Hermitian max err %.2e, 8-bit mismatches %d, worst %.4f grey levels\n",
+                re[128 * n + 128], sum, herm / std::fabs(re[128 * n + 128]), mism, worst);
+    CHECK(std::fabs(re[128 * n + 128] - sum) < 1e-3 * sum && im[128 * n + 128] == im[128 * n + 128], "DC");
+    CHECK(mism == 0, "8-bit round trip");
+    CHECK(herm / std::fabs(re[128 * n + 128]) < 1e-6, "conjugate symmetric");
+
+    // Fitting: a 512 x 256 white image, letterboxed -> rows 64..191 white;
+    // cropped -> the whole square white. A 100 x 50 image letterboxes to 256 x 128.
+    std::vector<float> wide((size_t)512 * 256, 1.0f), out;
+    fit_image(wide, 512, 256, n, false, out);
+    CHECK(out[63 * n + 10] == 0.0f && std::fabs(out[64 * n + 10] - 1.0f) < 1e-5f &&
+          std::fabs(out[191 * n + 255] - 1.0f) < 1e-5f && out[192 * n + 10] == 0.0f, "letterbox");
+    fit_image(wide, 512, 256, n, true, out);
+    float mn = 1.0f;
+    for (float v : out) mn = std::fmin(mn, v);
+    CHECK(mn > 0.99999f, "crop fills");
+    // Crop keeps the centre: left half black, right half white, 512 x 256
+    // -> the centre 256 columns of the source, split at x = 128.
+    for (int y = 0; y < 256; ++y)
+        for (int x = 0; x < 512; ++x) wide[(size_t)y * 512 + x] = x < 256 ? 0.0f : 1.0f;
+    fit_image(wide, 512, 256, n, true, out);
+    CHECK(out[10 * n + 127] == 0.0f && std::fabs(out[10 * n + 128] - 1.0f) < 1e-6f, "crop centre");
+    // Mean brightness is preserved by the area resampling.
+    std::vector<float> odd((size_t)100 * 50);
+    double mean_src = 0.0;
+    for (size_t i = 0; i < odd.size(); ++i) mean_src += odd[i] = (float)((i * 37) % 101) / 100.0f;
+    mean_src /= odd.size();
+    fit_image(odd, 100, 50, n, false, out);
+    double mean_out = 0.0;
+    for (int y = 64; y < 192; ++y)
+        for (int x = 0; x < n; ++x) mean_out += out[(size_t)y * n + x];
+    mean_out /= 128.0 * 256.0;
+    std::printf("  letterbox / crop geometry ok; mean %.5f -> %.5f after resampling\n", mean_src, mean_out);
+    CHECK(std::fabs(mean_src - mean_out) < 1e-4, "mean preserved");
+    CHECK(is_image_file("a/B.JPEG") && is_image_file("x.png") && !is_image_file("x.cfl"), "extensions");
+}
+
 static void test_defaults() {
     std::printf("Defaults: conjugate symmetry off\n");
     CanvasModel m;
@@ -540,6 +647,7 @@ int main() {
     test_chord();
     test_fade_line();
     test_comb_spatter_stamp();
+    test_image_converter();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL MODEL TESTS PASSED\n", g_fail);
     return g_fail ? 1 : 0;
 }

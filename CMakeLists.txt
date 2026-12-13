@@ -22,8 +22,9 @@ target_include_directories(kc_core PUBLIC core)
 
 # ---------------------------------------------------------------- canvas model
 # Painter data and editing logic without GUI (shared by app, plugin, tests).
-add_library(kc_model STATIC desktop/shared/canvas_model.cpp)
+add_library(kc_model STATIC desktop/shared/canvas_model.cpp desktop/shared/image_io.cpp)
 target_include_directories(kc_model PUBLIC desktop/shared)
+target_include_directories(kc_model PRIVATE third_party/stb)
 target_link_libraries(kc_model PUBLIC kc_core)
 
 # ---------------------------------------------------------------- tests

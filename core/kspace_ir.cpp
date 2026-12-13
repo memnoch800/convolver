@@ -440,6 +440,31 @@ void KspaceImage::reconstruct(const KGrid& g, float* mag) {
     for (int i = 0; i < nx * ny; ++i) mag[i] = std::sqrt(wr_[i] * wr_[i] + wi_[i] * wi_[i]);
 }
 
+void KspaceImage::forward(const float* img, KGrid& g) {
+    const int nx = nx_, ny = ny_;
+    // (-1)^(x+y) before and after the transform centres both domains
+    // (for even sizes it is the same as fftshift / ifftshift).
+    for (int y = 0; y < ny; ++y)
+        for (int x = 0; x < nx; ++x) {
+            const int i = y * nx + x;
+            wr_[i] = ((x + y) & 1) ? -img[i] : img[i];
+            wi_[i] = 0.0f;
+        }
+    for (int y = 0; y < ny; ++y) fx_.forward(wr_ + (std::size_t)y * nx, wi_ + (std::size_t)y * nx);
+    for (int x = 0; x < nx; ++x) {
+        for (int y = 0; y < ny; ++y) {
+            cr_[y] = wr_[y * nx + x];
+            ci_[y] = wi_[y * nx + x];
+        }
+        fy_.forward(cr_, ci_);
+        for (int y = 0; y < ny; ++y) {
+            const float s = ((x + y) & 1) ? -1.0f : 1.0f;
+            g.re[y * nx + x] = s * cr_[y];
+            g.im[y * nx + x] = s * ci_[y];
+        }
+    }
+}
+
 // Shepp-Logan: sum of ellipses. The analytic Fourier transform of a
 // uniform ellipse is used, so the k-space is exact (no image-domain
 // aliasing from an FFT of a rasterised phantom).

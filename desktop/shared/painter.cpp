@@ -14,6 +14,7 @@
 #include <GL/gl.h>
 
 #include "../cfl_io.h"
+#include "image_io.h"
 #include "imgui.h"
 
 #ifndef GL_CLAMP_TO_EDGE
@@ -222,10 +223,53 @@ bool Painter::load_cfl_path(const std::string& path) {
     return true;
 }
 
+bool Painter::load_image_as(const std::string& path, int what) {
+    std::vector<float> px, fit;
+    int w = 0, h = 0;
+    std::string err;
+    if (!load_image_grey(path, px, w, h, err)) {
+        message = err;
+        return false;
+    }
+    fit_image(px, w, h, NX, image_crop_, fit);
+    char info[96];
+    std::snprintf(info, sizeof info, " (%d x %d, %s)", w, h, image_crop_ ? "cropped" : "letterboxed");
+    if (what == 2) {
+        m_.set_stamp(fit, NX, NY);
+        m_.brush.type = kStamp;
+        message = std::string("image loaded as the stamp brush") + info;
+        return true;
+    }
+    if (what == 1) {
+        // Brightness as magnitude, no FFT: the picture is the spectrogram.
+        m_.push_undo();
+        m_.set_background(fit, std::vector<float>((size_t)NX * NY, 0.0f));
+        m_.prm.mapping = 2;
+        message = std::string("image loaded as a spectrogram") + info;
+        return true;
+    }
+    std::vector<float> re, im;
+    image_to_kspace(fit, NX, re, im);
+    if (what == 3) {
+        const bool ok = save_cfl(save_path_, NX, NY, re, im, err);
+        message = ok ? std::string("saved the image's k-space as ") + save_path_ + ".cfl" : err;
+        return ok;
+    }
+    m_.push_undo();
+    m_.set_background(re, im);
+    message = std::string("image k-space loaded as the background") + info +
+              ". A photo has no phase, so its k-space is conjugate-symmetric.";
+    return true;
+}
+
 void Painter::handle_drop(const std::string& p) {
     if (ends_with(p, ".cfl") || ends_with(p, ".hdr")) {
         std::snprintf(cfl_path_, sizeof cfl_path_, "%s", p.c_str());
         load_cfl_path(p);
+    } else if (is_image_file(p)) {
+        std::snprintf(image_path_, sizeof image_path_, "%s", p.c_str());
+        // In the spectrogram mapping a dropped picture becomes the spectrogram.
+        load_image_as(p, m_.prm.mapping == 2 ? 1 : 0);
     }
 }
 
@@ -835,6 +879,24 @@ void Painter::draw_panels(float fs) {
         ImGui::InputText("K-space file", cfl_path_, sizeof cfl_path_);
         ImGui::InputInt("Coil", &cfl_coil_);
         if (ImGui::Button("Load .cfl as background")) load_cfl_path(cfl_path_);
+        ImGui::SeparatorText("Image (PNG / JPEG / BMP)");
+        ImGui::InputText("Image file", image_path_, sizeof image_path_);
+        ImGui::SetItemTooltip("Or drop an image on the window.");
+        ImGui::Checkbox("Crop to fill (else letterbox)", &image_crop_);
+        if (ImGui::Button("As k-space")) load_image_as(image_path_, 0);
+        ImGui::SetItemTooltip("Greyscale, fitted to 256 x 256, centred 2-D FFT, into the background.");
+        ImGui::SameLine();
+        if (ImGui::Button("As spectrogram")) load_image_as(image_path_, 1);
+        ImGui::SetItemTooltip("Brightness as magnitude, no FFT; switches to the spectrogram mapping.");
+        ImGui::SameLine();
+        if (ImGui::Button("As stamp")) load_image_as(image_path_, 2);
+        ImGui::SameLine();
+        if (ImGui::Button("To .cfl")) load_image_as(image_path_, 3);
+        ImGui::SetItemTooltip("Save the image's k-space under the 'Save as' name.");
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("A photo has no phase, so its k-space is conjugate-symmetric.");
+        ImGui::PopStyleColor();
+        ImGui::SeparatorText("Save");
         ImGui::InputText("Save as", save_path_, sizeof save_path_);
         if (ImGui::Button("Save canvas .cfl")) {
             std::vector<float> re, im;

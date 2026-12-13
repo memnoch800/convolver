@@ -104,6 +104,8 @@ public:
 
 private:
     bool load_cfl_path(const std::string& path);
+    // what: 0 background k-space, 1 spectrogram background, 2 stamp, 3 save .cfl
+    bool load_image_as(const std::string& path, int what);
     bool key_gate();
     void draw_canvas(float fs, float side);
     void draw_canvas_overlays(ImDrawList* dl, const ImVec2& p0, float side);
@@ -140,6 +142,8 @@ private:
     char cfl_path_[512] = "data/knee";
     int cfl_coil_ = 0;
     char save_path_[512] = "my_kspace";
+    char image_path_[512] = "";
+    bool image_crop_ = false;
     char wav_path_[512] = "impulse_response.wav";
 };
 
