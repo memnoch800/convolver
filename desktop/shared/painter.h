@@ -18,8 +18,8 @@
 #include <vector>
 
 #include "canvas_model.h"
-#include "keystep.h"
 #include "live_runner.h"
+#include "midi_map.h"
 
 struct ImDrawList;
 struct ImVec2;
@@ -103,15 +103,17 @@ public:
     void set_live(LiveRunner* runner, std::vector<std::string> sources, std::function<float()> meter);
     CanvasModel& model() { return m_; }
 
-    // KeyStep 37 mode. Hosts push raw MIDI into midi_queue() from one thread
-    // (only while midi_wanted(), lock-free) and say how to set wet / dry.
-    // update() applies it; service() does the same without drawing (for a
-    // plugin whose window is closed).
+    // MIDI control. Hosts push every raw MIDI message into midi_queue() from
+    // one thread (lock-free) and say how to set wet / dry. update() applies
+    // them (monitor, learn and, when MIDI control is on, the mapping);
+    // service() does the same without drawing (a plugin whose window is
+    // closed).
     MidiQueue& midi_queue() { return midi_q_; }
-    bool midi_wanted() const { return ks_wanted_.load(std::memory_order_relaxed); }
     void set_mix_handler(std::function<void(int which, float value)> f) { mix_ = std::move(f); }
     void service(float fs);
-    const Keystep& keystep() const { return ks_; }
+    const MidiMapper& midi_mapper() const { return mapper_; }
+    // The floating mapping window (drawn by draw_main).
+    bool show_midi_window = false;
 
     // Plugin state: parameters + canvas.
     void serialize(std::vector<std::uint8_t>& out) const { m_.serialize(out); }
@@ -128,7 +130,9 @@ private:
     void draw_canvas_overlays(ImDrawList* dl, const ImVec2& p0, float side);
     void draw_echo_list();
     void draw_live_panel(float fs);
-    void draw_keystep_panel();
+    void draw_midi_panel();
+    void draw_midi_window();
+    void draw_midi_monitor(int lines);
     void draw_presets_panel();
     void apply_midi();
     void post_if_changed(float fs);
@@ -141,16 +145,14 @@ private:
     std::vector<std::string> live_sources_;
     std::function<float()> live_meter_;
     Params live_prm_;
-    // KeyStep 37 mode.
-    Keystep ks_;
+    // MIDI control.
+    MidiMapper mapper_;
     MidiQueue midi_q_;
-    std::atomic<bool> ks_wanted_{false};
     std::function<void(int, float)> mix_;
-    bool ks_was_on_ = false;
-    int ks_was_mode_ = 0;
+    bool midi_was_on_ = false;
+    std::vector<MidiBinding> midi_shape_;  // to notice a changed mapping
     std::chrono::steady_clock::time_point last_midi_;
-    std::chrono::steady_clock::time_point ks_touch_time_[kKsCount];
-    unsigned ks_touch_seen_[kKsCount] = {};
+    int midi_preset_sel_ = 0;
     bool live_synced_ = false;
     IrWorker worker_;
     unsigned posted_rev_ = 0, view_rev_ = 0;

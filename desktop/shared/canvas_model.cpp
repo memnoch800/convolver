@@ -22,8 +22,7 @@ bool Params::operator==(const Params& o) const {
            live_window_ms == o.live_window_ms && live_update_ms == o.live_update_ms &&
            live_fade_ms == o.live_fade_ms && live_equal_power == o.live_equal_power &&
            live_edge_ms == o.live_edge_ms && live_gate_db == o.live_gate_db && live_mute == o.live_mute &&
-           ks_on == o.ks_on && ks_mode == o.ks_mode && ks_cc[0] == o.ks_cc[0] && ks_cc[1] == o.ks_cc[1] &&
-           ks_cc[2] == o.ks_cc[2] && ks_cc[3] == o.ks_cc[3];
+           midi_on == o.midi_on;
 }
 
 void Layer::zero() {
@@ -732,11 +731,60 @@ struct Reader {
 };
 }  // namespace
 
+bool MidiBinding::operator==(const MidiBinding& o) const {
+    return on == o.on && src == o.src && num == o.num && num2 == o.num2 && chan == o.chan && action == o.action &&
+           lo == o.lo && hi == o.hi && invert == o.invert;
+}
+
+// MIDI map: name (u32 length + bytes, at most 63), u32 count (at most 256),
+// then per binding u8 on, i32 src, num, num2, chan, action, f32 lo, hi, u8 invert.
+void serialize_midi_map(const MidiMap& m, std::vector<std::uint8_t>& out) {
+    Writer w{out};
+    const std::string name = m.name.substr(0, 63);
+    w.put(std::uint32_t(name.size()));
+    out.insert(out.end(), name.begin(), name.end());
+    const std::uint32_t n = (std::uint32_t)std::min<std::size_t>(m.b.size(), 256);
+    w.put(n);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const MidiBinding& b = m.b[i];
+        w.put(std::uint8_t(b.on));
+        w.put(std::int32_t(b.src)); w.put(std::int32_t(b.num)); w.put(std::int32_t(b.num2));
+        w.put(std::int32_t(b.chan)); w.put(std::int32_t(b.action));
+        w.put(b.lo); w.put(b.hi);
+        w.put(std::uint8_t(b.invert));
+    }
+}
+
+bool deserialize_midi_map(const std::uint8_t* data, std::size_t size, std::size_t* used, MidiMap& m) {
+    Reader r{data, size};
+    std::uint32_t len = 0, n = 0;
+    if (!r.get(len) || len > 63 || r.at + len > size) return false;
+    MidiMap out;
+    out.name.assign((const char*)data + r.at, len);
+    r.at += len;
+    if (!r.get(n) || n > 256) return false;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        MidiBinding b;
+        std::uint8_t on = 0, inv = 0;
+        std::int32_t v[5];
+        if (!(r.get(on) && r.get(v[0]) && r.get(v[1]) && r.get(v[2]) && r.get(v[3]) && r.get(v[4]) && r.get(b.lo) &&
+              r.get(b.hi) && r.get(inv)))
+            return false;
+        b.on = on != 0;
+        b.src = v[0]; b.num = v[1]; b.num2 = v[2]; b.chan = v[3]; b.action = v[4];
+        b.invert = inv != 0;
+        out.b.push_back(b);
+    }
+    if (used) *used = r.at;
+    m = out;
+    return true;
+}
+
 void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     out.clear();
     Writer w{out};
     w.put(std::uint32_t(0x3156434B));  // "KCV1"
-    w.put(std::uint32_t(4));
+    w.put(std::uint32_t(5));
     const Params& p = prm;
     w.put(p.mapping); w.put(p.max_len_s); w.put(p.decay_s); w.put(p.predelay_ms);
     w.put(p.spec_duration_s); w.put(p.spec_fmin); w.put(p.spec_fmax);
@@ -750,9 +798,13 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     w.put(std::uint8_t(p.live_on)); w.put(p.live_source); w.put(p.live_window_ms);
     w.put(p.live_update_ms); w.put(p.live_fade_ms); w.put(std::uint8_t(p.live_equal_power));
     w.put(p.live_edge_ms); w.put(p.live_gate_db); w.put(std::uint8_t(p.live_mute));
-    // version 4 fields
-    w.put(std::uint8_t(p.ks_on)); w.put(p.ks_mode);
-    for (int k = 0; k < 4; ++k) w.put(p.ks_cc[k]);
+    // version 5 fields (version 4 had KeyStep fields here instead)
+    w.put(std::uint8_t(p.midi_on));
+    {
+        std::vector<std::uint8_t> mm;
+        serialize_midi_map(midi, mm);
+        w.o.insert(w.o.end(), mm.begin(), mm.end());
+    }
     w.put(std::uint32_t(cv.bg.re.size()));
     for (float v : cv.bg.re) w.put(v);
     for (float v : cv.bg.im) w.put(v);
@@ -764,11 +816,12 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
 // Version 1: "KCV1", 1, v1 Params fields, n, re[n], im[n], peak (one layer,
 // read as the background). Version 2 adds the spacing/tempo/layer fields
 // after the v1 fields and stores background then paint. Version 3 adds the
-// live (sidechain) fields after the v2 ones; version 4 the KeyStep fields.
+// live (sidechain) fields after the v2 ones; version 4 the KeyStep fields;
+// version 5 replaces those with MIDI on/off and the MIDI mapping.
 bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
     Reader r{data, size};
     std::uint32_t magic = 0, ver = 0, n = 0;
-    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 4) return false;
+    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 5) return false;
     Params p;
     std::uint8_t b1 = 0, b2 = 0;
     bool ok = r.get(p.mapping) && r.get(p.max_len_s) && r.get(p.decay_s) && r.get(p.predelay_ms) &&
@@ -798,12 +851,23 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
         p.live_equal_power = ep != 0;
         p.live_mute = mu != 0;
     }
-    if (ver >= 4) {
+    MidiMap mm = default_midi_map();
+    if (ver == 4) {
+        // v0.5 KeyStep 37 mode: on/off, mode, four knob CCs -> a mapping.
         std::uint8_t on = 0;
-        ok = r.get(on) && r.get(p.ks_mode) && r.get(p.ks_cc[0]) && r.get(p.ks_cc[1]) &&
-             r.get(p.ks_cc[2]) && r.get(p.ks_cc[3]);
+        std::int32_t mode = 0, cc[4] = {74, 71, 76, 77};
+        ok = r.get(on) && r.get(mode) && r.get(cc[0]) && r.get(cc[1]) && r.get(cc[2]) && r.get(cc[3]);
         if (!ok) return false;
-        p.ks_on = on != 0;
+        p.midi_on = on != 0;
+        const int c4[4] = {cc[0], cc[1], cc[2], cc[3]};
+        mm = keystep_mapping(mode, c4);
+    } else if (ver >= 5) {
+        std::uint8_t on = 0;
+        if (!r.get(on)) return false;
+        p.midi_on = on != 0;
+        std::size_t used = 0;
+        if (!deserialize_midi_map(r.p + r.at, r.n - r.at, &used, mm)) return false;
+        r.at += used;
     }
     if (!r.get(n) || n != (std::uint32_t)(NX * NY)) return false;
     Canvas c;
@@ -818,6 +882,7 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
     if (!r.get(c.peak)) return false;
     end_stroke();
     prm = p;
+    midi = mm;
     cv = c;
     undo_.clear();
     redo_.clear();

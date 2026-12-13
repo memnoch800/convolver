@@ -190,8 +190,7 @@ Painter::Painter(IrWorker::Sink sink) : worker_(std::move(sink)) {
     mag_.assign(NX * NY, 0.0f);
     last_post_ = std::chrono::steady_clock::now() - std::chrono::seconds(1);
     last_key_ = last_post_;
-    last_midi_ = last_post_;
-    for (auto& t : ks_touch_time_) t = last_post_;
+    last_midi_ = std::chrono::steady_clock::now();
 }
 
 Painter::~Painter() {}
@@ -330,23 +329,33 @@ void Painter::sync_live() {
 
 void Painter::apply_midi() {
     const auto now = std::chrono::steady_clock::now();
-    const Params& p = m_.prm;
-    KsHost h;
+    MidiHost h;
     h.set_mix = mix_;
     h.live = live_;
-    if (ks_was_on_ != p.ks_on || ks_was_mode_ != p.ks_mode) {
-        ks_.reset(h);
-        ks_was_on_ = p.ks_on;
-        ks_was_mode_ = p.ks_mode;
+    // A mapping switched off, loaded or rewired releases holds and freezes.
+    auto same_shape = [&] {
+        const auto& b = m_.midi.b;
+        if (b.size() != midi_shape_.size()) return false;
+        for (std::size_t i = 0; i < b.size(); ++i) {
+            const MidiBinding &x = b[i], &y = midi_shape_[i];
+            if (x.on != y.on || x.src != y.src || x.num != y.num || x.num2 != y.num2 || x.chan != y.chan ||
+                x.action != y.action)
+                return false;
+        }
+        return true;
+    };
+    if (midi_was_on_ != m_.prm.midi_on || !same_shape()) {
+        mapper_.reset(h);
+        midi_was_on_ = m_.prm.midi_on;
+        midi_shape_ = m_.midi.b;
     }
-    ks_wanted_.store(p.ks_on, std::memory_order_relaxed);
-    // Messages left from a long pause (window closed, mode off) are stale.
-    if (!p.ks_on || now - last_midi_ > std::chrono::seconds(1)) midi_q_.clear();
+    if (mapper_.learn >= (int)m_.midi.b.size()) mapper_.learn = -1;
+    // Messages left from a long pause (window closed and nothing serviced) are stale.
+    if (now - last_midi_ > std::chrono::seconds(1)) midi_q_.clear();
     last_midi_ = now;
-    if (!p.ks_on) return;
     MidiMsg msg;
     int n = 0;
-    while (n++ < 256 && midi_q_.pop(msg)) ks_.handle(msg, m_, h);
+    while (n++ < 256 && midi_q_.pop(msg)) mapper_.handle(msg, m_, h);
 }
 
 void Painter::service(float fs) {
@@ -416,6 +425,7 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel) {
     ImGui::PopItemWidth();
     ImGui::EndChild();
     ImGui::End();
+    if (show_midi_window) draw_midi_window();
 }
 
 static const char* note_name(int midi) {
@@ -758,166 +768,398 @@ void Painter::draw_echo_list() {
     }
 }
 
-// A plain schematic of the KeyStep 37's MIDI controls: transport, four
-// knobs, the two touch strips and 37 keys. The last control touched glows;
-// hovering one shows what it does in the current mapping.
-void Painter::draw_keystep_panel() {
+// ---------------------------------------------------------------- MIDI
+namespace {
+bool binding_uses_keys(const MidiMap& m, int action) {
+    for (const MidiBinding& b : m.b)
+        if (b.on && b.action == action) return true;
+    return false;
+}
+
+}  // namespace
+
+void Painter::draw_midi_monitor(int lines) {
+    const auto now = MidiMapper::Clock::now();
+    int shown = 0;
+    for (const auto& e : mapper_.monitor) {
+        if (shown++ >= lines) break;
+        const float age = std::chrono::duration<float>(now - e.t).count();
+        const bool unmapped = e.result == "unmapped" || e.result == "MIDI control is off";
+        ImGui::PushStyleColor(ImGuiCol_Text, age < 0.6f ? ImVec4(0.2f, 0.9f, 0.8f, 1.0f)
+                                                        : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+        ImGui::TextUnformatted(e.text.c_str());
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, unmapped ? ImVec4(0.95f, 0.6f, 0.3f, 1.0f)
+                                                      : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("-> %s", e.result.c_str());
+        ImGui::PopStyleColor();
+    }
+}
+
+// Compact panel: on / off, mapping preset, last messages, step cursor.
+void Painter::draw_midi_panel() {
     Params& p = m_.prm;
-    if (!ImGui::CollapsingHeader("KeyStep 37 mode")) return;
-    ImGui::Checkbox("Use a KeyStep 37 (MIDI)", &p.ks_on);
-    ImGui::SetItemTooltip("Every MIDI control of the KeyStep drives a setting. Plugin: route the KeyStep's "
-                          "MIDI to this plug-in. App: pick the MIDI input in the Audio panel.");
-    ImGui::RadioButton("Another instrument (live)", &p.ks_mode, kKsLive);
+    if (!ImGui::CollapsingHeader("MIDI control")) return;
+    ImGui::Checkbox("MIDI control on", &p.midi_on);
+    ImGui::SetItemTooltip("Any keyboard, pad or knob controller drives the settings through the mapping. "
+                          "Plugin: route the instrument's MIDI to this plug-in's track. App: pick the MIDI "
+                          "input in the Audio panel.");
     ImGui::SameLine();
-    ImGui::RadioButton("Image / canvas", &p.ks_mode, kKsImage);
-    if (p.ks_mode == kKsLive && live_ && !p.live_on)
-        ImGui::TextDisabled("Live mode is off: press Play on the KeyStep or tick it below.");
-    if (p.ks_mode == kKsImage) {
-        if (ImGui::Button(p.mapping == 2 ? "Snap to semitones" : "Step grid: 16 per row, 1/16 notes")) {
-            Keystep::setup_steps(m_);
+    if (ImGui::Button(show_midi_window ? "Close mapping window" : "Mapping window...")) show_midi_window = !show_midi_window;
+    ImGui::Text("Mapping: %s (%d bindings)", m_.midi.name.c_str(), (int)m_.midi.b.size());
+    midi_preset_sel_ = std::clamp(midi_preset_sel_, 0, midi_preset_count() - 1);
+    if (ImGui::BeginCombo("##midipreset", midi_preset_name(midi_preset_sel_))) {
+        for (int i = 0; i < midi_preset_count(); ++i) {
+            if (ImGui::Selectable(midi_preset_name(i), i == midi_preset_sel_)) midi_preset_sel_ = i;
+            ImGui::SetItemTooltip("%s", midi_preset_help(i));
         }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Load mapping")) {
+        m_.midi = midi_preset(midi_preset_sel_);
+        mapper_.learn = -1;
+        message = std::string("MIDI mapping: ") + m_.midi.name;
+    }
+    if (p.midi_on && binding_uses_keys(m_.midi, kActKeysPaint)) {
+        if (ImGui::SmallButton(p.mapping == 2 ? "Snap notes to semitones" : "Step grid: 16 per row, 1/16 notes"))
+            midi_setup_steps(m_);
         ImGui::SetItemTooltip("Raster: keys become steps of a 16-step-per-row grid at the tempo. "
                               "Spectrogram: notes snap to semitones.");
+        ImGui::Text("Step cursor: %s %d%s", p.mapping == 2 ? "column" : "offset",
+                    p.mapping == 2 ? mapper_.cursor_x : mapper_.raster_offset,
+                    mapper_.erase_keys ? "  (keys erase)" : "");
     }
+    if (p.midi_on && binding_uses_keys(m_.midi, kActKeysGrab)) {
+        if (live_ && !p.live_on) ImGui::TextDisabled("Live mode is off: the keys grab only once it is on.");
+        if (mapper_.frozen()) ImGui::TextColored(ImVec4(0.2f, 0.9f, 0.8f, 1.0f), "Snapshot frozen");
+    }
+    if (mapper_.received == 0) {
+        ImGui::TextDisabled("No MIDI received yet.");
+        ImGui::SetItemTooltip("Check that the instrument's MIDI reaches this %s: the monitor in the mapping "
+                              "window lists every message that arrives.",
+                              live_ ? "plug-in / app" : "window");
+    } else {
+        ImGui::TextDisabled("%u MIDI messages received; last:", mapper_.received);
+        draw_midi_monitor(3);
+    }
+    if (!mapper_.last_action.empty()) ImGui::TextWrapped("Last action: %s", mapper_.last_action.c_str());
+}
 
-    // ---- schematic
-    const auto now = std::chrono::steady_clock::now();
-    for (int c = 0; c < kKsCount; ++c)
-        if (ks_.touches[c] != ks_touch_seen_[c]) {
-            ks_touch_seen_[c] = ks_.touches[c];
-            ks_touch_time_[c] = now;
+// The full mapping editor and MIDI monitor.
+void Painter::draw_midi_window() {
+    Params& p = m_.prm;
+    MidiMap& mm = m_.midi;
+    ImGui::SetNextWindowSize(ImVec2(1040, 620), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(60, 60), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("MIDI mapping", &show_midi_window)) {
+        ImGui::End();
+        return;
+    }
+    const auto now = MidiMapper::Clock::now();
+    // ---- top row: on / preset / name / share
+    ImGui::Checkbox("MIDI control on", &p.midi_on);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(260);
+    midi_preset_sel_ = std::clamp(midi_preset_sel_, 0, midi_preset_count() - 1);
+    if (ImGui::BeginCombo("##preset", midi_preset_name(midi_preset_sel_))) {
+        for (int i = 0; i < midi_preset_count(); ++i) {
+            if (ImGui::Selectable(midi_preset_name(i), i == midi_preset_sel_)) midi_preset_sel_ = i;
+            ImGui::SetItemTooltip("%s", midi_preset_help(i));
         }
-    auto glow = [&](int c) {
-        const float age = std::chrono::duration<float>(now - ks_touch_time_[c]).count();
-        return std::clamp(1.0f - age / 0.8f, 0.0f, 1.0f);
-    };
-    auto mixc = [](float g, int base) {
-        const int r = (int)(base + g * (40 - base)), gg = (int)(base + g * (220 - base)),
-                  b = (int)(base + g * (200 - base));
-        return IM_COL32(r, gg, b, 255);
-    };
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float W = std::max(240.0f, ImGui::GetContentRegionAvail().x), H = 150.0f;
-    const ImVec2 o = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("ks_schematic", ImVec2(W, H));
-    const bool hovered = ImGui::IsItemHovered();
-    const ImVec2 mp = ImGui::GetIO().MousePos;
-    int hover = -1;
-    auto in = [&](float x0, float y0, float x1, float y1) {
-        return hovered && mp.x >= o.x + x0 && mp.x < o.x + x1 && mp.y >= o.y + y0 && mp.y < o.y + y1;
-    };
-    const ImU32 edge = IM_COL32(90, 100, 110, 255), text = IM_COL32(200, 205, 210, 255);
-    dl->AddRectFilled(o, ImVec2(o.x + W, o.y + H), IM_COL32(28, 31, 35, 255), 6.0f);
-    // Transport (top left).
-    const char* tl[3] = {"Stop", "Play", "Rec"};
-    const int tc[3] = {kKsStop, kKsPlay, kKsRec};
-    for (int i = 0; i < 3; ++i) {
-        const float x0 = 8.0f + i * 42.0f, y0 = 10.0f;
-        dl->AddRectFilled(ImVec2(o.x + x0, o.y + y0), ImVec2(o.x + x0 + 36, o.y + y0 + 22),
-                          mixc(glow(tc[i]), 50), 3.0f);
-        dl->AddRect(ImVec2(o.x + x0, o.y + y0), ImVec2(o.x + x0 + 36, o.y + y0 + 22), edge, 3.0f);
-        dl->AddText(ImVec2(o.x + x0 + 4, o.y + y0 + 4), text, tl[i]);
-        if (in(x0, y0, x0 + 36, y0 + 22)) hover = tc[i];
+        ImGui::EndCombo();
     }
-    if ((p.ks_mode == kKsLive && ks_.rec_latch) || (p.ks_mode == kKsImage && ks_.erase_keys))
-        dl->AddCircleFilled(ImVec2(o.x + 8 + 84 + 31, o.y + 15), 3.0f, IM_COL32(230, 60, 60, 255));
-    // Knobs (top right).
-    for (int k = 0; k < 4; ++k) {
-        const int c = kKsKnob1 + k;
-        const float cx = W - 26.0f - (3 - k) * 40.0f, cy = 24.0f, r = 14.0f;
-        dl->AddCircleFilled(ImVec2(o.x + cx, o.y + cy), r, mixc(glow(c), 50));
-        dl->AddCircle(ImVec2(o.x + cx, o.y + cy), r, edge);
-        const float a = 3.14159f * (0.75f + 1.5f * ks_.value[c]);
-        dl->AddLine(ImVec2(o.x + cx, o.y + cy),
-                    ImVec2(o.x + cx + std::cos(a) * (r - 2), o.y + cy + std::sin(a) * (r - 2)), text, 2.0f);
-        char lab[8];
-        std::snprintf(lab, sizeof lab, "%d", k + 1);
-        dl->AddText(ImVec2(o.x + cx - 3, o.y + cy + r + 1), text, lab);
-        if (in(cx - r, cy - r, cx + r, cy + r)) hover = c;
+    ImGui::SameLine();
+    if (ImGui::Button("Load preset")) {
+        mm = midi_preset(midi_preset_sel_);
+        mapper_.learn = -1;
+        message = std::string("MIDI mapping: ") + mm.name;
     }
-    // Touch strips (bottom left) and pedal / aftertouch markers.
-    const float ky0 = 60.0f, ky1 = H - 8.0f;
-    const int sc[2] = {kKsPitch, kKsMod};
-    for (int i = 0; i < 2; ++i) {
-        const float x0 = 8.0f + i * 18.0f;
-        dl->AddRectFilled(ImVec2(o.x + x0, o.y + ky0), ImVec2(o.x + x0 + 12, o.y + ky1), mixc(glow(sc[i]), 40), 3.0f);
-        dl->AddRect(ImVec2(o.x + x0, o.y + ky0), ImVec2(o.x + x0 + 12, o.y + ky1), edge, 3.0f);
-        const float t = i == 0 ? 0.5f + 0.5f * ks_.value[kKsPitch] : ks_.value[kKsMod];
-        const float y = ky1 - t * (ky1 - ky0);
-        dl->AddLine(ImVec2(o.x + x0, o.y + y), ImVec2(o.x + x0 + 12, o.y + y), text, 2.0f);
-        if (in(x0, ky0, x0 + 12, ky1)) hover = sc[i];
+    ImGui::SetItemTooltip("Replaces the bindings below. Known instruments are presets; any other "
+                          "instrument works by learning its controls.");
+    char name[64];
+    std::snprintf(name, sizeof name, "%s", mm.name.c_str());
+    ImGui::SetNextItemWidth(260);
+    if (ImGui::InputText("Mapping name", name, sizeof name)) mm.name = name;
+    ImGui::SameLine();
+    if (ImGui::Button("Copy as text")) {
+        const std::string t = midi_map_to_text(mm);
+        ImGui::SetClipboardText(t.c_str());
+        message = "MIDI mapping copied (" + std::to_string(t.size()) + " characters, starts KSM1:)";
     }
-    // Keys: 22 white keys, C to C (MIDI 48..84 shown; other octaves fold in).
-    const float kx0 = 48.0f, kx1 = W - 8.0f, wk = (kx1 - kx0) / 22.0f;
-    const int white[7] = {0, 2, 4, 5, 7, 9, 11};
-    int lit = -1;
-    if (ks_.touches[kKsKeys] > 0) {
-        lit = (int)std::lround(ks_.value[kKsKeys] * 127.0f);
-        while (lit < 48) lit += 12;
-        while (lit > 84) lit -= 12;
+    ImGui::SetItemTooltip("The mapping alone as one line of text to paste into a chat. Saved presets "
+                          "and KSC1: preset texts carry the mapping too.");
+    ImGui::SameLine();
+    if (ImGui::Button("Paste")) {
+        const char* clip = ImGui::GetClipboardText();
+        std::string err;
+        MidiMap in;
+        if (clip && midi_map_from_text(clip, in, err)) {
+            mm = in;
+            mapper_.learn = -1;
+            message = "pasted MIDI mapping " + mm.name;
+        } else {
+            message = clip ? err : "the clipboard is empty";
+        }
     }
-    const float kg = glow(kKsKeys);
-    for (int i = 0; i < 22; ++i) {
-        const int note = 48 + 12 * (i / 7) + white[i % 7];
-        const float x = kx0 + i * wk;
-        const ImU32 col = note == lit ? mixc(std::max(kg, 0.35f), 200) : IM_COL32(215, 218, 222, 255);
-        dl->AddRectFilled(ImVec2(o.x + x, o.y + ky0), ImVec2(o.x + x + wk - 1, o.y + ky1), col, 2.0f);
-    }
-    for (int i = 0; i < 21; ++i) {
-        const int pc = white[i % 7];
-        if (pc == 4 || pc == 11) continue;
-        const int note = 48 + 12 * (i / 7) + pc + 1;
-        const float x = kx0 + (i + 1) * wk - wk * 0.3f;
-        const ImU32 col = note == lit ? mixc(std::max(kg, 0.35f), 20) : IM_COL32(25, 27, 30, 255);
-        dl->AddRectFilled(ImVec2(o.x + x, o.y + ky0), ImVec2(o.x + x + wk * 0.6f, o.y + ky0 + (ky1 - ky0) * 0.6f),
-                          col, 1.0f);
-    }
-    if (in(kx0, ky0, kx1, ky1)) hover = kKsKeys;
-    // Pedal and aftertouch indicators (between transport and knobs).
-    const float mx = 140.0f;
-    if (W - 190.0f > mx + 60.0f) {
-        dl->AddText(ImVec2(o.x + mx, o.y + 8), ks_.sustain() ? IM_COL32(40, 220, 200, 255) : text,
-                    ks_.sustain() ? "Pedal: down" : "Pedal: up");
-        dl->AddRectFilled(ImVec2(o.x + mx, o.y + 28), ImVec2(o.x + mx + 50 * ks_.value[kKsAftertouch], o.y + 36),
-                          mixc(std::max(glow(kKsAftertouch), 0.4f), 60));
-        dl->AddRect(ImVec2(o.x + mx, o.y + 28), ImVec2(o.x + mx + 50, o.y + 36), edge);
-        dl->AddText(ImVec2(o.x + mx + 54, o.y + 24), text, "AT");
-        if (in(mx, 4, mx + 80, 24)) hover = kKsSustain;
-        if (in(mx, 24, mx + 80, 40)) hover = kKsAftertouch;
-    }
-    if (hover >= 0)
-        ImGui::SetTooltip("%s: %s", Keystep::control_name(hover), Keystep::control_action(p.ks_mode, hover));
 
-    // ---- status and the full list
-    if (!ks_.last_action.empty()) ImGui::TextWrapped("%s", ks_.last_action.c_str());
-    if (p.ks_mode == kKsImage)
-        ImGui::TextDisabled(p.mapping == 2 ? "step cursor at column %d" : "C3 = step %d", 
-                            p.mapping == 2 ? ks_.cursor_x : ks_.raster_offset);
-    for (int k = 0; k < 4; ++k) {
-        char lab[48];
-        if (ks_.learn == k) std::snprintf(lab, sizeof lab, "Turn knob %d...##l%d", k + 1, k);
-        else std::snprintf(lab, sizeof lab, "K%d: CC %d##l%d", k + 1, p.ks_cc[k], k);
-        if (ImGui::SmallButton(lab)) ks_.learn = ks_.learn == k ? -1 : k;
-        ImGui::SetItemTooltip("Click, then turn the knob to assign its CC.");
-        if (k < 3) ImGui::SameLine();
+    // ---- add / learn
+    if (ImGui::Button("+ Add binding")) mm.b.push_back(midi_binding_for(kSrcCC, 1, kActNone));
+    ImGui::SameLine();
+    if (ImGui::Button("+ Learn a new control")) {
+        mm.b.push_back(midi_binding_for(kSrcCC, 1, kActNone));
+        mapper_.learn = (int)mm.b.size() - 1;
     }
-    if (ImGui::BeginTable("ks_map", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("control", ImGuiTableColumnFlags_WidthFixed, 92.0f);
-        ImGui::TableSetupColumn("does");
-        for (int c = 0; c < kKsCount; ++c) {
+    ImGui::SetItemTooltip("Adds a row and waits for the next knob, key, pad, strip or button you move; "
+                          "then pick what it does in the Action column.");
+    ImGui::SameLine();
+    if (mapper_.learn >= 0) {
+        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Learning row %d: move a control on your instrument...",
+                           mapper_.learn + 1);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Cancel")) mapper_.learn = -1;
+    } else {
+        ImGui::TextDisabled("Rows light up when their control moves. Hover a column for help.");
+    }
+
+    // ---- bindings table
+    const float monitor_h = 190.0f;
+    const float table_h = std::max(120.0f, ImGui::GetContentRegionAvail().y - monitor_h);
+    int remove = -1, move_up = -1;
+    const ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY |
+                               ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_Resizable;
+    if (ImGui::BeginTable("bindings", 9, tf, ImVec2(0, table_h))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("#");
+        ImGui::TableSetupColumn("On");
+        ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, 118);
+        ImGui::TableSetupColumn("Number / keys", ImGuiTableColumnFlags_WidthFixed, 130);
+        ImGui::TableSetupColumn("Ch", ImGuiTableColumnFlags_WidthFixed, 52);
+        ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("Range / root", ImGuiTableColumnFlags_WidthFixed, 160);
+        ImGui::TableSetupColumn("Inv");
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 150);
+        ImGui::TableHeadersRow();
+        for (int i = 0; i < (int)mm.b.size(); ++i) {
+            MidiBinding& b = mm.b[i];
+            const MidiActionInfo& info = midi_action_info(b.action);
+            ImGui::PushID(i);
             ImGui::TableNextRow();
-            if (glow(c) > 0.0f)
-                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1,
-                                       IM_COL32(30, 120, 110, (int)(40 + 120 * glow(c))));
+            float act = 0.0f, val = 0.0f;
+            if (i < (int)mapper_.moved.size() && mapper_.moved[i] != MidiMapper::Clock::time_point()) {
+                act = std::clamp(1.0f - std::chrono::duration<float>(now - mapper_.moved[i]).count() / 0.8f, 0.0f, 1.0f);
+                val = mapper_.value[i];
+            }
+            if (mapper_.learn == i)
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(120, 90, 20, 160));
+            else if (act > 0.0f)
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(30, 160, 140, (int)(40 + 120 * act)));
+            // #
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(Keystep::control_name(c));
+            ImGui::Text("%d", i + 1);
+            // On
             ImGui::TableNextColumn();
-            ImGui::TextWrapped("%s", Keystep::control_action(p.ks_mode, c));
+            ImGui::Checkbox("##on", &b.on);
+            // Source
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::BeginCombo("##src", midi_source_name(b.src))) {
+                static const char* src_help[kSrcCount] = {
+                    "Every key in a range: what the keys play (or any setting, by velocity).",
+                    "One key or pad: a button, or its velocity for a setting.",
+                    "A knob, fader, wheel, pedal or button sending a control change.",
+                    "Pitch bend wheel or strip: the centre is the middle of the range.",
+                    "Channel or key aftertouch (pressure).",
+                    "The velocity of every note not taken by a Note row.",
+                    "Program change: one program (a button) or any (the number is the value).",
+                    "MIDI Start / Continue, or the host starting to play (plug-in).",
+                    "MIDI Stop, or the host stopping (plug-in).",
+                    "The host's record button (plug-in)."};
+                for (int s = 0; s < kSrcCount; ++s)
+                    if (ImGui::Selectable(midi_source_name(s), s == b.src) && s != b.src) {
+                        b.src = s;
+                        if (s == kSrcKeys) {
+                            b.num = 0;
+                            b.num2 = 127;
+                        } else if (s == kSrcNote) {
+                            b.num = b.num2 = std::clamp(b.num, 0, 127);
+                        } else if (s == kSrcProgram) {
+                            b.num = b.num2 = -1;
+                        }
+                    } else {
+                        ImGui::SetItemTooltip("%s", src_help[s]);
+                    }
+                ImGui::EndCombo();
+            }
+            // Number / keys
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1);
+            if (b.src == kSrcKeys) {
+                ImGui::DragIntRange2("##keys", &b.num, &b.num2, 0.2f, 0, 127, "%d", "%d");
+                ImGui::SetItemTooltip("Keys %s to %s (C3 = 60)", midi_note_name(b.num).c_str(),
+                                      midi_note_name(b.num2).c_str());
+            } else if (b.src == kSrcNote || b.src == kSrcCC) {
+                char fmt[32];
+                if (b.src == kSrcNote) std::snprintf(fmt, sizeof fmt, "%%d  %s", midi_note_name(b.num).c_str());
+                else std::snprintf(fmt, sizeof fmt, "CC %%d");
+                if (ImGui::DragInt("##num", &b.num, 0.2f, 0, 127, fmt)) b.num2 = b.num;
+            } else if (b.src == kSrcProgram) {
+                ImGui::DragInt("##num", &b.num, 0.2f, -1, 127, b.num < 0 ? "any" : "%d");
+                ImGui::SetItemTooltip("-1 = any program: the program number becomes the value (0..127). "
+                                      "Otherwise this program change is a button press. Numbers count from 0 "
+                                      "(the monitor shows them from 1).");
+                b.num2 = b.num;
+            } else {
+                ImGui::TextDisabled("-");
+            }
+            // Channel
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1);
+            char ch[8];
+            std::snprintf(ch, sizeof ch, b.chan < 0 ? "any" : "%d", b.chan + 1);
+            if (ImGui::BeginCombo("##ch", ch, ImGuiComboFlags_HeightLarge)) {
+                if (ImGui::Selectable("any", b.chan < 0)) b.chan = -1;
+                for (int c = 0; c < 16; ++c) {
+                    std::snprintf(ch, sizeof ch, "%d", c + 1);
+                    if (ImGui::Selectable(ch, b.chan == c)) b.chan = c;
+                }
+                ImGui::EndCombo();
+            }
+            // Action
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::BeginCombo("##act", info.name, ImGuiComboFlags_HeightLargest)) {
+                const char* group = nullptr;
+                for (int a = 0; a < kActCount; ++a) {
+                    const MidiActionInfo& ai = midi_action_info(a);
+                    if (a > 0 && (!group || std::strcmp(group, ai.group) != 0)) {
+                        group = ai.group;
+                        ImGui::SeparatorText(group);
+                    }
+                    if (ImGui::Selectable(ai.name, a == b.action) && a != b.action) {
+                        b.action = a;
+                        b.lo = ai.lo;
+                        b.hi = ai.hi;
+                        b.invert = false;
+                        if (ai.kind == kKindKeys && b.src != kSrcKeys) {
+                            b.src = kSrcKeys;
+                            b.num = 0;
+                            b.num2 = 127;
+                        }
+                    }
+                    if (ai.help[0]) ImGui::SetItemTooltip("%s", ai.help);
+                }
+                ImGui::EndCombo();
+            }
+            if (info.help[0]) ImGui::SetItemTooltip("%s", info.help);
+            // Range / root
+            ImGui::TableNextColumn();
+            if (info.kind == kKindValue) {
+                const float w = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+                const float span = std::max(std::fabs(info.hi - info.lo), 1e-3f);
+                const float sp = span / 300.0f;
+                char fmt[24];
+                const char* f = span < 5.0f ? "%.2f" : span < 100.0f ? "%.1f" : "%.0f";
+                ImGui::SetNextItemWidth(w);
+                ImGui::DragFloat("##lo", &b.lo, sp, 0.0f, 0.0f, f);
+                ImGui::SetItemTooltip("Value at the bottom of the control (%s)", info.unit);
+                ImGui::SameLine();
+                std::snprintf(fmt, sizeof fmt, "%s %s", f, info.unit[0] == '#' ? "" : info.unit);
+                ImGui::SetNextItemWidth(w);
+                ImGui::DragFloat("##hi", &b.hi, sp, 0.0f, 0.0f, fmt);
+                ImGui::SetItemTooltip("Value at the top of the control%s",
+                                      info.log ? " (exponential in between)" : "");
+            } else if (info.kind == kKindKeys) {
+                int root = (int)std::lround(b.lo);
+                char fmt[32];
+                std::snprintf(fmt, sizeof fmt, "root %%d  %s", midi_note_name(root).c_str());
+                ImGui::SetNextItemWidth(-1);
+                if (ImGui::DragInt("##root", &root, 0.2f, 0, 127, fmt)) b.lo = (float)root;
+                ImGui::SetItemTooltip(b.action == kActKeysGrab ? "The key that plays the snapshot as heard."
+                                                               : "The key that paints step 0 (raster).");
+            } else {
+                ImGui::TextDisabled(info.kind == kKindTrigger ? "button" : info.kind == kKindHold ? "hold"
+                                    : info.kind == kKindFlick ? "flick" : "-");
+            }
+            // Invert
+            ImGui::TableNextColumn();
+            if (info.kind != kKindKeys && info.kind != kKindNone) ImGui::Checkbox("##inv", &b.invert);
+            // Activity, learn, order, delete
+            ImGui::TableNextColumn();
+            {
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                const ImVec2 q = ImGui::GetCursorScreenPos();
+                const float bw = 26.0f, bh = ImGui::GetFrameHeight();
+                dl->AddRectFilled(q, ImVec2(q.x + bw, q.y + bh), IM_COL32(40, 40, 46, 255));
+                dl->AddRectFilled(ImVec2(q.x, q.y + bh * (1.0f - val)), ImVec2(q.x + bw, q.y + bh),
+                                  IM_COL32(30, (int)(120 + 100 * act), 170, 255));
+                ImGui::Dummy(ImVec2(bw, bh));
+                ImGui::SetItemTooltip("Last value from this control");
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(mapper_.learn == i ? "..." : "Learn")) mapper_.learn = mapper_.learn == i ? -1 : i;
+            ImGui::SetItemTooltip("Then move a control: it becomes this row's source.");
+            ImGui::SameLine();
+            ImGui::BeginDisabled(i == 0);
+            if (ImGui::ArrowButton("##up", ImGuiDir_Up)) move_up = i;
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("X")) remove = i;
+            ImGui::SetItemTooltip("Delete this binding");
+            ImGui::PopID();
         }
         ImGui::EndTable();
     }
-    ImGui::TextDisabled("Shift, Hold, Chord, Arp/Seq, Tap and Octave work on the KeyStep itself; "
-                        "their notes arrive as keys.");
+    if (remove >= 0) {
+        mm.b.erase(mm.b.begin() + remove);
+        if (mapper_.learn == remove) mapper_.learn = -1;
+        else if (mapper_.learn > remove) --mapper_.learn;
+    }
+    if (move_up > 0) {
+        std::swap(mm.b[move_up], mm.b[move_up - 1]);
+        if (mapper_.learn == move_up) --mapper_.learn;
+        else if (mapper_.learn == move_up - 1) ++mapper_.learn;
+    }
+
+    // ---- monitor
+    ImGui::SeparatorText("MIDI monitor");
+    ImGui::Checkbox("Pause", &mapper_.monitor_paused);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear")) mapper_.monitor.clear();
+    ImGui::SameLine();
+    ImGui::TextDisabled("%u messages received. Every message is listed, MIDI control on or off.", mapper_.received);
+    if (ImGui::BeginTable("monitor", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV,
+                          ImVec2(0, ImGui::GetContentRegionAvail().y))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Age", ImGuiTableColumnFlags_WidthFixed, 60);
+        ImGui::TableSetupColumn("Message", ImGuiTableColumnFlags_WidthFixed, 280);
+        ImGui::TableSetupColumn("What it did", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableHeadersRow();
+        if (mapper_.monitor.empty()) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("Nothing yet.");
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("If keys and knobs show nothing here, the MIDI does not reach the %s: check the "
+                                "track's MIDI input / monitoring in the DAW, or the input in the Audio panel.",
+                                live_ ? "plug-in or app" : "window");
+        }
+        for (const auto& e : mapper_.monitor) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::Text("%.1f s", std::chrono::duration<float>(now - e.t).count());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(e.text.c_str());
+            ImGui::TableNextColumn();
+            const bool unmapped = e.result == "unmapped" || e.result == "MIDI control is off";
+            if (unmapped) ImGui::TextColored(ImVec4(0.95f, 0.6f, 0.3f, 1.0f), "%s", e.result.c_str());
+            else ImGui::TextWrapped("%s", e.result.c_str());
+        }
+        ImGui::EndTable();
+    }
+    ImGui::End();
 }
 
 void Painter::draw_live_panel(float fs) {
@@ -1299,7 +1541,7 @@ void Painter::draw_panels(float fs) {
         }
     }
     if (live_) draw_live_panel(fs);
-    draw_keystep_panel();
+    draw_midi_panel();
     if (ImGui::CollapsingHeader("Echo list")) draw_echo_list();
     if (!message.empty()) ImGui::TextWrapped("%s", message.c_str());
 }

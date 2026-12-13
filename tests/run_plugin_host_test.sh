@@ -8,7 +8,7 @@ S=third_party/vst3sdk
 mkdir -p build-test
 cc -O2 -c third_party/miniaudio/miniaudio.c -o build-test/miniaudio.o
 c++ -std=c++17 -O2 -DRELEASE=1 -Itests/stubs -I$S -Iplugin -Idesktop -Ithird_party/imgui -Ithird_party/miniaudio -Ithird_party/stb \
-  tests/plugin_host_test.cpp plugin/kc_plugin.cpp plugin/kc_editor.cpp desktop/shared/painter.cpp desktop/shared/canvas_model.cpp desktop/shared/image_io.cpp desktop/shared/live_runner.cpp desktop/shared/keystep.cpp desktop/shared/presets.cpp desktop/cfl_io.cpp \
+  tests/plugin_host_test.cpp plugin/kc_plugin.cpp plugin/kc_editor.cpp desktop/shared/painter.cpp desktop/shared/canvas_model.cpp desktop/shared/image_io.cpp desktop/shared/live_runner.cpp desktop/shared/midi_map.cpp desktop/shared/presets.cpp desktop/cfl_io.cpp \
   core/*.cpp third_party/imgui/imgui*.cpp \
   $S/base/source/baseiids.cpp $S/base/source/fbuffer.cpp $S/base/source/fdebug.cpp $S/base/source/fobject.cpp \
   $S/base/source/fstreamer.cpp $S/base/source/fstring.cpp $S/base/source/updatehandler.cpp $S/base/thread/source/flock.cpp \

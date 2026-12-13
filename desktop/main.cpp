@@ -77,7 +77,7 @@ int main() {
     painter.set_mix_handler([&](int which, float v) { (which == 0 ? eng.wet : eng.dry) = v; });
     painter.init_gl();
 
-    // MIDI input for KeyStep 37 mode (driver thread -> painter's queue).
+    // MIDI input for MIDI control (driver thread -> painter's queue).
     MidiIn midi;
     std::vector<std::string> midi_devs = MidiIn::devices();
     int midi_idx = -1;
@@ -87,7 +87,7 @@ int main() {
         midi_idx = idx;
         if (idx < 0) return;
         if (!midi.open(idx, [&](const kcui::MidiMsg& m) {
-                if (painter.midi_wanted()) painter.midi_queue().push(m);
+                painter.midi_queue().push(m);
             })) {
             midi_msg = midi.error();
             midi_idx = -1;
@@ -95,12 +95,17 @@ int main() {
             midi_msg = "MIDI: " + midi_devs[idx];
         }
     };
-    // Open a KeyStep (or the only device) automatically.
-    for (int i = 0; i < (int)midi_devs.size(); ++i)
-        if (midi_devs[i].find("KeyStep") != std::string::npos) {
-            open_midi(i);
-            break;
-        }
+    // Open a MIDI input automatically: a known instrument (KeyStep) first,
+    // otherwise the first device. The Audio panel switches it.
+    {
+        int pick = midi_devs.empty() ? -1 : 0;
+        for (int i = 0; i < (int)midi_devs.size(); ++i)
+            if (midi_devs[i].find("KeyStep") != std::string::npos) {
+                pick = i;
+                break;
+            }
+        if (pick >= 0) open_midi(pick);
+    }
 
     char file_in[512] = "";
     const int block_sizes[] = {64, 128, 256, 512};
@@ -203,7 +208,7 @@ int main() {
                             if (ImGui::Selectable(midi_devs[i].c_str(), midi_idx == i)) open_midi(i);
                         ImGui::EndCombo();
                     }
-                    ImGui::SetItemTooltip("For KeyStep 37 mode. Transport: MIDI Start / Stop.");
+                    ImGui::SetItemTooltip("For MIDI control (any instrument). Transport: MIDI Start / Stop.");
                 } else {
                     ImGui::TextDisabled("MIDI input: Windows only in this build");
                 }

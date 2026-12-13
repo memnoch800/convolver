@@ -129,12 +129,12 @@ int main(){
     live_ok = loads_noise>=3 && loads_held>=loads_noise && st_hold==kc::LiveIr::kSilentHold &&
               hs.size()==2400 && e2/pk2<1e-5 && loads_after==loads_held && tail_pk<1e-6 && tl==canvas_len;
   }
-  // KeyStep 37 mode through VST3 MIDI: a note event and mapped CC / bend parameters.
+  // MIDI control through VST3 MIDI (KeyStep 37 canvas preset): a note event and mapped CC parameters.
   bool ks_ok=false;
   { auto& m = p->painter().model();
     { std::lock_guard<std::recursive_mutex> ul(p->ui_mutex());
-      m.clear(); m.prm.mapping=2; m.prm.decay_s=0.0f; m.prm.ks_on=true; m.prm.ks_mode=kcui::kKsImage;
-      p->painter().service(48000.0f); }   // MIDI wanted from now on; the control thread applies it
+      m.clear(); m.prm.mapping=2; m.prm.decay_s=0.0f; m.prm.midi_on=true; m.midi=kcui::midi_preset(2);
+      p->painter().service(48000.0f); }   // the control thread applies MIDI while the editor is closed
     ParamID id=0; const bool mapped = p->getMidiControllerAssignment(0, 3, 74, id)==kResultTrue && id==kcvst::kMidiBase+74;
     Events ev; Event e{}; e.type=Event::kNoteOnEvent; e.noteOn.pitch=69; e.noteOn.velocity=1.0f; ev.ev.push_back(e);
     Changes ch; ch.q.push_back(Queue((ParamID)(kcvst::kMidiBase+74), 1.0));
@@ -152,11 +152,11 @@ int main(){
     int x0,x1; m.beat_columns(0.0f,&x0,&x1);
     const bool note = m.cv.paint.re[row*kcui::NX+x0]!=0.0f || m.cv.paint.im[row*kcui::NX+x0]!=0.0f;
     const double wet = p->param_plain(kcvst::kWet);
-    printf("keystep: CC 74 mapped %d, A4 painted at row %d %d, knob 1 -> decay %.1f s, knob 4 -> wet %.2f, %s\n",
-           (int)mapped, row, (int)note, m.prm.decay_s, wet, p->painter().keystep().last_action.c_str());
-    ks_ok = mapped && note && m.prm.decay_s==10.0f && std::fabs(wet-2.0*32.0/127.0)<1e-6 && p->painter().keystep().cursor_x==0;
+    printf("midi: CC 74 mapped %d, A4 painted at row %d %d, knob 1 -> decay %.1f s, knob 4 -> wet %.2f, %s\n",
+           (int)mapped, row, (int)note, m.prm.decay_s, wet, p->painter().midi_mapper().last_action.c_str());
+    ks_ok = mapped && note && m.prm.decay_s==10.0f && std::fabs(wet-2.0*32.0/127.0)<1e-6 && p->painter().midi_mapper().cursor_x==0 && p->painter().midi_mapper().received>=3;
   }
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
-  printf("flags: conv %d state %d tempo %d live %d ks %d\n", (int)(err/pk<1e-5), (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)ks_ok);
+  printf("flags: conv %d state %d tempo %d live %d midi %d\n", (int)(err/pk<1e-5), (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)ks_ok);
   bool ok = err/pk<1e-5 && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && ks_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
 }

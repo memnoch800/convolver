@@ -1,4 +1,4 @@
-// midi_in.h - MIDI input for the standalone app (KeyStep 37 mode).
+// midi_in.h - MIDI input for the standalone app (MIDI control).
 // Windows: the multimedia API (winmm). Other systems: not implemented in
 // this build (devices() is empty).
 #pragma once
@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "shared/keystep.h"
+#include "shared/midi_map.h"
 
 class MidiIn {
 public:

@@ -9,7 +9,7 @@
 // reverberate, but it cannot distort (overdrive) or move (a wah that
 // sweeps). The library offers the linear part of those effects: the tone
 // of an overdriven amp's speaker cabinet, and the wah pedal at fixed
-// positions (sweep it with KeyStep 37 mode or by loading the next one).
+// positions (sweep it with a MIDI mapping or by loading the next one).
 #pragma once
 #include <string>
 #include <vector>
@@ -26,7 +26,7 @@ struct FactoryPreset {
 
 const std::vector<FactoryPreset>& factory_presets();
 // Replace the canvas and the mapping settings with factory preset i (one
-// undo step). Live and KeyStep settings are kept. fs sets times in samples.
+// undo step). Live and MIDI settings are kept. fs sets times in samples.
 bool load_factory_preset(CanvasModel& m, int i, float fs = 48000.0f);
 
 // User presets.
@@ -47,5 +47,10 @@ bool delete_preset(const std::string& folder, const std::string& name, std::stri
 std::string preset_to_text(const CanvasModel& m, bool include_custom_bg, std::string* note = nullptr);
 bool preset_from_text(CanvasModel& m, const std::string& text, bool settings_only, std::string& err,
                       std::string* note = nullptr);
+
+// A MIDI mapping alone as text ("KSM1:" + base64), to share a controller
+// setup without touching anyone's sound.
+std::string midi_map_to_text(const MidiMap& m);
+bool midi_map_from_text(const std::string& text, MidiMap& m, std::string& err);
 
 }  // namespace kcui

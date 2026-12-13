@@ -54,11 +54,8 @@ struct Params {
     float live_edge_ms = 5.0f;     // raised-cosine edges of the window
     float live_gate_db = -60.0f;   // window RMS below this (dBFS) is silence
     bool live_mute = false;        // on silence: mute (else hold the last response)
-    // v4: KeyStep 37 mode (keystep.h): on/off, mapping (0 live, 1 image) and
-    // the CCs the four knobs send.
-    bool ks_on = false;
-    int ks_mode = 0;
-    int ks_cc[4] = {74, 71, 76, 77};
+    // v5: MIDI control on/off (the mapping itself is CanvasModel::midi).
+    bool midi_on = false;
     bool operator==(const Params& o) const;
     bool operator!=(const Params& o) const { return !(*this == o); }
 };
@@ -81,6 +78,34 @@ struct Canvas {
 
 // Combined grid S = b * background + paint.
 void composite(const Canvas& c, const Params& p, std::vector<float>& re, std::vector<float>& im);
+
+// ---------------------------------------------------------------- MIDI mapping
+// One binding: a MIDI source (see midi_map.h for the source and action
+// lists) drives an action. lo / hi: the action's range in its own units
+// (for key actions lo is the root note). Stored in the state, so the enum
+// values in midi_map.h are never reordered.
+struct MidiBinding {
+    bool on = true;
+    int src = 0;      // MidiSource
+    int num = 0;      // CC number, note, program (-1 any), lowest key
+    int num2 = 127;   // highest key (key range sources)
+    int chan = -1;    // -1 any channel, else 0..15
+    int action = 0;   // MidiAction
+    float lo = 0.0f, hi = 1.0f;
+    bool invert = false;
+    bool operator==(const MidiBinding& o) const;
+};
+struct MidiMap {
+    std::string name = "Empty";
+    std::vector<MidiBinding> b;
+    bool operator==(const MidiMap& o) const { return name == o.name && b == o.b; }
+};
+void serialize_midi_map(const MidiMap& m, std::vector<std::uint8_t>& out);
+// Reads one map at data; *used gets the bytes read. False if malformed.
+bool deserialize_midi_map(const std::uint8_t* data, std::size_t size, std::size_t* used, MidiMap& m);
+// Defined in midi_map.cpp: the mapping a v0.5 "KeyStep 37 mode" project used.
+MidiMap keystep_mapping(int mode, const int knob_cc[4]);
+MidiMap default_midi_map();
 
 // Live mode: snapshot parameters and crossfade for a block size.
 constexpr float kLiveMaxWindowS = 2.0f;
@@ -158,6 +183,7 @@ public:
     Canvas cv;
     Params prm;
     BrushSettings brush;
+    MidiMap midi = default_midi_map();
     // Set by the UI each frame: sample rate and host tempo for timing.
     float fs = 48000.0f, host_bpm = 0.0f;
 
@@ -221,7 +247,7 @@ public:
     unsigned revision() const { return revision_; }
     void touch() { ++revision_; }
 
-    // State blob (plugin state). Writes version 4, reads 1 to 4.
+    // State blob (plugin state). Writes version 5, reads 1 to 5.
     void serialize(std::vector<std::uint8_t>& out) const;
     bool deserialize(const std::uint8_t* data, std::size_t size);
 

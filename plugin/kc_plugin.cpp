@@ -43,7 +43,7 @@ tresult PLUGIN_API KspacePlugin::initialize(FUnknown* context) {
     addAudioInput(STR16("Input"), SpeakerArr::kStereo);
     // Second sound for live mode: an auxiliary (sidechain) bus, off by default.
     addAudioInput(STR16("Sidechain"), SpeakerArr::kStereo, kAux, 0);
-    // MIDI for KeyStep 37 mode.
+    // MIDI input (MIDI control: any instrument, see midi_map.h).
     addEventInput(STR16("MIDI in"), 16);
     addAudioOutput(STR16("Output"), SpeakerArr::kStereo);
 
@@ -67,7 +67,7 @@ tresult PLUGIN_API KspacePlugin::initialize(FUnknown* context) {
                                                  [this] { painter_->worker().resend(); });
     painter_->set_live(runner_.get(), {"Sidechain bus", "Right input (main uses left)"},
                        [this] { return side_peak_.load(); });
-    // KeyStep mode sets wet / dry: as host edits while the editor is open
+    // MIDI control sets wet / dry: as host edits while the editor is open
     // (UI thread), quietly while it is closed (control thread).
     painter_->set_mix_handler([this](int which, float v) {
         const ParamID id = which == 0 ? kWet : kDry;
@@ -111,12 +111,12 @@ bool KspacePlugin::sink(const float* h, int n) {
     return true;
 }
 
-// While the editor is closed, KeyStep MIDI is applied here (the editor's
+// While the editor is closed, MIDI is applied here (the editor's
 // timer does it while it is open).
 void KspacePlugin::control_loop() {
     while (!quit_ctl_) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        if (editor_open_ || !painter_->midi_wanted()) continue;
+        if (editor_open_) continue;
         std::lock_guard<std::recursive_mutex> l(ui_mu_);
         painter_->service(fs_.load());
     }
@@ -128,7 +128,7 @@ tresult PLUGIN_API KspacePlugin::getMidiControllerAssignment(int32 busIndex, int
     return kResultTrue;
 }
 
-// Audio thread: MIDI for KeyStep mode into the painter's lock-free queue.
+// Audio thread: every MIDI message into the painter's lock-free queue.
 void KspacePlugin::push_midi(ProcessData& data) {
     kcui::MidiQueue& q = painter_->midi_queue();
     if (data.inputEvents) {
@@ -185,7 +185,7 @@ void KspacePlugin::push_midi(ProcessData& data) {
             }
         }
     }
-    // Transport: the host's play / stop / record (the KeyStep's transport
+    // Transport: the host's play / stop / record (an instrument's transport
     // buttons usually drive the host).
     if (data.processContext) {
         const int st = (int)(data.processContext->state & (ProcessContext::kPlaying | ProcessContext::kRecording));
@@ -301,7 +301,7 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
     // thread rebuilds the response when it changes).
     if (data.processContext && (data.processContext->state & ProcessContext::kTempoValid))
         painter_->worker().set_host_bpm((float)data.processContext->tempo);
-    if (painter_->midi_wanted()) push_midi(data);
+    push_midi(data);
     if (data.numSamples <= 0 || data.numInputs < 1 || data.numOutputs < 1 || !active_) return kResultOk;
 
     AudioBusBuffers& ib = data.inputs[0];

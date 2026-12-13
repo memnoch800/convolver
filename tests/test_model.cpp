@@ -7,7 +7,7 @@
 
 #include "../desktop/shared/canvas_model.h"
 #include "../desktop/shared/image_io.h"
-#include "../desktop/shared/keystep.h"
+#include "../desktop/shared/midi_map.h"
 #include "../desktop/shared/presets.h"
 #include <filesystem>
 
@@ -120,7 +120,7 @@ static std::vector<std::uint8_t> v1_blob(const Params& p, const std::vector<floa
 }
 
 static void test_state() {
-    std::printf("State: version-1 to -3 blobs load; version-4 round trip is exact\n");
+    std::printf("State: version-1 to -4 blobs load; version-5 round trip is exact\n");
     // v1: canvas becomes the background, paint layer empty, parameters kept.
     CanvasModel ref;  // phantom
     Params p1;
@@ -155,7 +155,12 @@ static void test_state() {
     b.prm.live_on = true; b.prm.live_source = 1; b.prm.live_window_ms = 250.0f;
     b.prm.live_update_ms = 75.0f; b.prm.live_fade_ms = 12.0f; b.prm.live_equal_power = false;
     b.prm.live_edge_ms = 2.5f; b.prm.live_gate_db = -42.0f; b.prm.live_mute = true;
-    b.prm.ks_on = true; b.prm.ks_mode = 1; b.prm.ks_cc[2] = 20;
+    b.prm.midi_on = true;
+    b.midi = midi_preset(4);
+    b.midi.name = "Pads, edited";
+    b.midi.b[2].chan = 9; b.midi.b[3].invert = true; b.midi.b[3].on = false;
+    b.midi.b.push_back(midi_binding_for(kSrcCC, 21, kActDecay));
+    b.midi.b.back().lo = 0.5f; b.midi.b.back().hi = 3.0f;
     b.brush.hard = true;
     b.begin_stroke(30, 40, false);
     b.stroke_to(60, 80);
@@ -165,28 +170,56 @@ static void test_state() {
     CanvasModel c;
     const bool ok2 = c.deserialize(s1.data(), s1.size());
     c.serialize(s2);
-    std::printf("  v4 blob %zu bytes: loaded %d, re-serialised identical %d\n", s1.size(), (int)ok2,
-                (int)(s1 == s2));
-    CHECK(ok2 && s1 == s2 && c.prm == b.prm && c.cv.paint.re == b.cv.paint.re &&
-          c.cv.bg.im == b.cv.bg.im && c.cv.peak == b.cv.peak, "v4 round trip");
-    // A v3 blob (v4 without the 21 bytes of KeyStep fields) and a v2 blob
-    // (also without the 27 bytes of live fields) load with defaults.
+    std::printf("  v5 blob %zu bytes: loaded %d, re-serialised identical %d, mapping kept %d\n", s1.size(),
+                (int)ok2, (int)(s1 == s2), (int)(c.midi == b.midi));
+    CHECK(ok2 && s1 == s2 && c.prm == b.prm && c.midi == b.midi && c.cv.paint.re == b.cv.paint.re &&
+          c.cv.bg.im == b.cv.bg.im && c.cv.peak == b.cv.peak, "v5 round trip");
+    // A v3 blob (v5 without MIDI on + mapping), a v4 blob (v3 + the 21 bytes
+    // of v0.5 KeyStep fields) and a v2 blob (v3 without the 27 bytes of live
+    // fields) load.
     const std::size_t tail = 4 + 4 * 4 * (std::size_t)(NX * NY) + 4;  // n, 2 layers re/im, peak
+    std::vector<std::uint8_t> map_bytes;
+    serialize_midi_map(b.midi, map_bytes);
+    std::vector<std::uint8_t> v3(s1);
     {
-        std::vector<std::uint8_t> v3(s1);
-        const std::size_t at = v3.size() - tail - 21;
-        v3.erase(v3.begin() + (long)at, v3.begin() + (long)(at + 21));
+        const std::size_t len = 1 + map_bytes.size();
+        const std::size_t at = v3.size() - tail - len;
+        v3.erase(v3.begin() + (long)at, v3.begin() + (long)(at + len));
         v3[4] = 3;
         CanvasModel d;
         const bool ok = d.deserialize(v3.data(), v3.size());
-        std::printf("  v3 blob %zu bytes: loaded %d, KeyStep off %d\n", v3.size(), (int)ok, (int)!d.prm.ks_on);
-        CHECK(ok && !d.prm.ks_on && d.prm.ks_cc[2] == 76 && d.prm.live_on && d.prm.live_gate_db == -42.0f,
+        std::printf("  v3 blob %zu bytes: loaded %d, MIDI off with the default mapping %d\n", v3.size(), (int)ok,
+                    (int)(!d.prm.midi_on && d.midi == default_midi_map()));
+        CHECK(ok && !d.prm.midi_on && d.midi == default_midi_map() && d.prm.live_on && d.prm.live_gate_db == -42.0f,
               "v3 load");
     }
     {
-        std::vector<std::uint8_t> v2(s1);
-        const std::size_t at = v2.size() - tail - 48;
-        v2.erase(v2.begin() + (long)at, v2.begin() + (long)(at + 48));
+        std::vector<std::uint8_t> v4(v3);
+        std::vector<std::uint8_t> ks;
+        auto put32 = [&](std::int32_t v) {
+            const std::uint8_t* q = (const std::uint8_t*)&v;
+            ks.insert(ks.end(), q, q + 4);
+        };
+        ks.push_back(1);  // KeyStep mode on
+        put32(1);         // image / canvas
+        put32(74); put32(71); put32(20); put32(77);
+        v4.insert(v4.end() - (long)tail, ks.begin(), ks.end());
+        v4[4] = 4;
+        CanvasModel d;
+        const bool ok = d.deserialize(v4.data(), v4.size());
+        const int cc[4] = {74, 71, 20, 77};
+        const MidiMap want = keystep_mapping(1, cc);
+        std::printf("  v4 blob %zu bytes: loaded %d, KeyStep mode -> mapping \"%s\" %d\n", v4.size(), (int)ok,
+                    d.midi.name.c_str(), (int)(d.midi == want));
+        CHECK(ok && d.prm.midi_on && d.midi == want, "v4 KeyStep fields become a mapping");
+        bool knob3 = false;
+        for (const auto& bb : d.midi.b) knob3 = knob3 || (bb.src == kSrcCC && bb.num == 20);
+        CHECK(knob3, "v4 learned knob CC kept");
+    }
+    {
+        std::vector<std::uint8_t> v2(v3);
+        const std::size_t at = v2.size() - tail - 27;
+        v2.erase(v2.begin() + (long)at, v2.begin() + (long)(at + 27));
         v2[4] = 2;
         CanvasModel d;
         const bool ok3 = d.deserialize(v2.data(), v2.size());
@@ -677,7 +710,7 @@ static void test_defaults() {
     std::printf("  ok\n");
 }
 
-static void ks(Keystep& k, CanvasModel& m, const KsHost& h, int s, int d1, int d2 = 0) {
+static void ks(MidiMapper& k, CanvasModel& m, const MidiHost& h, int s, int d1, int d2 = 0) {
     MidiMsg msg;
     msg.status = (std::uint8_t)s;
     msg.d1 = (std::uint8_t)d1;
@@ -685,19 +718,19 @@ static void ks(Keystep& k, CanvasModel& m, const KsHost& h, int s, int d1, int d
     k.handle(msg, m, h);
 }
 
-static void test_keystep() {
-    std::printf("KeyStep 37 mode: keys, strips, knobs, pedal and transport in both mappings\n");
+static void test_midi_keystep() {
+    std::printf("MIDI mapping presets for the KeyStep 37: keys, strips, knobs, pedal, transport\n");
     float mix[2] = {-1.0f, -1.0f};
-    KsHost h;
+    MidiHost h;
     h.set_mix = [&](int w, float v) { mix[w] = v; };
     // --- Image mode, spectrogram: notes at the step cursor; chords stack.
     {
         CanvasModel m;
         m.clear();
         m.prm.mapping = 2;
-        m.prm.ks_on = true;
-        m.prm.ks_mode = kKsImage;
-        Keystep k;
+        m.prm.midi_on = true;
+        m.midi = midi_preset(2);
+        MidiMapper k;
         const int row440 = kc::additive_freq_row(m.additive_params(), NY, 440.0);
         const int row523 = kc::additive_freq_row(m.additive_params(), NY, 523.25);
         const int row659 = kc::additive_freq_row(m.additive_params(), NY, 659.26);
@@ -732,10 +765,11 @@ static void test_keystep() {
         ks(k, m, h, 0xB0, 1, 0);
         CHECK(m.prm.decay_s == 10.0f && m.prm.predelay_ms == 500.0f && mix[0] == 2.0f && m.prm.bg_level == 0.0f,
               "image knobs");
-        k.learn = 2;
+        k.learn = 6;  // knob 3 (CC 76 -> duration / spacing)
         ks(k, m, h, 0xB0, 20, 5);
         ks(k, m, h, 0xB0, 20, 127);
-        CHECK(m.prm.ks_cc[2] == 20 && std::fabs(m.prm.spec_duration_s - 10.0f) < 1e-3f, "knob learn");
+        CHECK(m.midi.b[6].src == kSrcCC && m.midi.b[6].num == 20 && k.learn < 0 &&
+              std::fabs(m.prm.spec_duration_s - 10.0f) < 1e-3f, "knob learn");
         std::printf("  knobs, mod strip, learn ok (%s)\n", k.last_action.c_str());
     }
     // --- Image mode, raster: keys are steps on a 16-per-row grid.
@@ -743,9 +777,10 @@ static void test_keystep() {
         CanvasModel m;
         m.clear();
         m.prm.mapping = 0;
-        m.prm.ks_mode = kKsImage;
-        Keystep::setup_steps(m);
-        Keystep k;
+        m.prm.midi_on = true;
+        m.midi = midi_preset(2);
+        midi_setup_steps(m);
+        MidiMapper k;
         auto step_on = [&](int n) {
             kc::KGrid g;
             g.nx = NX;
@@ -783,10 +818,11 @@ static void test_keystep() {
     // --- Live mode: grab, freeze, pitch, bend, pedal, transport.
     {
         CanvasModel m;
-        m.prm.ks_mode = kKsLive;
+        m.prm.midi_on = true;
+        m.midi = midi_preset(3);
         LiveRunner r([](LiveRunner&) {}, nullptr);
         h.live = &r;
-        Keystep k;
+        MidiMapper k;
         ks(k, m, h, 0x90, 72, 127);
         const bool held = r.frozen() && std::fabs(r.rate() - 2.0f) < 1e-5f && std::fabs(mix[0] - 1.8f) < 1e-5f;
         ks(k, m, h, 0xE0, 0x7F, 0x7F);  // +2 semitones
@@ -814,6 +850,131 @@ static void test_keystep() {
                     (int)held, (int)bent, (int)released, (int)pedal, (int)knobs, (int)on, (int)latch, (int)off);
         CHECK(held && bent && released && pedal && knobs && on && latch && off, "live mode controls");
         h.live = nullptr;
+    }
+}
+
+static void test_midi_generic() {
+    std::printf("MIDI mapping: generic instruments, pads, learn, channels, ranges, monitor\n");
+    float mix[2] = {-1.0f, -1.0f};
+    MidiHost h;
+    h.set_mix = [&](int w, float v) { mix[w] = v; };
+    // Off: nothing changes, but the monitor lists every message.
+    {
+        CanvasModel m;
+        m.prm.midi_on = false;
+        MidiMapper k;
+        ks(k, m, h, 0xB0, 7, 127);
+        ks(k, m, h, 0x93, 60, 100);
+        CHECK(mix[0] < 0.0f && k.received == 2 && k.monitor.size() == 2 &&
+              k.monitor.front().result == "MIDI control is off" && k.monitor.front().text.find("C3") != std::string::npos &&
+              k.monitor.front().text.find("ch 4") != std::string::npos,
+              "monitor while off");
+        std::printf("  off: %u received, newest \"%s\" -> %s\n", k.received, k.monitor.front().text.c_str(),
+                    k.monitor.front().result.c_str());
+        // Unmapped controls say so.
+        m.prm.midi_on = true;
+        ks(k, m, h, 0xB0, 99, 1);
+        CHECK(k.monitor.front().result == "unmapped", "unmapped");
+        ks(k, m, h, 0xB0, 7, 127);  // generic keyboard: CC 7 = wet
+        CHECK(std::fabs(mix[0] - 2.0f) < 1e-6f && k.monitor.front().result.find("wet") != std::string::npos,
+              "default mapping CC 7 = wet");
+    }
+    // Pads: notes 36-43 are buttons and are not painted.
+    {
+        CanvasModel m;
+        m.clear();
+        m.prm.mapping = 2;
+        m.prm.midi_on = true;
+        m.midi = midi_preset(4);
+        m.midi.b.push_back(midi_binding_for(kSrcKeys, 0, kActKeysPaint));  // keys paint too
+        MidiMapper k;
+        ks(k, m, h, 0x90, 69, 127);  // A4: painted
+        ks(k, m, h, 0x80, 69, 0);
+        const unsigned rev = m.revision();
+        ks(k, m, h, 0x99, 36, 100);  // pad 1 = undo (ch 10)
+        ks(k, m, h, 0x89, 36, 0);
+        const bool undone = !m.can_undo();
+        ks(k, m, h, 0x99, 37, 100);  // pad 2 = redo
+        ks(k, m, h, 0x89, 37, 0);
+        const bool redone = m.can_undo();
+        ks(k, m, h, 0x99, 41, 100);  // erase toggle
+        const bool erase = k.erase_keys;
+        ks(k, m, h, 0x99, 43, 100);  // next library preset
+        const bool lib = k.preset_index == 0;
+        std::printf("  pads: undo %d, redo %d, erase %d, library %d (%s)\n", (int)undone, (int)redone, (int)erase,
+                    (int)lib, k.last_action.c_str());
+        CHECK(rev != 0 && undone && redone && erase && lib, "pad buttons");
+    }
+    // Learn, channel filter, invert, exponential range, velocity.
+    {
+        CanvasModel m;
+        m.prm.midi_on = true;
+        m.midi = midi_preset(5);
+        CHECK(m.midi.b.empty(), "empty preset");
+        m.midi.b.push_back(midi_binding_for(kSrcCC, 1, kActLiveWindow));  // 10..2000 ms, exponential
+        MidiMapper k;
+        k.learn = 0;
+        ks(k, m, h, 0xB2, 30, 64);  // learns CC 30 (channel 3 message)
+        CHECK(m.midi.b[0].src == kSrcCC && m.midi.b[0].num == 30 && k.learn == -1, "learn CC");
+        ks(k, m, h, 0xB2, 30, 127);
+        const bool top = std::fabs(m.prm.live_window_ms - 2000.0f) < 0.5f;
+        ks(k, m, h, 0xB2, 30, 0);
+        const bool bottom = std::fabs(m.prm.live_window_ms - 10.0f) < 1e-3f;
+        // Exponential: the middle is the geometric mean, sqrt(10 * 2000) = 141 ms.
+        MidiMsg mid;
+        mid.status = 0xB2; mid.d1 = 30; mid.d2 = 64;
+        k.handle(mid, m, h);
+        const float expect = 10.0f * std::pow(200.0f, 64.0f / 127.0f);
+        const bool geo = std::fabs(m.prm.live_window_ms - expect) < 0.01f;
+        // Channel 1 only: a channel-3 message is ignored.
+        m.midi.b[0].chan = 0;
+        ks(k, m, h, 0xB2, 30, 127);
+        const bool chan = std::fabs(m.prm.live_window_ms - expect) < 0.01f;
+        ks(k, m, h, 0xB0, 30, 127);
+        const bool chan1 = std::fabs(m.prm.live_window_ms - 2000.0f) < 0.5f;
+        // Invert.
+        m.midi.b[0].invert = true;
+        ks(k, m, h, 0xB0, 30, 127);
+        const bool inv = std::fabs(m.prm.live_window_ms - 10.0f) < 1e-3f;
+        std::printf("  learn CC 30, top %d, bottom %d, middle %.1f ms (exp %d), channel filter %d/%d, invert %d\n",
+                    (int)top, (int)bottom, expect, (int)geo, (int)chan, (int)chan1, (int)inv);
+        CHECK(top && bottom && geo && chan && chan1 && inv, "ranges and channels");
+        // Learn a key for a button: becomes a Note binding.
+        m.midi.b.push_back(midi_binding_for(kSrcCC, 1, kActEraseToggle));
+        k.learn = 1;
+        ks(k, m, h, 0x90, 50, 90);
+        ks(k, m, h, 0x80, 50, 0);
+        CHECK(m.midi.b[1].src == kSrcNote && m.midi.b[1].num == 50 && !k.erase_keys, "learn a note");
+        ks(k, m, h, 0x90, 50, 90);
+        CHECK(k.erase_keys, "learned note presses the button");
+        // Learn transport and pitch bend.
+        m.midi.b.push_back(midi_binding_for(kSrcCC, 1, kActUndo));
+        k.learn = 2;
+        ks(k, m, h, kMidiStop, 0);
+        CHECK(m.midi.b[2].src == kSrcStop, "learn transport");
+        m.midi.b.push_back(midi_binding_for(kSrcCC, 1, kActDecay));
+        k.learn = 3;
+        ks(k, m, h, 0xE0, 0, 0x40);
+        CHECK(m.midi.b[3].src == kSrcBend, "learn pitch bend");
+        // A mapping survives the text round trip.
+        const std::string t = midi_map_to_text(m.midi);
+        MidiMap back;
+        std::string err;
+        CHECK(t.rfind("KSM1:", 0) == 0 && midi_map_from_text("  " + t + "\n", back, err) && back == m.midi,
+              "mapping text round trip");
+        CHECK(!midi_map_from_text("KSM1:AAAA", back, err) && !midi_map_from_text("hello", back, err),
+              "bad mapping text refused");
+        std::printf("  mapping text %zu characters for %d bindings\n", t.size(), (int)m.midi.b.size());
+    }
+    // Every preset survives serialisation.
+    for (int i = 0; i < midi_preset_count(); ++i) {
+        std::vector<std::uint8_t> bytes;
+        const MidiMap pm = midi_preset(i);
+        serialize_midi_map(pm, bytes);
+        MidiMap back;
+        std::size_t used = 0;
+        CHECK(deserialize_midi_map(bytes.data(), bytes.size(), &used, back) && used == bytes.size() && back == pm,
+              "preset %d round trip", i);
     }
 }
 
@@ -906,7 +1067,8 @@ static void test_user_presets() {
     std::filesystem::remove_all(dir);
     CanvasModel a;
     a.prm.decay_s = 1.25f;
-    a.prm.ks_on = true;
+    a.prm.midi_on = true;
+    a.midi = midi_preset(4);
     a.brush.hard = true;
     a.begin_stroke(30, 40, false);
     a.stroke_to(80, 90);
@@ -919,7 +1081,7 @@ static void test_user_presets() {
     b.clear();
     CHECK(load_preset(b, dir, names[0], true, err) && b.prm == a.prm && b.cv.paint.re != a.cv.paint.re,
           "settings only keeps the canvas");
-    CHECK(load_preset(b, dir, names[0], false, err) && b.cv.paint.re == a.cv.paint.re && b.cv.bg.re == a.cv.bg.re,
+    CHECK(load_preset(b, dir, names[0], false, err) && b.midi == a.midi && b.cv.paint.re == a.cv.paint.re && b.cv.bg.re == a.cv.bg.re,
           "full load");
     CHECK(b.undo() && b.undo() && !b.can_undo(), "two loads = two undo steps");
     CHECK(delete_preset(dir, names[0], err) && list_presets(dir).empty(), "delete");
@@ -985,7 +1147,8 @@ int main() {
     test_fade_line();
     test_comb_spatter_stamp();
     test_image_converter();
-    test_keystep();
+    test_midi_keystep();
+    test_midi_generic();
     test_factory_presets();
     test_user_presets();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL MODEL TESTS PASSED\n", g_fail);

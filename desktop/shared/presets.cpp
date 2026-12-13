@@ -46,7 +46,7 @@ enum Kind {
     PKindCount
 };
 
-// Fresh mapping settings; live and KeyStep settings carry over.
+// Fresh mapping settings; live and MIDI settings carry over.
 Params fresh(const Params& old) {
     Params p;
     p.live_on = old.live_on;
@@ -58,9 +58,7 @@ Params fresh(const Params& old) {
     p.live_edge_ms = old.live_edge_ms;
     p.live_gate_db = old.live_gate_db;
     p.live_mute = old.live_mute;
-    p.ks_on = old.ks_on;
-    p.ks_mode = old.ks_mode;
-    for (int k = 0; k < 4; ++k) p.ks_cc[k] = old.ks_cc[k];
+    p.midi_on = old.midi_on;
     return p;
 }
 
@@ -350,6 +348,7 @@ bool load_preset(CanvasModel& m, const std::string& folder, const std::string& n
     }
     m.push_undo();
     m.prm = tmp.prm;
+    m.midi = tmp.midi;
     if (!settings_only) m.cv = tmp.cv;
     m.touch();
     return true;
@@ -425,6 +424,7 @@ std::string preset_to_text(const CanvasModel& m, bool include_custom_bg, std::st
     std::int32_t kind = tag;
     CanvasModel c;
     c.prm = m.prm;
+    c.midi = m.midi;
     c.cv = m.cv;
     if (tag == -1) kind = include_custom_bg ? -1 : -2;
     if (kind != -1) c.cv.bg.zero();
@@ -483,6 +483,7 @@ bool preset_from_text(CanvasModel& m, const std::string& text, bool settings_onl
     }
     m.push_undo();
     m.prm = tmp.prm;
+    m.midi = tmp.midi;
     if (!settings_only) {
         const float peak = tmp.cv.peak;
         Canvas c = tmp.cv;
@@ -512,6 +513,29 @@ bool preset_from_text(CanvasModel& m, const std::string& text, bool settings_onl
                 : kind == -2  ? "loaded from text; the sender's background was an image or file and was not "
                                 "included, so yours is kept"
                               : "preset loaded from text";
+    return true;
+}
+
+std::string midi_map_to_text(const MidiMap& m) {
+    std::vector<std::uint8_t> raw;
+    serialize_midi_map(m, raw);
+    return "KSM1:" + b64_encode(raw.data(), raw.size());
+}
+
+bool midi_map_from_text(const std::string& text, MidiMap& m, std::string& err) {
+    const std::size_t at = text.find("KSM1:");
+    if (at == std::string::npos) {
+        err = "no mapping text found (it starts with KSM1:)";
+        return false;
+    }
+    std::vector<unsigned char> raw;
+    std::size_t used = 0;
+    MidiMap out;
+    if (!b64_decode(text.substr(at + 5), raw) || !deserialize_midi_map(raw.data(), raw.size(), &used, out)) {
+        err = "the mapping text is damaged or incomplete";
+        return false;
+    }
+    m = out;
     return true;
 }
 
