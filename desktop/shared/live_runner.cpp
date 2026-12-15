@@ -41,7 +41,10 @@ int LiveRunner::step(kc::LiveIr& live, kc::IrTarget& sw, float fs, int block) {
     }
     if (!p.live_on) return kc::LiveIr::kWaiting;
     if (grab_.exchange(false, std::memory_order_acq_rel)) {
-        live.force();
+        if (grab_has_pos_.load(std::memory_order_relaxed))
+            live.force_at(grab_pos_.load(std::memory_order_relaxed));
+        else
+            live.force();
         pending_grab_ = true;
     }
     if (frozen() && !pending_grab_) return kc::LiveIr::kWaiting;
@@ -72,15 +75,21 @@ std::vector<float> LiveRunner::snapshot(int* fs) {
 
 void LiveRunner::run() {
     bool was_on = false;
+    int idle = 0;
     for (;;) {
         {
             std::unique_lock<std::mutex> l(mu_);
             // configure() wakes the thread early when live mode is turned on.
-            if (!quit_) cv_.wait_for(l, std::chrono::milliseconds(was_on ? 5 : 50));
+            // While on, look every 1 ms for a grab (grab() may come from an
+            // audio thread, so it only sets a flag) and tick every 5 ms.
+            if (!quit_) cv_.wait_for(l, std::chrono::milliseconds(was_on ? 1 : 50));
             if (quit_) return;
         }
         const bool on = enabled();
-        if (on) tick_(*this);
+        if (on && (!was_on || ++idle >= 5 || grab_.load(std::memory_order_acquire))) {
+            idle = 0;
+            tick_(*this);
+        }
         if (was_on && !on) {
             status_ = -1;
             if (off_) off_();

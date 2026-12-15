@@ -27,6 +27,10 @@ namespace kcui {
 
 struct MidiMsg {
     std::uint8_t status = 0, d1 = 0, d2 = 0;
+    // LiveIr ring position when the message arrived (for a sample-accurate
+    // live grab), if the host stamped it.
+    bool stamped = false;
+    std::uint32_t live_pos = 0;
 };
 
 // Transport as status bytes: MIDI real-time Start / Continue / Stop, and an
@@ -189,6 +193,9 @@ public:
     bool tie() const { return tie_holds_ > 0; }
 
 private:
+    // Grab the live sound, at the current message's stamp if it has one.
+    void grab(const MidiHost& h);
+    MidiMsg cur_;
     struct Ev {
         int src, num, chan;
         float v;    // 0..1

@@ -48,8 +48,8 @@ struct Params {
     bool live_on = false;
     int live_source = 0;           // host-specific (see the host's source list)
     float live_window_ms = 500.0f; // length of the snapshot used as the response
-    float live_update_ms = 100.0f; // time between snapshots (at least the fade)
-    float live_fade_ms = 30.0f;    // crossfade between snapshots
+    float live_update_ms = 30.0f;  // time between snapshots (at least the fade)
+    float live_fade_ms = 15.0f;    // crossfade between snapshots
     bool live_equal_power = true;  // equal-power crossfade (else linear)
     float live_edge_ms = 5.0f;     // raised-cosine edges of the window
     float live_gate_db = -60.0f;   // window RMS below this (dBFS) is silence
@@ -111,7 +111,7 @@ MidiMap default_midi_map();
 constexpr float kLiveMaxWindowS = 2.0f;
 kc::LiveIrParams live_params(const Params& p, float fs);
 int live_fade_blocks(const Params& p, float fs, int block);
-// Canvas edits: 50 ms linear crossfade (as in v0.2).
+// Canvas edits: 15 ms linear crossfade (50 ms before v0.8).
 int canvas_fade_blocks(float fs, int block);
 
 // Effective tempo, spacing and layout for a build.

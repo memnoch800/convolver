@@ -67,6 +67,13 @@ public:
     std::atomic<float> in_peak{0.0f}, out_peak{0.0f}, side_peak{0.0f};
     std::atomic<int> xruns{0};
 
+    // Round-trip latency measurement: clicks go to the output, and the
+    // input (the selected channel, through a loopback cable or a mic) is
+    // watched for them. Output is only the clicks while it runs.
+    void start_measure();
+    bool measuring() const { return meas_state_.load(std::memory_order_acquire) == 1; }
+    std::string measure_text() const;
+
 private:
     static void callback(ma_device* d, void* out, const void* in, ma_uint32 frames);
     void process(float* out, const float* in, ma_uint32 frames);
@@ -87,7 +94,22 @@ private:
     kc::LiveIr live_;
     int B_ = 128;
     static constexpr int kChunk = 256;
+    // Largest FFT stage of the convolver. 512 (stages 512 and up stay at
+    // 512) keeps a response change to ~40 ms (4096: ~250 ms), at more CPU
+    // for very long responses (about 4% of a core at 5.5 s, 7% at 11 s).
+    static constexpr int kMaxStage = 512;
     std::vector<float> xbuf_, ybuf_, dec_buf_;
     int cap_channels_ = 0, play_channels_ = 2;
     std::atomic<float> sample_rate_{48000.0f};
+
+    // Latency measurement (audio thread state, results as atomics).
+    static constexpr int kMeasClicks = 8;
+    bool measure_frame(float x, float& y);
+    std::atomic<int> meas_state_{0};  // 0 off, 1 running, 2 done
+    std::atomic<bool> meas_reset_{false};
+    long meas_clock_ = 0, meas_sent_ = -1, meas_next_ = 0;
+    float meas_floor_ = 0.0f;
+    int meas_got_[kMeasClicks] = {};
+    std::atomic<int> meas_done_{0}, meas_heard_{0}, meas_samples_{0};
+    std::atomic<float> meas_ms_{0.0f};
 };

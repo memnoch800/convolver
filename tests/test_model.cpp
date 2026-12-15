@@ -235,7 +235,7 @@ static void test_state() {
         const kc::LiveIrParams lp = live_params(b.prm, 48000.0f);
         CHECK(lp.window == 12000 && lp.update == 3600 && lp.edge == 120 && lp.mute_on_silence &&
               std::fabs(lp.gate_rms - std::pow(10.0f, -42.0f / 20.0f)) < 1e-7f, "live params");
-        CHECK(live_fade_blocks(b.prm, 48000.0f, 128) == 5 && canvas_fade_blocks(48000.0f, 128) == 19,
+        CHECK(live_fade_blocks(b.prm, 48000.0f, 128) == 5 && canvas_fade_blocks(48000.0f, 128) == 6,
               "fade blocks");
     }
     // Truncated or foreign blobs are refused without touching the model.

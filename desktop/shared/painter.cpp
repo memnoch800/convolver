@@ -392,9 +392,10 @@ void Painter::update(float fs) {
 }
 
 void Painter::post_if_changed(float fs) {
-    const auto now = std::chrono::steady_clock::now();
     const bool changed = force_post_ || posted_rev_ != m_.revision() || m_.prm != posted_prm_;
-    if (changed && auto_apply_ && now - last_post_ > std::chrono::milliseconds(120)) post_now(fs);
+    // Post every change: the worker always takes the newest job, so a fast
+    // drag costs nothing extra and the first stroke is heard at once.
+    if (changed && auto_apply_) post_now(fs);
 }
 
 void Painter::post_now(float fs) {

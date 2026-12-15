@@ -61,7 +61,7 @@ int live_fade_blocks(const Params& p, float fs, int block) {
 }
 
 int canvas_fade_blocks(float fs, int block) {
-    return std::max(1, (int)std::lround(0.05 * fs / block));
+    return std::max(1, (int)std::lround(0.015 * fs / block));
 }
 
 float effective_bpm(const Params& p, float host_bpm) {

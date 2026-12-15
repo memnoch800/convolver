@@ -1,5 +1,7 @@
 #include "kc_plugin.h"
 
+#include "../core/denormals.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -151,6 +153,10 @@ void KspacePlugin::push_midi(ProcessData& data) {
             } else {
                 continue;
             }
+            // The sidechain for this block is pushed after this, so the
+            // event's sample is at the ring position now plus its offset.
+            m.stamped = true;
+            m.live_pos = live_.position() + (unsigned)std::max(0, (int)e.sampleOffset);
             q.push(m);
         }
     }
@@ -240,10 +246,10 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
         if (state) {
             const int maxIr = 1 << 19;
             const int maxWin = (int)std::ceil(kcui::kLiveMaxWindowS * fs_.load());
-            mem_.assign(kc::ZlConvolver::bytes_needed(kBlock, maxIr) + (std::size_t)maxWin * 4 * 5 + (1 << 20), 0);
+            mem_.assign(kc::ZlConvolver::bytes_needed(kBlock, maxIr, kMaxStage) + (std::size_t)maxWin * 4 * 5 + (1 << 20), 0);
             arena_.reset(mem_.data(), mem_.size());
             const int fade = kcui::canvas_fade_blocks(fs_.load(), kBlock);
-            sw_.init(arena_, kBlock, maxIr, fade);
+            sw_.init(arena_, kBlock, maxIr, fade, kMaxStage);
             live_.init(arena_, maxWin);
             const std::vector<float> ir = painter_->worker().last_ir();
             if (!ir.empty() && painter_->worker().last_fs() == (int)fs_.load()) {
@@ -280,6 +286,7 @@ void KspacePlugin::apply_param(ParamID id, double n) {
 }
 
 tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
+    kc::ScopedFlushDenormals ftz;  // no denormal slowdowns in reverb tails
     if (data.inputParameterChanges) {
         const int32 n = data.inputParameterChanges->getParameterCount();
         for (int32 i = 0; i < n; ++i) {

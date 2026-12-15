@@ -1,8 +1,9 @@
 // live_runner.h - runs live mode ("convolve with another sound") for a host.
 //
 // The host's audio path pushes the second signal (sidechain) into a
-// kc::LiveIr. LiveRunner's thread wakes every few milliseconds while live
-// mode is on and calls the host's tick, which takes the host's DSP lock and
+// kc::LiveIr. LiveRunner's thread wakes every millisecond while live mode
+// is on (a grab is seen at once) and, every few milliseconds or on a grab,
+// calls the host's tick, which takes the host's DSP lock and
 // calls step() with its LiveIr and convolver (an IrTarget). step() sets the live
 // crossfade (length and shape) and lets LiveIr load a new snapshot when one
 // is due. Canvas responses use canvas_fade() before their own try_load.
@@ -44,9 +45,20 @@ public:
 
     // Performance controls (any thread, lock-free).
     // grab(): take a snapshot at the next tick, even while frozen.
+    // grab_at(pos): the same, ending at LiveIr ring position pos (the
+    // position when the MIDI message arrived), so the snapshot is the audio
+    // up to that moment.
     // freeze: keep the current snapshot (no updates) until released.
     // rate: playback rate of later snapshots (see LiveIrParams::rate).
-    void grab() { grab_.store(true, std::memory_order_release); }
+    void grab() {
+        grab_has_pos_.store(false, std::memory_order_relaxed);
+        grab_.store(true, std::memory_order_release);
+    }
+    void grab_at(unsigned pos) {
+        grab_pos_.store(pos, std::memory_order_relaxed);
+        grab_has_pos_.store(true, std::memory_order_relaxed);
+        grab_.store(true, std::memory_order_release);
+    }
     void set_freeze(bool on) { freeze_.store(on, std::memory_order_release); }
     bool frozen() const { return freeze_.load(std::memory_order_acquire); }
     void set_rate(float r) { rate_.store(r, std::memory_order_relaxed); }
@@ -70,7 +82,8 @@ private:
     Params prm_;
     std::atomic<bool> on_{false};
     std::atomic<int> source_{0};
-    std::atomic<bool> grab_{false}, freeze_{false};
+    std::atomic<bool> grab_{false}, freeze_{false}, grab_has_pos_{false};
+    std::atomic<unsigned> grab_pos_{0};
     std::atomic<float> rate_{1.0f};
     bool pending_grab_ = false;  // runner thread only
     std::atomic<int> status_{-1}, loads_{0};

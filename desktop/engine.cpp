@@ -1,5 +1,9 @@
 #include "engine.h"
 
+#include "../core/denormals.h"
+
+#include <algorithm>
+
 #include <cmath>
 #include <cstring>
 
@@ -47,6 +51,12 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     dc.sampleRate = 0;        // native
     dc.periodSizeInFrames = (ma_uint32)B_;
     dc.performanceProfile = ma_performance_profile_low_latency;
+    // WASAPI: low-latency shared mode (IAudioClient3) is refused while
+    // Windows converts the sample rate, so let miniaudio do any conversion
+    // (none at the native rate used here); and run the audio thread with
+    // the MMCSS "Pro Audio" priority.
+    dc.wasapi.noAutoConvertSRC = MA_TRUE;
+    dc.wasapi.usage = ma_wasapi_usage_pro_audio;
     dc.dataCallback = &Engine::callback;
     dc.pUserData = this;
     if (c.playback_index >= 0 && c.playback_index < (int)playback_.size())
@@ -90,12 +100,12 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     // The convolver's block is fixed (64): it sets only CPU cost, never
     // latency; the device period alone sets the latency.
     const int maxWin = (int)std::ceil(c.max_live_window_s * dev_.sampleRate);
-    std::size_t bytes = kc::ZlConvolver::bytes_needed(kConvBlock, c.max_ir_samples) + (std::size_t)maxWin * 4 * 5 +
+    std::size_t bytes = kc::ZlConvolver::bytes_needed(kConvBlock, c.max_ir_samples, kMaxStage) + (std::size_t)maxWin * 4 * 5 +
                         (1 << 20);
     mem_.assign(bytes, 0);
     arena_.reset(mem_.data(), mem_.size());
     const int fade_blocks = (int)std::lround(0.05 * dev_.sampleRate / kConvBlock);
-    if (!sw_.init(arena_, kConvBlock, c.max_ir_samples, fade_blocks < 1 ? 1 : fade_blocks)) {
+    if (!sw_.init(arena_, kConvBlock, c.max_ir_samples, fade_blocks < 1 ? 1 : fade_blocks, kMaxStage)) {
         error_ = "out of memory for the convolver";
         stop();
         return false;
@@ -143,12 +153,88 @@ bool Engine::try_load_ir(const float* h, int len) {
     return sw_.try_load(h, len);
 }
 
+// One frame of the latency measurement: x = input, y = output (replaced).
+// A one-sample click every 0.3 s; the first input sample above the
+// threshold (3 x the input peak heard before the click, at least 0.01)
+// within 0.5 s gives the round trip in samples.
+bool Engine::measure_frame(float x, float& y) {
+    const long fs = (long)sample_rate_.load(std::memory_order_relaxed);
+    if (meas_reset_) {
+        meas_reset_ = false;
+        meas_clock_ = 0;
+        meas_sent_ = -1;
+        meas_next_ = fs / 4;
+        meas_floor_ = 0.0f;
+        meas_done_.store(0);
+        meas_heard_.store(0);
+    }
+    y = 0.0f;
+    const float ax = std::fabs(x);
+    if (meas_sent_ < 0) {
+        meas_floor_ = std::fmax(meas_floor_, ax);
+        if (meas_clock_ >= meas_next_) {
+            y = 0.5f;
+            meas_sent_ = meas_clock_;
+        }
+    } else if (meas_clock_ > meas_sent_) {
+        const float thr = std::fmax(0.01f, 3.0f * meas_floor_);
+        const long age = meas_clock_ - meas_sent_;
+        if (ax > thr || age > fs / 2) {
+            const int k = meas_done_.load(std::memory_order_relaxed);
+            if (ax > thr) {
+                meas_got_[meas_heard_.load(std::memory_order_relaxed)] = (int)age;
+                meas_heard_.fetch_add(1);
+            }
+            meas_done_.store(k + 1);
+            meas_sent_ = -1;
+            meas_floor_ = 0.0f;
+            meas_next_ = meas_clock_ + fs * 3 / 10;
+            if (k + 1 >= kMeasClicks) {
+                const int h = meas_heard_.load();
+                if (h > 0) {
+                    std::sort(meas_got_, meas_got_ + h);
+                    meas_samples_.store(meas_got_[h / 2]);
+                    meas_ms_.store(1000.0f * (float)meas_got_[h / 2] / (float)fs);
+                }
+                meas_state_.store(2, std::memory_order_release);
+            }
+        }
+    }
+    ++meas_clock_;
+    return true;
+}
+
+void Engine::start_measure() {
+    meas_state_.store(0, std::memory_order_release);
+    meas_reset_ = true;
+    meas_state_.store(1, std::memory_order_release);
+}
+
+std::string Engine::measure_text() const {
+    const int st = meas_state_.load(std::memory_order_acquire);
+    if (st == 0) return "";
+    char b[160];
+    if (st == 1) {
+        std::snprintf(b, sizeof b, "measuring... click %d of %d", meas_done_.load(), kMeasClicks);
+    } else if (meas_heard_.load() == 0) {
+        std::snprintf(b, sizeof b, "no click heard: connect an output to the input (cable), or put a mic by the "
+                                   "speaker, and turn the level up");
+    } else {
+        std::snprintf(b, sizeof b, "round trip %.2f ms (%d samples), %d of %d clicks heard", meas_ms_.load(),
+                      meas_samples_.load(), meas_heard_.load(), kMeasClicks);
+    }
+    return b;
+}
+
 std::string Engine::status() const {
     if (!running_) return "stopped";
     char buf[256];
-    std::snprintf(buf, sizeof buf, "%s | %u Hz | period %d (%.1f ms), convolver adds 0 | %s",
-                  cfg_.use_file ? "file input" : "interface input", dev_.sampleRate, B_,
-                  1000.0 * B_ / dev_.sampleRate,
+    const double fs = dev_.sampleRate > 0 ? (double)dev_.sampleRate : 48000.0;
+    const unsigned op = dev_.playback.internalPeriodSizeInFrames, on = dev_.playback.internalPeriods;
+    const unsigned ip = cap_channels_ > 0 ? dev_.capture.internalPeriodSizeInFrames : 0;
+    std::snprintf(buf, sizeof buf, "%s | %u Hz | asked %d, got out %u x %u (%.1f ms), in %u (%.1f ms) | %s",
+                  cfg_.use_file ? "file input" : "interface input", dev_.sampleRate, B_, op, on,
+                  1000.0 * op / fs, ip, 1000.0 * ip / fs,
                   dev_.playback.shareMode == ma_share_mode_exclusive ? "exclusive"
                                                                               : "shared");
     return buf;
@@ -161,6 +247,7 @@ void Engine::callback(ma_device* d, void* out, const void* in, ma_uint32 frames)
 // In chunks of up to kChunk frames: gather the mono input, convolve it with
 // no added latency, mix and write the output.
 void Engine::process(float* out, const float* in, ma_uint32 frames) {
+    kc::ScopedFlushDenormals ftz;  // no denormal slowdowns in reverb tails
     const float ig = in_gain.load(std::memory_order_relaxed);
     const float wg = wet.load(std::memory_order_relaxed);
     const float dg = dry.load(std::memory_order_relaxed);
@@ -219,8 +306,10 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
             xbuf_[j] = x;
         }
         sw_.process(xbuf_.data(), ybuf_.data(), n);
+        const bool meas = meas_state_.load(std::memory_order_acquire) == 1 && in && cap_channels_ > 0 && !cfg_.use_file;
         for (int j = 0; j < n; ++j) {
             float y = og * (byp ? xbuf_[j] : (wg * ybuf_[j] + dg * xbuf_[j]));
+            if (meas) measure_frame(xbuf_[j], y);
             if (y > 1.0f) y = 1.0f;
             if (y < -1.0f) y = -1.0f;
             opk = std::fmax(opk, std::fabs(y));

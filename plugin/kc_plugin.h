@@ -83,6 +83,10 @@ public:
     // Convolver block: CPU cost only (ZlConvolver adds no latency).
     static constexpr int kBlock = 64;
     static constexpr int kChunk = 256;
+    // Largest FFT stage of the convolver. 512 (stages 512 and up stay at
+    // 512) keeps a response change to ~40 ms (4096: ~250 ms), at more CPU
+    // for very long responses (about 4% of a core at 5.5 s, 7% at 11 s).
+    static constexpr int kMaxStage = 512;
 
 private:
     bool sink(const float* h, int n);

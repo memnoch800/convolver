@@ -86,7 +86,12 @@ int main() {
         midi.close();
         midi_idx = idx;
         if (idx < 0) return;
-        if (!midi.open(idx, [&](const kcui::MidiMsg& m) {
+        if (!midi.open(idx, [&](const kcui::MidiMsg& msg) {
+                // Stamp with the live ring position on arrival, so a grab
+                // takes the sound up to this moment.
+                kcui::MidiMsg m = msg;
+                m.stamped = true;
+                m.live_pos = eng.live_ir().position();
                 painter.midi_queue().push(m);
             })) {
             midi_msg = midi.error();
@@ -216,6 +221,21 @@ int main() {
                 }
                 if (!midi_msg.empty()) ImGui::TextDisabled("%s", midi_msg.c_str());
                 ImGui::TextWrapped("%s", eng.status().c_str());
+                {
+                    const bool can = eng.running() && !eng.config().use_file && !eng.measuring();
+                    ImGui::BeginDisabled(!can);
+                    if (ImGui::Button("Measure latency (loopback)")) eng.start_measure();
+                    ImGui::EndDisabled();
+                    ImGui::SetItemTooltip("Sends 8 clicks to the output and listens on the input. Connect an output "
+                                          "to the input with a cable (or hold a mic to the speaker), turn monitoring "
+                                          "and speakers down first. Gives the full round trip: converters, driver "
+                                          "buffers and this app. Needs interface input, not file input.");
+                    const std::string mt = eng.measure_text();
+                    if (!mt.empty()) {
+                        ImGui::SameLine();
+                        ImGui::TextWrapped("%s", mt.c_str());
+                    }
+                }
                 if (!audio_msg.empty()) ImGui::TextWrapped("%s", audio_msg.c_str());
                 ImGui::ProgressBar(std::min(1.0f, eng.in_peak.load()), ImVec2(ImGui::CalcItemWidth(), 0), "");
                 ImGui::SameLine();

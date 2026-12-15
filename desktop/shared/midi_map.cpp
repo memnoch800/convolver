@@ -388,12 +388,12 @@ void MidiMapper::trigger(int a, CanvasModel& m, const MidiHost& h) {
             break;
         case kActGrabLatch:
             latch = !latch;
-            if (latch && h.live) h.live->grab();
+            if (latch) grab(h);
             update_freeze(h);
             last_action = latch ? "grabbed and frozen" : "following again";
             break;
         case kActGrab:
-            if (h.live) h.live->grab();
+            grab(h);
             last_action = "grab";
             break;
         case kActUndo: last_action = m.undo() ? "undo" : "nothing to undo"; break;
@@ -439,7 +439,7 @@ void MidiMapper::keys(int i, const MidiBinding& b, const Ev& e, CanvasModel& m, 
             last_note_ = note;
             root_ = (int)std::lround(b.lo);
             live_rate(h);
-            if (h.live) h.live->grab();
+            grab(h);
             std::snprintf(buf, sizeof buf, "grab at %+d semitones", note - root_);
             last_action = buf;
         } else {
@@ -654,7 +654,14 @@ std::string MidiMapper::apply(const Ev& e, CanvasModel& m, const MidiHost& h) {
     return out.empty() ? "mapped" : out;
 }
 
+void MidiMapper::grab(const MidiHost& h) {
+    if (!h.live) return;
+    if (cur_.stamped) h.live->grab_at(cur_.live_pos);
+    else h.live->grab();
+}
+
 void MidiMapper::handle(const MidiMsg& msg, CanvasModel& m, const MidiHost& h) {
+    cur_ = msg;
     grow(m.midi.b.size());
     ++received;
     Ev e{-1, 0, msg.status & 15, 0.0f};
