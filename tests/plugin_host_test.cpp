@@ -103,7 +103,7 @@ int main(){
     for(size_t t=0;t<ir.size();t++) if(ir[t]!=0.0f){ tempo_at=(int)t; break; } }
   printf("host tempo 100 BPM, 1/16 cells: echo at %d (expected %d)\n", tempo_at, 16*7200);
   // Live mode: the sidechain bus becomes the impulse response.
-  bool live_ok=false;
+  bool live_ok=false, inst_ok=false;
   { auto& m = p->painter().model();
     m.prm.live_on=true; m.prm.live_source=0; m.prm.live_window_ms=50.0f; m.prm.live_update_ms=60.0f;
     m.prm.live_fade_ms=10.0f; m.prm.live_edge_ms=1.0f; m.prm.live_gate_db=-60.0f; m.prm.live_mute=false;
@@ -148,6 +148,39 @@ int main(){
     live_ok = loads_noise>=3 && loads_held>=loads_noise && st_hold==kc::LiveIr::kSilentHold &&
               hs.size()==2400 && e2/pk2<1e-5 && loads_after==loads_held && tail_pk<1e-6 && tl==canvas_len;
   }
+  // Response time, in (simulated) real time: 64-sample host buffers every
+  // 1.33 ms, main input constant, sidechain silent (muted response), then
+  // one click: how long until the output turns on. Normal live mode vs
+  // instant mode.
+  int delay_normal=-1, delay_instant=-1; long inst_loads=0;
+  for(int mode=0; mode<2; mode++){
+    auto& m = p->painter().model();
+    m.prm.live_on=true; m.prm.live_source=0; m.prm.live_window_ms=50.0f; m.prm.live_update_ms=30.0f;
+    m.prm.live_fade_ms=15.0f; m.prm.live_edge_ms=0.0f; m.prm.live_gate_db=-60.0f; m.prm.live_mute=true;
+    m.prm.live_instant=(mode==1); m.prm.live_instant_blocks=2;
+    p->painter().post_now(48000.0f);
+    const int HB=64; std::vector<float> ml(HB,0.5f),mr(HB,0.5f),sl(HB),sr2(HB),ol(HB),or_(HB);
+    auto t=std::chrono::steady_clock::now();
+    int first=-1, click=-1; float before=0.0f; const int start_click=48000/2+21;
+    for(int k=0;k<48000/HB && first<0;k++){
+      for(int i=0;i<HB;i++){ const int n=k*HB+i; sl[i]=sr2[i]=(n==start_click)?1.0f:0.0f; if(n==start_click) click=n; }
+      float* in[2]={ml.data(),mr.data()}; float* sc[2]={sl.data(),sr2.data()}; float* out[2]={ol.data(),or_.data()};
+      AudioBusBuffers ibs[2]{}; ibs[0].numChannels=2; ibs[0].channelBuffers32=in; ibs[1].numChannels=2; ibs[1].channelBuffers32=sc;
+      AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
+      ProcessData pd; pd.numSamples=HB; pd.numInputs=2; pd.inputs=ibs; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32;
+      p->process(pd);
+      for(int i=0;i<HB;i++){ const int n=k*HB+i;
+        if(click<0 && n>start_click-2000) before=std::fmax(before,std::fabs(ol[i]));
+        if(click>=0 && n>=click && first<0 && std::fabs(ol[i])>1e-3f) first=n; }
+      t+=std::chrono::microseconds(1333); std::this_thread::sleep_until(t);
+    }
+    const int dly = first<0 ? -1 : first-click;
+    if(mode==0) delay_normal=dly; else { delay_instant=dly; inst_loads=p->live_runner().status(); }
+    printf("live response (%s): sidechain click heard after %d samples (%.1f ms); silent before %d\n",
+           mode==0?"normal, update 30 ms, fade 15 ms":"instant, every 2 blocks", dly, dly/48.0, (int)(before==0.0f));
+  }
+  { auto& m = p->painter().model(); m.prm.live_on=false; m.prm.live_instant=false; p->painter().post_now(48000.0f); }
+  inst_ok = delay_instant>=0 && delay_instant<=3*32+64 && inst_loads==kc::LiveIr::kLoaded && (delay_normal<0 || delay_instant<delay_normal);
   // MIDI control through VST3 MIDI (KeyStep 37 canvas preset): a note event and mapped CC parameters.
   bool ks_ok=false;
   { auto& m = p->painter().model();
@@ -176,6 +209,6 @@ int main(){
     ks_ok = mapped && note && m.prm.decay_s==10.0f && std::fabs(wet-2.0*32.0/127.0)<1e-6 && p->painter().midi_mapper().cursor_x==0 && p->painter().midi_mapper().received>=3;
   }
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
-  printf("flags: conv %d silence %d state %d tempo %d live %d midi %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)ks_ok);
-  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && ks_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
+  printf("flags: conv %d silence %d state %d tempo %d live %d instant %d midi %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)inst_ok, (int)ks_ok);
+  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
 }

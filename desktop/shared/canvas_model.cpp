@@ -22,6 +22,7 @@ bool Params::operator==(const Params& o) const {
            live_window_ms == o.live_window_ms && live_update_ms == o.live_update_ms &&
            live_fade_ms == o.live_fade_ms && live_equal_power == o.live_equal_power &&
            live_edge_ms == o.live_edge_ms && live_gate_db == o.live_gate_db && live_mute == o.live_mute &&
+           live_instant == o.live_instant && live_instant_blocks == o.live_instant_blocks &&
            midi_on == o.midi_on;
 }
 
@@ -784,7 +785,7 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     out.clear();
     Writer w{out};
     w.put(std::uint32_t(0x3156434B));  // "KCV1"
-    w.put(std::uint32_t(5));
+    w.put(std::uint32_t(6));
     const Params& p = prm;
     w.put(p.mapping); w.put(p.max_len_s); w.put(p.decay_s); w.put(p.predelay_ms);
     w.put(p.spec_duration_s); w.put(p.spec_fmin); w.put(p.spec_fmax);
@@ -811,17 +812,20 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     for (float v : cv.paint.re) w.put(v);
     for (float v : cv.paint.im) w.put(v);
     w.put(cv.peak);
+    // version 6 fields (after the canvas)
+    w.put(std::uint8_t(p.live_instant)); w.put(p.live_instant_blocks);
 }
 
 // Version 1: "KCV1", 1, v1 Params fields, n, re[n], im[n], peak (one layer,
 // read as the background). Version 2 adds the spacing/tempo/layer fields
 // after the v1 fields and stores background then paint. Version 3 adds the
 // live (sidechain) fields after the v2 ones; version 4 the KeyStep fields;
-// version 5 replaces those with MIDI on/off and the MIDI mapping.
+// version 5 replaces those with MIDI on/off and the MIDI mapping; version 6
+// adds the instant live mode fields at the end.
 bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
     Reader r{data, size};
     std::uint32_t magic = 0, ver = 0, n = 0;
-    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 5) return false;
+    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 6) return false;
     Params p;
     std::uint8_t b1 = 0, b2 = 0;
     bool ok = r.get(p.mapping) && r.get(p.max_len_s) && r.get(p.decay_s) && r.get(p.predelay_ms) &&
@@ -880,6 +884,12 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
         for (auto& v : c.paint.im) if (!r.get(v)) return false;
     }
     if (!r.get(c.peak)) return false;
+    if (ver >= 6) {
+        std::uint8_t in = 0;
+        if (!r.get(in) || !r.get(p.live_instant_blocks)) return false;
+        p.live_instant = in != 0;
+        if (p.live_instant_blocks < 2) p.live_instant_blocks = 2;
+    }
     end_stroke();
     prm = p;
     midi = mm;

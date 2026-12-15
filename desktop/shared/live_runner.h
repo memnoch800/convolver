@@ -8,6 +8,13 @@
 // crossfade (length and shape) and lets LiveIr load a new snapshot when one
 // is due. Canvas responses use canvas_fade() before their own try_load.
 //
+// Instant mode (Params::live_instant, hosts that support it): the audio
+// thread runs live mode itself (kc::InstantLive). step() then only
+// publishes the settings for it (instant_params(), lock-free) and does not
+// touch the LiveIr; the audio thread takes grabs with take_grab() and
+// reports with report(); offer_snapshot() / set_snapshot() hand a copy of
+// the response to the UI.
+//
 // While live mode is on, the host drops canvas responses (sink returns true
 // without loading). When it is turned off, the runner calls off(), where the
 // host asks the IR worker to resend the canvas response.
@@ -35,6 +42,7 @@ public:
     // Any thread: take the live settings from the parameters.
     void configure(const Params& p);
     bool enabled() const { return on_.load(std::memory_order_acquire); }
+    bool instant() const { return instant_.load(std::memory_order_acquire); }
     // Params::live_source, for the audio path (lock-free).
     int source() const { return source_.load(std::memory_order_relaxed); }
 
@@ -64,6 +72,23 @@ public:
     void set_rate(float r) { rate_.store(r, std::memory_order_relaxed); }
     float rate() const { return rate_.load(std::memory_order_relaxed); }
 
+    // Instant mode, audio thread (lock-free). instant_params: false until
+    // step() has published them (or the mode is off).
+    bool instant_params(kc::LiveIrParams& lp, int& every) const;
+    bool take_grab(unsigned& pos, bool& has_pos) {
+        if (!grab_.exchange(false, std::memory_order_acq_rel)) return false;
+        has_pos = grab_has_pos_.load(std::memory_order_relaxed);
+        pos = grab_pos_.load(std::memory_order_relaxed);
+        return true;
+    }
+    void report(int result, float rms, int loads) {
+        status_.store(result, std::memory_order_relaxed);
+        rms_.store(rms, std::memory_order_relaxed);
+        loads_.store(loads, std::memory_order_relaxed);
+    }
+    // Any thread but the audio one: the response to show.
+    void set_snapshot(const float* h, int n, int fs);
+
     // Status for the UI.
     int status() const { return status_.load(); }   // last LiveIr result, -1 before the first
     int loads() const { return loads_.load(); }     // snapshots loaded so far
@@ -80,7 +105,11 @@ private:
     std::condition_variable cv_;
     bool quit_ = false;
     Params prm_;
-    std::atomic<bool> on_{false};
+    std::atomic<bool> on_{false}, instant_{false};
+    // Published for instant mode (step(), read by the audio thread).
+    std::atomic<bool> ip_valid_{false}, ip_mute_{false}, ip_norm_{true};
+    std::atomic<int> ip_window_{0}, ip_edge_{0}, ip_every_{2};
+    std::atomic<float> ip_gate_{0.0f};
     std::atomic<int> source_{0};
     std::atomic<bool> grab_{false}, freeze_{false}, grab_has_pos_{false};
     std::atomic<unsigned> grab_pos_{0};

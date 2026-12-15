@@ -54,6 +54,9 @@ struct Params {
     float live_edge_ms = 5.0f;     // raised-cosine edges of the window
     float live_gate_db = -60.0f;   // window RMS below this (dBFS) is silence
     bool live_mute = false;        // on silence: mute (else hold the last response)
+    bool live_instant = false;     // plugin: run live mode in the audio thread (new
+                                   // snapshot every live_instant_blocks blocks)
+    int live_instant_blocks = 2;   // >= 2
     // v5: MIDI control on/off (the mapping itself is CanvasModel::midi).
     bool midi_on = false;
     bool operator==(const Params& o) const;

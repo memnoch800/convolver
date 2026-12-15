@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include "../core/instant_live.h"
 #include "../core/zl_dual.h"
 #include "../core/live_ir.h"
 #include "../desktop/shared/painter.h"
@@ -80,8 +81,10 @@ public:
     void edit_param(ParamID id, double plain, int phase);  // phase: 0 begin, 1 perform, 2 end
     double param_plain(ParamID id);
 
-    // Convolver block: CPU cost only (ZlConvolver adds no latency).
-    static constexpr int kBlock = 64;
+    // Convolver block: no latency either way (ZlConvolver); 32 spreads the
+    // work evenly over small host buffers and makes instant live mode
+    // follow within ~1 ms, at more CPU than 64.
+    static constexpr int kBlock = 32;
     static constexpr int kChunk = 256;
     // Responses up to this long use the fast layout (a change is fully in
     // within ~40 ms), longer ones the cheap layout (see core/zl_dual.h).
@@ -110,7 +113,20 @@ private:
     kc::Arena arena_;
     kc::ZlDual sw_;
     kc::LiveIr live_;
-    std::vector<float> xbuf_, ybuf_, dry_l_, dry_r_;
+    kc::InstantLive instant_;
+    std::vector<float> xbuf_, ybuf_, ibuf_, sbuf_, dry_l_, dry_r_;
+    // Instant live mode (audio thread): crossfade between the normal path
+    // (sw_) and instant_ when the mode changes, 0 = normal, 1 = instant.
+    float mode_g_ = 0.0f;
+    bool inst_running_ = false;
+    // Whoever polls the LiveIr holds this (the live thread in normal mode,
+    // the audio thread in instant mode; the audio thread never waits).
+    std::atomic<bool> live_lock_{false};
+    // Instant mode: the audio thread copies the response here for the UI
+    // (0 free, 1 full); the live thread passes it on.
+    std::vector<float> disp_;
+    std::atomic<int> disp_state_{0}, disp_len_{0};
+    long disp_clock_ = 0;
 
     std::atomic<float> wet_{1.0f}, dry_{0.0f}, out_{0.7f};
     std::atomic<bool> bypass_{false};

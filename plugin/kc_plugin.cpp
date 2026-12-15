@@ -69,6 +69,7 @@ tresult PLUGIN_API KspacePlugin::initialize(FUnknown* context) {
                                                  [this] { painter_->worker().resend(); });
     painter_->set_live(runner_.get(), {"Sidechain bus", "Right input (main uses left)"},
                        [this] { return side_peak_.load(); });
+    painter_->set_instant_block(kBlock);  // offer instant live mode
     // MIDI control sets wet / dry: as host edits while the editor is open
     // (UI thread), quietly while it is closed (control thread).
     painter_->set_mix_handler([this](int which, float v) {
@@ -216,7 +217,17 @@ void KspacePlugin::push_midi(ProcessData& data) {
 void KspacePlugin::live_tick(kcui::LiveRunner& r) {
     std::lock_guard<std::mutex> l(dsp_mu_);
     if (!active_) return;
+    if (r.instant()) {
+        r.step(live_, sw_, fs_.load(), kBlock);  // publishes the settings only
+        if (disp_state_.load(std::memory_order_acquire) == 1) {
+            r.set_snapshot(disp_.data(), disp_len_.load(std::memory_order_relaxed), (int)fs_.load());
+            disp_state_.store(0, std::memory_order_release);
+        }
+        return;
+    }
+    if (live_lock_.exchange(true, std::memory_order_acquire)) return;  // audio thread polling
     const int res = r.step(live_, sw_, fs_.load(), kBlock);
+    live_lock_.store(false, std::memory_order_release);
     if (res == kc::LiveIr::kLoaded || res == kc::LiveIr::kSilentMuted) ir_len_ = live_.last_len();
 }
 
@@ -248,11 +259,18 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
             const int maxWin = (int)std::ceil(kcui::kLiveMaxWindowS * fs_.load());
             // Live snapshots (up to maxWin) always fit the fast layout.
             const int split = std::min(maxIr, std::max(maxWin, (int)std::ceil(kSplitSeconds * fs_.load())));
-            mem_.assign(kc::ZlDual::bytes_needed(kBlock, maxIr, split, kChunk) + (std::size_t)maxWin * 4 * 5 + (1 << 20), 0);
+            mem_.assign(kc::ZlDual::bytes_needed(kBlock, maxIr, split, kChunk) +
+                            kc::InstantLive::bytes_needed(kBlock, maxWin) + (std::size_t)maxWin * 4 * 5 + (1 << 20),
+                        0);
             arena_.reset(mem_.data(), mem_.size());
             const int fade = kcui::canvas_fade_blocks(fs_.load(), kBlock);
             sw_.init(arena_, kBlock, maxIr, split, fade, kChunk);
             live_.init(arena_, maxWin);
+            instant_.init(arena_, kBlock, maxWin);
+            inst_running_ = false;
+            mode_g_ = 0.0f;
+            disp_.assign((std::size_t)maxWin, 0.0f);
+            disp_state_ = 0;
             const std::vector<float> ir = painter_->worker().last_ir();
             if (!ir.empty() && painter_->worker().last_fs() == (int)fs_.load()) {
                 sw_.try_load(ir.data(), (int)ir.size());
@@ -265,6 +283,8 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
             }
             xbuf_.assign(kChunk, 0.0f);
             ybuf_.assign(kChunk, 0.0f);
+            ibuf_.assign(kChunk, 0.0f);
+            sbuf_.assign(kChunk, 0.0f);
             dry_l_.assign(kChunk, 0.0f);
             dry_r_.assign(kChunk, 0.0f);
             active_ = true;
@@ -333,6 +353,27 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
     const bool byp = bypass_.load();
     float ipk = 0.0f, opk = 0.0f;
     bool nz_l = false, nz_r = false;
+    // Instant live mode: settings from the live thread (lock-free).
+    kc::LiveIrParams ilp;
+    int every = 2;
+    const bool inst = live && runner_->instant_params(ilp, every);
+    bool polling = false;
+    if (inst) {
+        if (!inst_running_) {
+            instant_.reset_state();
+            inst_running_ = true;
+        }
+        instant_.configure(ilp, every);
+        instant_.set_freeze(runner_->frozen());
+        unsigned gpos = 0;
+        bool gat = false;
+        if (runner_->take_grab(gpos, gat)) {
+            if (gat) instant_.grab_at(gpos);
+            else instant_.grab();
+        }
+        polling = !live_lock_.exchange(true, std::memory_order_acquire);
+    }
+    const float mstep = 1.0f / std::max(1.0f, 0.01f * fs_.load());  // 10 ms between modes
 
     // In chunks: gather, convolve (no added latency), mix.
     for (int32 f0 = 0; f0 < data.numSamples; f0 += kChunk) {
@@ -352,7 +393,7 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
                     sx /= (float)nside;
                 }
                 spk = std::max(spk, std::fabs(sx));
-                live_.push1(sx);
+                sbuf_[j] = sx;
             }
             const float x = 0.5f * (l + r);
             ipk = std::max(ipk, std::fabs(x));
@@ -360,15 +401,42 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
             dry_l_[j] = l;
             dry_r_[j] = r;
         }
+        if (live && !inst) live_.push(sbuf_.data(), n);  // normal live mode: the live thread polls
         sw_.process(xbuf_.data(), ybuf_.data(), n);
+        // Instant mode: the audio thread pushes the sidechain block by block
+        // and takes the snapshots itself. While fading out of it, the
+        // instant convolver plays on without new snapshots.
+        const bool run_inst = inst || (inst_running_ && mode_g_ > 0.0f);
+        if (run_inst) instant_.process(live_, xbuf_.data(), inst ? sbuf_.data() : nullptr, ibuf_.data(), n,
+                                       inst && polling);
         for (int j = 0; j < n; ++j) {
-            const float yl = og * (byp ? dry_l_[j] : wg * ybuf_[j] + dg * dry_l_[j]);
-            const float yr = og * (byp ? dry_r_[j] : wg * ybuf_[j] + dg * dry_r_[j]);
+            float wet = ybuf_[j];
+            if (run_inst) {
+                mode_g_ = inst ? std::min(1.0f, mode_g_ + mstep) : std::max(0.0f, mode_g_ - mstep);
+                wet += mode_g_ * (ibuf_[j] - ybuf_[j]);
+            }
+            const float yl = og * (byp ? dry_l_[j] : wg * wet + dg * dry_l_[j]);
+            const float yr = og * (byp ? dry_r_[j] : wg * wet + dg * dry_r_[j]);
             opk = std::max(opk, std::max(std::fabs(yl), std::fabs(yr)));
             nz_l = nz_l || yl != 0.0f;
             nz_r = nz_r || yr != 0.0f;
             if (nout > 0) out[0][f0 + j] = yl;
             if (nout > 1) out[1][f0 + j] = yr;
+        }
+    }
+    if (polling) live_lock_.store(false, std::memory_order_release);
+    if (!inst && mode_g_ <= 0.0f) inst_running_ = false;
+    if (inst) {
+        runner_->report(instant_.last_result(), live_.last_rms(), (int)instant_.loads());
+        if (live_.last_len() > 0) ir_len_ = live_.last_len();
+        // Now and then, a copy of the response for the UI.
+        disp_clock_ += data.numSamples;
+        if (disp_clock_ >= (long)(0.1f * fs_.load()) && disp_state_.load(std::memory_order_acquire) == 0) {
+            const int len = std::min((int)disp_.size(), live_.last_len());
+            std::copy(live_.last_ir(), live_.last_ir() + len, disp_.begin());
+            disp_len_.store(len, std::memory_order_relaxed);
+            disp_state_.store(1, std::memory_order_release);
+            disp_clock_ = 0;
         }
     }
     // Tell the host which output channels are exactly silent (input silent

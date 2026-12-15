@@ -1177,6 +1177,35 @@ void Painter::draw_live_panel(float fs) {
     ImGui::SliderFloat("Window (ms)", &p.live_window_ms, 10.0f, 1000.0f * kLiveMaxWindowS, "%.0f",
                        ImGuiSliderFlags_Logarithmic);
     ImGui::SetItemTooltip("Length of each snapshot, i.e. of the impulse response.");
+    const bool instant = instant_block_ > 0 && p.live_instant;
+    if (instant_block_ > 0) {
+        ImGui::Checkbox("Instant (follows within ~1 ms)", &p.live_instant);
+        ImGui::SetItemTooltip("Takes a new snapshot every few blocks in the audio thread and hears it "
+                              "in full one block later, instead of every Update ms with a Crossfade. "
+                              "Uses much more CPU (about a fifth of a core for a 2 s window).");
+        if (p.live_instant) {
+            static const int kEvery[4] = {2, 4, 8, 16};
+            int sel = 0;
+            for (int i = 0; i < 4; ++i)
+                if (p.live_instant_blocks >= kEvery[i]) sel = i;
+            char cur[64];
+            std::snprintf(cur, sizeof cur, "every %d blocks (%.2f ms)", kEvery[sel],
+                          1000.0f * kEvery[sel] * instant_block_ / std::max(fs, 1.0f));
+            if (ImGui::BeginCombo("Snapshots", cur)) {
+                for (int i = 0; i < 4; ++i) {
+                    char it[64];
+                    std::snprintf(it, sizeof it, "every %d blocks (%.2f ms)", kEvery[i],
+                                  1000.0f * kEvery[i] * instant_block_ / std::max(fs, 1.0f));
+                    if (ImGui::Selectable(it, sel == i)) p.live_instant_blocks = kEvery[i];
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Fewer blocks: follows faster. More: smoother if you hear a buzz or "
+                                  "zipper texture from the constant updates (each crossfades over all "
+                                  "but one of its blocks).");
+        }
+    }
+    ImGui::BeginDisabled(instant);
     ImGui::SliderFloat("Update (ms)", &p.live_update_ms, 10.0f, 2000.0f, "%.0f",
                        ImGuiSliderFlags_Logarithmic);
     ImGui::SetItemTooltip("Time between snapshots. A new one waits for the running crossfade.");
@@ -1184,6 +1213,7 @@ void Painter::draw_live_panel(float fs) {
                        ImGuiSliderFlags_Logarithmic);
     ImGui::Checkbox("Equal-power crossfade", &p.live_equal_power);
     ImGui::SetItemTooltip("Keeps the level steady between unrelated snapshots (linear dips 3 dB).");
+    ImGui::EndDisabled();
     ImGui::SliderFloat("Edge fade (ms)", &p.live_edge_ms, 0.0f, 50.0f, "%.1f");
     ImGui::SliderFloat("Silence gate (dB)", &p.live_gate_db, -100.0f, -10.0f, "%.0f");
     int mute = p.live_mute ? 1 : 0;
@@ -1193,7 +1223,7 @@ void Painter::draw_live_panel(float fs) {
     ImGui::RadioButton("Mute", &mute, 1);
     p.live_mute = mute == 1;
     const float block_ms = 1000.0f * 128.0f / std::max(fs, 1.0f);
-    if (p.live_update_ms < p.live_fade_ms + block_ms)
+    if (!instant && p.live_update_ms < p.live_fade_ms + block_ms)
         ImGui::TextDisabled("Updates come every %.0f ms (fade + load).", p.live_fade_ms + block_ms);
     if (live_meter_) {
         ImGui::ProgressBar(std::min(1.0f, live_meter_()), ImVec2(ImGui::CalcItemWidth(), 0), "");

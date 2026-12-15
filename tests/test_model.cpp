@@ -162,6 +162,8 @@ static void test_state() {
     b.midi.b.push_back(midi_binding_for(kSrcCC, 21, kActDecay));
     b.midi.b.back().lo = 0.5f; b.midi.b.back().hi = 3.0f;
     b.brush.hard = true;
+    b.prm.live_instant = true;
+    b.prm.live_instant_blocks = 4;
     b.begin_stroke(30, 40, false);
     b.stroke_to(60, 80);
     b.end_stroke();
@@ -170,17 +172,29 @@ static void test_state() {
     CanvasModel c;
     const bool ok2 = c.deserialize(s1.data(), s1.size());
     c.serialize(s2);
-    std::printf("  v5 blob %zu bytes: loaded %d, re-serialised identical %d, mapping kept %d\n", s1.size(),
+    std::printf("  v6 blob %zu bytes: loaded %d, re-serialised identical %d, mapping kept %d\n", s1.size(),
                 (int)ok2, (int)(s1 == s2), (int)(c.midi == b.midi));
     CHECK(ok2 && s1 == s2 && c.prm == b.prm && c.midi == b.midi && c.cv.paint.re == b.cv.paint.re &&
-          c.cv.bg.im == b.cv.bg.im && c.cv.peak == b.cv.peak, "v5 round trip");
+          c.cv.bg.im == b.cv.bg.im && c.cv.peak == b.cv.peak && c.prm.live_instant &&
+          c.prm.live_instant_blocks == 4, "v6 round trip");
+    // A v5 blob (v6 without the 5 instant bytes at the end) loads with
+    // instant mode off.
+    std::vector<std::uint8_t> v5(s1.begin(), s1.end() - 5);
+    v5[4] = 5;
+    {
+        CanvasModel d;
+        const bool ok = d.deserialize(v5.data(), v5.size());
+        std::printf("  v5 blob %zu bytes: loaded %d, instant off %d\n", v5.size(), (int)ok,
+                    (int)(!d.prm.live_instant && d.prm.live_instant_blocks == 2));
+        CHECK(ok && !d.prm.live_instant && d.prm.live_instant_blocks == 2 && d.midi == b.midi, "v5 load");
+    }
     // A v3 blob (v5 without MIDI on + mapping), a v4 blob (v3 + the 21 bytes
     // of v0.5 KeyStep fields) and a v2 blob (v3 without the 27 bytes of live
     // fields) load.
     const std::size_t tail = 4 + 4 * 4 * (std::size_t)(NX * NY) + 4;  // n, 2 layers re/im, peak
     std::vector<std::uint8_t> map_bytes;
     serialize_midi_map(b.midi, map_bytes);
-    std::vector<std::uint8_t> v3(s1);
+    std::vector<std::uint8_t> v3(v5);
     {
         const std::size_t len = 1 + map_bytes.size();
         const std::size_t at = v3.size() - tail - len;

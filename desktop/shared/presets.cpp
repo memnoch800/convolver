@@ -58,6 +58,8 @@ Params fresh(const Params& old) {
     p.live_edge_ms = old.live_edge_ms;
     p.live_gate_db = old.live_gate_db;
     p.live_mute = old.live_mute;
+    p.live_instant = old.live_instant;
+    p.live_instant_blocks = old.live_instant_blocks;
     p.midi_on = old.midi_on;
     return p;
 }

@@ -101,6 +101,8 @@ public:
     // returns the sidechain peak (0..1). The painter keeps the runner's
     // settings in step with the parameters.
     void set_live(LiveRunner* runner, std::vector<std::string> sources, std::function<float()> meter);
+    // Hosts that run instant live mode (the plugin) give their block size.
+    void set_instant_block(int block) { instant_block_ = block; }
     CanvasModel& model() { return m_; }
 
     // MIDI control. Hosts push every raw MIDI message into midi_queue() from
@@ -144,6 +146,7 @@ private:
     LiveRunner* live_ = nullptr;
     std::vector<std::string> live_sources_;
     std::function<float()> live_meter_;
+    int instant_block_ = 0;
     Params live_prm_;
     // MIDI control.
     MidiMapper mapper_;

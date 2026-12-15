@@ -1,5 +1,6 @@
 #include "live_runner.h"
 
+#include <algorithm>
 #include <chrono>
 
 namespace kcui {
@@ -25,6 +26,7 @@ void LiveRunner::configure(const Params& p) {
         prm_ = p;
     }
     source_.store(p.live_source, std::memory_order_relaxed);
+    instant_.store(p.live_instant, std::memory_order_release);
     on_.store(p.live_on, std::memory_order_release);
     if (wake) cv_.notify_all();
 }
@@ -40,6 +42,21 @@ int LiveRunner::step(kc::LiveIr& live, kc::IrTarget& sw, float fs, int block) {
         p = prm_;
     }
     if (!p.live_on) return kc::LiveIr::kWaiting;
+    if (p.live_instant) {
+        // The audio thread runs it: publish the settings, leave the LiveIr
+        // and grabs alone.
+        const kc::LiveIrParams lp = live_params(p, fs);
+        ip_window_.store(lp.window, std::memory_order_relaxed);
+        ip_edge_.store(lp.edge, std::memory_order_relaxed);
+        ip_gate_.store(lp.gate_rms, std::memory_order_relaxed);
+        ip_mute_.store(lp.mute_on_silence, std::memory_order_relaxed);
+        ip_norm_.store(lp.normalize, std::memory_order_relaxed);
+        ip_every_.store(std::max(2, p.live_instant_blocks), std::memory_order_relaxed);
+        ip_valid_.store(true, std::memory_order_release);
+        pending_grab_ = false;
+        return kc::LiveIr::kWaiting;
+    }
+    ip_valid_.store(false, std::memory_order_release);
     if (grab_.exchange(false, std::memory_order_acq_rel)) {
         if (grab_has_pos_.load(std::memory_order_relaxed))
             live.force_at(grab_pos_.load(std::memory_order_relaxed));
@@ -65,6 +82,24 @@ int LiveRunner::step(kc::LiveIr& live, kc::IrTarget& sw, float fs, int block) {
         snap_fs_ = (int)fs;
     }
     return r;
+}
+
+bool LiveRunner::instant_params(kc::LiveIrParams& lp, int& every) const {
+    if (!instant() || !ip_valid_.load(std::memory_order_acquire)) return false;
+    lp.window = ip_window_.load(std::memory_order_relaxed);
+    lp.edge = ip_edge_.load(std::memory_order_relaxed);
+    lp.gate_rms = ip_gate_.load(std::memory_order_relaxed);
+    lp.mute_on_silence = ip_mute_.load(std::memory_order_relaxed);
+    lp.normalize = ip_norm_.load(std::memory_order_relaxed);
+    lp.rate = rate();
+    every = ip_every_.load(std::memory_order_relaxed);
+    return lp.window > 0;
+}
+
+void LiveRunner::set_snapshot(const float* h, int n, int fs) {
+    std::lock_guard<std::mutex> l(snap_mu_);
+    snap_.assign(h, h + n);
+    snap_fs_ = fs;
 }
 
 std::vector<float> LiveRunner::snapshot(int* fs) {
