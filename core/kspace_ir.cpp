@@ -386,18 +386,48 @@ int additive_ir(const KGrid& g, const AdditiveParams& a, const ShapeParams& s, f
         if (f >= 0.5 * s.fs) continue;
         const double w = 2.0 * kPi * f / s.fs;
         const double phase0 = 2.0 * kPi * (ky * 0.618033988749895);  // spread phases
-        for (int n = 0; n < len; ++n) {
-            // Linear interpolation of the row's magnitude along x (time).
-            const float xf = (float)n / (float)len * (float)(g.nx - 1);
-            const int x0 = (int)xf;
+        // The row's magnitude is interpolated linearly along x (time). Work
+        // one cell span [x0, x0 + 1) at a time: two magnitudes per span, a
+        // rotating phasor (exact sin / cos at the span start) instead of a
+        // sin per sample, and silent spans skipped.
+        const long span = g.nx - 1;  // 0 when nx = 1: one span, constant
+        const float inv_m = 1.0f / mmax;
+        for (int n0 = 0; n0 < len;) {
+            const int x0 = span > 0 ? (int)(((long)n0 * span) / len) : 0;
             const int x1 = x0 + 1 < g.nx ? x0 + 1 : x0;
-            const float fr = xf - (float)x0;
+            const long nend = span > 0 ? (((long)(x0 + 1) * len + span - 1) / span) : len;
+            const int n1 = nend < len ? (int)nend : len;
             const int i0 = ky * g.nx + x0, i1 = ky * g.nx + x1;
-            const float m0 = std::sqrt(g.re[i0] * g.re[i0] + g.im[i0] * g.im[i0]);
-            const float m1 = std::sqrt(g.re[i1] * g.re[i1] + g.im[i1] * g.im[i1]);
-            const float amp = (m0 + (m1 - m0) * fr) / mmax;
-            if (amp <= 0.0f) continue;
-            out[n] += amp * (float)std::sin(w * n + phase0);
+            const float m0 = std::sqrt(g.re[i0] * g.re[i0] + g.im[i0] * g.im[i0]) * inv_m;
+            const float m1 = std::sqrt(g.re[i1] * g.re[i1] + g.im[i1] * g.im[i1]) * inv_m;
+            if (m0 > 0.0f || m1 > 0.0f) {
+                // 8 samples per step: sin(p + w k) = sin p cos wk + cos p sin wk,
+                // with the base phase p rotated by 8 w (vectorises).
+                float ck[8], sk[8];
+                for (int k = 0; k < 8; ++k) {
+                    ck[k] = (float)std::cos(w * k);
+                    sk[k] = (float)std::sin(w * k);
+                }
+                const double c8 = std::cos(8.0 * w), s8 = std::sin(8.0 * w);
+                double sn = std::sin(w * n0 + phase0), cs = std::cos(w * n0 + phase0);
+                // fraction along the span at n: (n * span - x0 * len) / len
+                const float fr0 = span > 0 ? (float)((long)n0 * span - (long)x0 * len) / (float)len : 0.0f;
+                const float dfr = span > 0 ? (float)span / (float)len : 0.0f;
+                const float a0 = m0 + (m1 - m0) * fr0, da = (m1 - m0) * dfr;
+                for (int n = n0; n < n1; n += 8) {
+                    const int cnt = n1 - n < 8 ? n1 - n : 8;
+                    const float fs_ = (float)sn, fc = (float)cs;
+                    const float an = a0 + da * (float)(n - n0);
+                    for (int k = 0; k < cnt; ++k) {
+                        const float amp = an + da * (float)k;
+                        out[n + k] += (amp > 0.0f ? amp : 0.0f) * (fs_ * ck[k] + fc * sk[k]);
+                    }
+                    const double ns = sn * c8 + cs * s8;
+                    cs = cs * c8 - sn * s8;
+                    sn = ns;
+                }
+            }
+            n0 = n1;
         }
     }
     return shape_ir(out, len, max_len, s);

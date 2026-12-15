@@ -15,6 +15,7 @@
 #include "../core/kspace_ir.h"
 #include "../core/live_ir.h"
 #include "../core/zl_convolver.h"
+#include "../core/denormals.h"
 #include <atomic>
 #include <thread>
 
@@ -851,6 +852,20 @@ static void test_zl_threads() {
     CHECK(loads.load() >= 5 && finite && pk < 200.0, "threads");
 }
 
+static void test_denormals() {
+    std::printf("ScopedFlushDenormals: denormals become zero inside the scope only\n");
+    volatile float tiny = 1e-39f, one = 1.0f;
+    const float before = tiny * one;
+    float inside;
+    {
+        ScopedFlushDenormals f;
+        inside = tiny * one;
+    }
+    const float after = tiny * one;
+    std::printf("  1e-39 * 1: before %g, inside %g, after %g\n", before, inside, after);
+    CHECK(before != 0.0f && inside == 0.0f && after != 0.0f, "flush to zero");
+}
+
 static void bench_zl() {
     std::printf("Benchmark: uniform (IrSwitcher, latency B-1) vs zero-latency non-uniform (ZlConvolver)\n");
     for (int hlen : {65536, 262144, 524288}) {
@@ -927,6 +942,45 @@ static void bench() {
     }
 }
 
+static void test_live_force_at() {
+    std::printf("LiveIr: force_at() snapshots the window ending at a given ring position\n");
+    const int B = 64, W = 1000;
+    Mem m(16 << 20);
+    IrSwitcher sw;
+    sw.init(m.arena, B, (W + B - 1) / B, 1);
+    LiveIr live;
+    live.init(m.arena, W);  // ring 2048
+    std::vector<float> z(B, 0.0f), o(B);
+    LiveIrParams lp;
+    lp.window = 200;
+    lp.update = 1000000;
+    lp.edge = 0;
+    lp.gate_rms = 0.0f;
+    lp.normalize = false;
+    float t = 0.0f;
+    for (int i = 0; i < 3000; ++i) live.push1(0.001f * t++);
+    CHECK(live.poll(sw, lp) == LiveIr::kLoaded, "first load");
+    while (sw.busy()) sw.process(z.data(), o.data());
+    // Asked at position 3100, polled at 3400: the window ends at 3100.
+    const unsigned at = live.position() + 100;
+    live.force_at(at);
+    for (int i = 0; i < 50; ++i) live.push1(0.001f * t++);
+    const bool wait_ahead = live.poll(sw, lp) == LiveIr::kWaiting;  // 3050: not there yet
+    for (int i = 0; i < 350; ++i) live.push1(0.001f * t++);
+    const bool loaded = live.poll(sw, lp) == LiveIr::kLoaded;
+    while (sw.busy()) sw.process(z.data(), o.data());
+    const bool end_ok = std::fabs(live.last_ir()[199] - 0.001f * 3099.0f) < 1e-4f;
+    // Too old (more than (2048 - 1000) / 2 samples back): the newest window.
+    const unsigned old = live.position();
+    for (int i = 0; i < 700; ++i) live.push1(0.001f * t++);
+    live.force_at(old);
+    const bool loaded2 = live.poll(sw, lp) == LiveIr::kLoaded;
+    const bool newest_ok = std::fabs(live.last_ir()[199] - 0.001f * (t - 1.0f)) < 1e-4f;
+    std::printf("  waits for the position %d, window ends there %d, too old falls back to newest %d\n",
+                (int)wait_ahead, (int)(loaded && end_ok), (int)(loaded2 && newest_ok));
+    CHECK(wait_ahead && loaded && end_ok && loaded2 && newest_ok, "live force_at");
+}
+
 int main() {
     test_fft();
     test_convolver();
@@ -935,6 +989,7 @@ int main() {
     test_fade_shapes();
     test_live_ir();
     test_live_rate();
+    test_live_force_at();
     test_raster();
     test_cell_spacing();
     test_phantom();
@@ -947,6 +1002,7 @@ int main() {
     test_zl_equal_power();
     test_zl_live();
     test_zl_threads();
+    test_denormals();
     bench();
     bench_zl();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", g_fail);

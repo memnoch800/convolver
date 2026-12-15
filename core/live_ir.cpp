@@ -22,6 +22,7 @@ void LiveIr::reset() {
     write_.store(0, std::memory_order_release);
     last_update_ = 0;
     have_update_ = false;
+    have_at_ = false;
     muted_ = false;
     last_len_ = 0;
     last_rms_ = 0.0f;
@@ -34,9 +35,17 @@ void LiveIr::push(const float* x, int n) {
 }
 
 int LiveIr::poll(IrTarget& sw, const LiveIrParams& p) {
-    const unsigned w = write_.load(std::memory_order_acquire);
+    const unsigned now = write_.load(std::memory_order_acquire);
     const unsigned upd = p.update < 1 ? 1u : (unsigned)p.update;
-    if (have_update_ && w - last_update_ < upd) return kWaiting;
+    if (have_update_ && now - last_update_ < upd) return kWaiting;
+    // The snapshot ends at w: now, or the position asked for by force_at().
+    unsigned w = now;
+    if (have_at_) {
+        const int ahead = (int)(at_ - now);
+        if (ahead > 0 && ahead <= max_window_) return kWaiting;  // not pushed yet
+        // Keep at least (ring - max_window) / 2 samples of slack for the copy.
+        if (ahead <= 0 && now - at_ <= (mask_ + 1u - (unsigned)max_window_) / 2u) w = at_;
+    }
     if (sw.busy()) return kBusy;
     float rate = p.rate;
     if (!(rate >= 0.25f)) rate = 0.25f;  // also catches NaN
@@ -70,8 +79,10 @@ int LiveIr::poll(IrTarget& sw, const LiveIrParams& p) {
             e += (double)v * v;
         }
     }
-    last_update_ = w;
+    const bool was_at = have_at_ && w == at_;
+    last_update_ = now;
     have_update_ = true;
+    have_at_ = false;
     last_rms_ = (float)std::sqrt(e / len);
     if (last_rms_ < p.gate_rms) {
         if (!p.mute_on_silence) return kSilentHold;
@@ -99,7 +110,11 @@ int LiveIr::poll(IrTarget& sw, const LiveIrParams& p) {
             for (int i = 0; i < len; ++i) buf_[i] *= k;
         }
     }
-    if (!sw.try_load(buf_, len)) return kBusy;
+    if (!sw.try_load(buf_, len)) {
+        have_update_ = false;  // try again at the next poll
+        have_at_ = was_at;
+        return kBusy;
+    }
     muted_ = false;
     last_len_ = len;
     return kLoaded;

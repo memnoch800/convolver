@@ -57,7 +57,22 @@ public:
     void reset();
     // Writer side: take the next snapshot at the next poll, whatever the
     // update period.
-    void force() { have_update_ = false; }
+    void force() {
+        have_update_ = false;
+        have_at_ = false;
+    }
+    // Writer side: the next snapshot ends at ring position pos (from
+    // position(), plus an offset into the block about to be pushed), so a
+    // grab takes exactly the audio up to the moment it was asked for, not
+    // up to when the writer got to it. Falls back to the newest audio if pos
+    // is too old (overwritten soon) or far ahead.
+    void force_at(unsigned pos) {
+        have_update_ = false;
+        have_at_ = true;
+        at_ = pos;
+    }
+    // Any thread: samples pushed so far (wraps).
+    unsigned position() const { return write_.load(std::memory_order_acquire); }
 
     // Writer side: the last snapshot loaded, for display.
     const float* last_ir() const { return buf_; }
@@ -72,7 +87,8 @@ private:
     int max_window_ = 0;
     std::atomic<unsigned> write_{0};
     unsigned last_update_ = 0;
-    bool have_update_ = false, muted_ = false;
+    unsigned at_ = 0;
+    bool have_update_ = false, have_at_ = false, muted_ = false;
     int last_len_ = 0;
     float last_rms_ = 0.0f;
 };
