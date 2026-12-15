@@ -43,6 +43,7 @@ add_library(kc_core STATIC
   core/zl_dual.cpp
   core/kspace_ir.cpp
   core/live_ir.cpp
+  core/instant_live.cpp
   third_party/pffft/pffft.c)
 target_include_directories(kc_core PUBLIC core)
 # pffft: SIMD FFT (SSE / NEON), set up in arena memory; no malloc linked.

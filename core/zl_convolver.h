@@ -10,6 +10,10 @@
 //                                    max_stage_block; the last stage runs
 //                                    to the end of the response
 //
+// With max_stage_block < BG there are no async stages: the sync stage runs
+// to the end, and a load is fully heard one block later (live "instant"
+// mode, which reloads every few blocks).
+//
 // The FFT stages are one partition late by construction, and each starts
 // where that lateness is hidden: the sync stage (one block late) at tap B,
 // an async stage of block L at tap 2L. So the output has no latency at all,

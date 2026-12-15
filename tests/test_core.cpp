@@ -16,6 +16,7 @@
 #include "../core/live_ir.h"
 #include "../core/zl_convolver.h"
 #include "../core/zl_dual.h"
+#include "../core/instant_live.h"
 #include "../core/denormals.h"
 #include <atomic>
 #include <thread>
@@ -1085,6 +1086,77 @@ static void test_zl_dual() {
     CHECK(layouts && settled && worst < 1e-5 && ip == 0.0, "dual layout");
 }
 
+static void test_instant_live() {
+    std::printf("InstantLive: snapshots every 2 blocks in the audio path; exact once frozen; response time\n");
+    for (int B : {16, 32, 64}) {
+        const int W = 3000;
+        Mem m(InstantLive::bytes_needed(B, W) + (1 << 20));
+        LiveIr live;
+        CHECK(live.init(m.arena, W), "live init");
+        InstantLive il;
+        CHECK(il.init(m.arena, B, W), "init");
+        CHECK(il.convolver().layout().n_async == 0, "sync only");
+        LiveIrParams lp;
+        lp.window = W;
+        lp.edge = 20;
+        lp.gate_rms = 1e-6f;
+        il.configure(lp, 2);
+        // Following: irregular host buffers, sound in both inputs.
+        auto x = noise(40000, 100 + B), s = noise(40000, 200 + B);
+        std::vector<float> y(x.size());
+        std::mt19937 rng(B);
+        std::uniform_int_distribution<int> d(1, 300);
+        size_t i = 0;
+        while (i < x.size()) {
+            const int n = (int)std::min<size_t>((size_t)d(rng), x.size() - i);
+            il.process(live, x.data() + i, s.data() + i, y.data() + i, n);
+            i += n;
+        }
+        const long loads_following = il.loads();
+        // Frozen: after the last fade, exactly the last snapshot.
+        il.set_freeze(true);
+        std::vector<float> h(live.last_ir(), live.last_ir() + live.last_len());
+        auto x2 = noise(8000, 300 + B), s2 = noise(8000, 400 + B);
+        std::vector<float> y2(x2.size());
+        il.process(live, x2.data(), s2.data(), y2.data(), (int)x2.size());
+        // Reference: the whole main input so far through h (history matters).
+        std::vector<float> xa(x);
+        xa.insert(xa.end(), x2.begin(), x2.end());
+        double e = 0, pk = 0;
+        for (size_t t = x.size() + 4 * B; t < xa.size(); t += 3) {
+            double c = 0;
+            for (size_t j = 0; j < h.size() && j <= t; ++j) c += (double)xa[t - j] * h[j];
+            e = std::fmax(e, std::fabs(y2[t - x.size()] - c));
+            pk = std::fmax(pk, std::fabs(c));
+        }
+        const bool same = live.last_len() == (int)h.size() && il.loads() == loads_following;
+        // Response time: sidechain silent (muted), then one click; the
+        // main input is constant, so the output turns on as soon as a
+        // snapshot holding the click is heard.
+        il.set_freeze(false);
+        lp.mute_on_silence = true;
+        il.configure(lp, 2);
+        std::vector<float> one(12000, 1.0f), side(12000, 0.0f), out(12000);
+        const int click = 9000 + B / 3;  // mid-block, long after the window went silent
+        side[click] = 1.0f;
+        int first = -1;
+        for (size_t k = 0; k < one.size(); k += 7) {
+            const int n = (int)std::min<size_t>(7, one.size() - k);
+            il.process(live, one.data() + k, side.data() + k, out.data() + k, n);
+            for (int q = 0; q < n && first < 0; ++q)
+                if ((int)(k + q) >= click && std::fabs(out[k + q]) > 1e-3f) first = (int)(k + q);
+        }
+        float before = 0.0f;
+        for (int t = click - 500; t < click; ++t) before = std::fmax(before, std::fabs(out[t]));
+        CHECK(before == 0.0f, "muted before the click B=%d", B);
+        std::printf("  B=%2d: %ld snapshots in %zu samples (every %d), frozen rel err %.2e; "
+                    "sidechain click heard after %d samples (%.2f ms)\n",
+                    B, loads_following, x.size(), 2 * B, e / pk, first - click, (first - click) / 48.0);
+        CHECK(loads_following >= (long)(x.size() / (2 * B)) - 2 && same && e / pk < 1e-5, "instant exact B=%d", B);
+        CHECK(first > click && first - click <= 3 * B, "instant response B=%d", B);
+    }
+}
+
 static void test_live_force_at() {
     std::printf("LiveIr: force_at() snapshots the window ending at a given ring position\n");
     const int B = 64, W = 1000;
@@ -1147,6 +1219,7 @@ int main() {
     test_zl_live();
     test_zl_silence();
     test_zl_dual();
+    test_instant_live();
     test_zl_threads();
     test_denormals();
     bench();

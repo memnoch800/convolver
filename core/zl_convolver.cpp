@@ -12,7 +12,10 @@ ZlConvolver::Plan ZlConvolver::plan(int block, int max_len, int max_stage_block)
     p.head = p.max_len < block ? p.max_len : block;
     p.sync_end = block;
     if (p.max_len > block) {
-        const long e = 2L * block * kGrowth;
+        // max_stage_block below the first async stage (B * G): the sync
+        // stage runs to the end, so a new response is fully in after one
+        // block (at the cost of length / B multiply-adds per sample).
+        const long e = max_stage_block < (long)block * kGrowth ? (long)p.max_len : 2L * block * kGrowth;
         p.sync_end = p.max_len < e ? p.max_len : (int)e;
     }
     p.sync_P = (p.sync_end - block + block - 1) / block;
