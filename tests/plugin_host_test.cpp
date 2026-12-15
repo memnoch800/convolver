@@ -60,6 +60,25 @@ int main(){
   for(int n=lat;n<N;n+=(n<300?1:7)){ int m=n-lat; double c=0; for(size_t j=0;j<h.size()&&j<=(size_t)m;j++) c+=0.5*(L[m-j]+R[m-j])*h[j];
     double ref=0.7*c; pk=std::fmax(pk,std::fabs(ref)); err=std::fmax(err,std::fabs(OL[n]-ref)); err=std::fmax(err,std::fabs(OR[n]-ref)); }
   printf("process vs direct convolution: max rel err %.2e\n", err/pk);
+  // Silence: inputs flagged silent hold garbage (must be ignored); once the
+  // tail is over the output is exactly zero and flagged silent.
+  bool sil_ok=false;
+  { std::vector<float> gl(512,0.3f), gr(512,-0.2f), yl(512), yr(512); uint64 lastf=0; bool zero=true;
+    const int blocks=(int)(h.size()/512)+4;
+    for(int k=0;k<blocks;k++){
+      float* in[2]={gl.data(),gr.data()}; float* out[2]={yl.data(),yr.data()};
+      AudioBusBuffers ib{}; ib.numChannels=2; ib.channelBuffers32=in; ib.silenceFlags=3;
+      AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
+      ProcessData pd; pd.numSamples=512; pd.numInputs=1; pd.inputs=&ib; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32;
+      p->process(pd); lastf=ob.silenceFlags;
+      if(k==blocks-1) for(int i=0;i<512;i++) zero=zero&&yl[i]==0.0f&&yr[i]==0.0f; }
+    // and sound again: not flagged
+    std::vector<float> nl(512,0.1f); float* in[2]={nl.data(),nl.data()}; float* out[2]={yl.data(),yr.data()};
+    AudioBusBuffers ib{}; ib.numChannels=2; ib.channelBuffers32=in; AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
+    ProcessData pd; pd.numSamples=512; pd.numInputs=1; pd.inputs=&ib; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32;
+    p->process(pd);
+    printf("silence: flagged input ignored, output after the tail zero %d, flags %llu; with sound flags %llu\n",(int)zero,(unsigned long long)lastf,(unsigned long long)ob.silenceFlags);
+    sil_ok = zero && lastf==3 && ob.silenceFlags==0; }
   // state round trip
   auto* ms = new MemoryStream(); p->getState(ms); int64 sz=0; ms->tell(&sz);
   ms->seek(0, IBStream::kIBSeekSet, nullptr);
@@ -157,6 +176,6 @@ int main(){
     ks_ok = mapped && note && m.prm.decay_s==10.0f && std::fabs(wet-2.0*32.0/127.0)<1e-6 && p->painter().midi_mapper().cursor_x==0 && p->painter().midi_mapper().received>=3;
   }
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
-  printf("flags: conv %d state %d tempo %d live %d midi %d\n", (int)(err/pk<1e-5), (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)ks_ok);
-  bool ok = err/pk<1e-5 && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && ks_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
+  printf("flags: conv %d silence %d state %d tempo %d live %d midi %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)ks_ok);
+  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && ks_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
 }

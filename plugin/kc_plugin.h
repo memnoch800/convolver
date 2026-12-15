@@ -8,7 +8,7 @@
 #include <thread>
 #include <vector>
 
-#include "../core/zl_convolver.h"
+#include "../core/zl_dual.h"
 #include "../core/live_ir.h"
 #include "../desktop/shared/painter.h"
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
@@ -83,10 +83,9 @@ public:
     // Convolver block: CPU cost only (ZlConvolver adds no latency).
     static constexpr int kBlock = 64;
     static constexpr int kChunk = 256;
-    // Largest FFT stage of the convolver. 512 (stages 512 and up stay at
-    // 512) keeps a response change to ~40 ms (4096: ~250 ms), at more CPU
-    // for very long responses (about 4% of a core at 5.5 s, 7% at 11 s).
-    static constexpr int kMaxStage = 512;
+    // Responses up to this long use the fast layout (a change is fully in
+    // within ~40 ms), longer ones the cheap layout (see core/zl_dual.h).
+    static constexpr float kSplitSeconds = 2.5f;
 
 private:
     bool sink(const float* h, int n);
@@ -109,7 +108,7 @@ private:
     // Real-time state (allocated in setActive).
     std::vector<unsigned char> mem_;
     kc::Arena arena_;
-    kc::ZlConvolver sw_;
+    kc::ZlDual sw_;
     kc::LiveIr live_;
     std::vector<float> xbuf_, ybuf_, dry_l_, dry_r_;
 

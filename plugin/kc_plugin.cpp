@@ -246,10 +246,12 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
         if (state) {
             const int maxIr = 1 << 19;
             const int maxWin = (int)std::ceil(kcui::kLiveMaxWindowS * fs_.load());
-            mem_.assign(kc::ZlConvolver::bytes_needed(kBlock, maxIr, kMaxStage) + (std::size_t)maxWin * 4 * 5 + (1 << 20), 0);
+            // Live snapshots (up to maxWin) always fit the fast layout.
+            const int split = std::min(maxIr, std::max(maxWin, (int)std::ceil(kSplitSeconds * fs_.load())));
+            mem_.assign(kc::ZlDual::bytes_needed(kBlock, maxIr, split, kChunk) + (std::size_t)maxWin * 4 * 5 + (1 << 20), 0);
             arena_.reset(mem_.data(), mem_.size());
             const int fade = kcui::canvas_fade_blocks(fs_.load(), kBlock);
-            sw_.init(arena_, kBlock, maxIr, fade, kMaxStage);
+            sw_.init(arena_, kBlock, maxIr, split, fade, kChunk);
             live_.init(arena_, maxWin);
             const std::vector<float> ir = painter_->worker().last_ir();
             if (!ir.empty() && painter_->worker().last_fs() == (int)fs_.load()) {
@@ -321,26 +323,32 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
         nside = data.inputs[1].numChannels;
         side = data.inputs[1].channelBuffers32;
     }
+    // Channels the host marks silent are read as zeros (their buffers need
+    // not be cleared).
+    const std::uint64_t isil = ib.silenceFlags;
+    const std::uint64_t ssil = nside > 0 ? data.inputs[1].silenceFlags : 0;
     float spk = 0.0f;
     float** out = ob.channelBuffers32;
     const float wg = wet_.load(), dg = dry_.load(), og = out_.load();
     const bool byp = bypass_.load();
     float ipk = 0.0f, opk = 0.0f;
+    bool nz_l = false, nz_r = false;
 
     // In chunks: gather, convolve (no added latency), mix.
     for (int32 f0 = 0; f0 < data.numSamples; f0 += kChunk) {
         const int n = std::min<int>(kChunk, data.numSamples - f0);
         for (int j = 0; j < n; ++j) {
             const int32 f = f0 + j;
-            const float l = nin > 0 ? in[0][f] : 0.0f;
-            float r = nin > 1 ? in[1][f] : l;
+            const float l = nin > 0 && !(isil & 1) ? in[0][f] : 0.0f;
+            float r = nin > 1 ? ((isil & 2) ? 0.0f : in[1][f]) : l;
             if (live) {
                 float sx = 0.0f;
                 if (right_side) {
                     sx = r;
                     r = l;
                 } else if (nside > 0) {
-                    for (int c = 0; c < nside; ++c) sx += side[c][f];
+                    for (int c = 0; c < nside; ++c)
+                        if (!(ssil >> c & 1)) sx += side[c][f];
                     sx /= (float)nside;
                 }
                 spk = std::max(spk, std::fabs(sx));
@@ -357,11 +365,15 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
             const float yl = og * (byp ? dry_l_[j] : wg * ybuf_[j] + dg * dry_l_[j]);
             const float yr = og * (byp ? dry_r_[j] : wg * ybuf_[j] + dg * dry_r_[j]);
             opk = std::max(opk, std::max(std::fabs(yl), std::fabs(yr)));
+            nz_l = nz_l || yl != 0.0f;
+            nz_r = nz_r || yr != 0.0f;
             if (nout > 0) out[0][f0 + j] = yl;
             if (nout > 1) out[1][f0 + j] = yr;
         }
     }
-    ob.silenceFlags = 0;
+    // Tell the host which output channels are exactly silent (input silent
+    // and the reverb tail over; the convolver costs almost nothing then).
+    ob.silenceFlags = (nout > 0 && !nz_l ? 1u : 0u) | (nout > 1 && !nz_r ? 2u : 0u);
     in_peak_ = std::max(ipk, in_peak_.load() * 0.9f);
     out_peak_ = std::max(opk, out_peak_.load() * 0.9f);
     side_peak_ = std::max(spk, side_peak_.load() * 0.9f);
