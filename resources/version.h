@@ -1,10 +1,10 @@
 // version.h - one place for the version number (app, plugin, resources).
 #pragma once
 #define KC_VERSION_MAJOR 0
-#define KC_VERSION_MINOR 7
+#define KC_VERSION_MINOR 8
 #define KC_VERSION_PATCH 0
-#define KC_VERSION "0.7.0"
-#define KC_VERSION_QUAD "0.7.0.0"
+#define KC_VERSION "0.8.0"
+#define KC_VERSION_QUAD "0.8.0.0"
 #define KC_AUTHOR "memnoch800"
 #define KC_PRODUCT "K-space Convolver"
 #define KC_URL "https://github.com/memnoch800/convolver"

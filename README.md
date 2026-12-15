@@ -29,7 +29,7 @@ The ready-built Windows binaries are in the repository under
    erase. **Undo** / **Redo** sit above the canvas (also Ctrl+Z, Ctrl+Y or
    Ctrl+Shift+Z). Each stroke gives every cell at most the set *Strength*,
    once, however long the button is held. Every edit crossfades into the
-   running convolution over 50 ms.
+   running convolution over 15 ms.
    - **Zoom and pan:** mouse wheel zooms about the cursor (1× to 16×),
      middle-drag or space+drag pans, **Fit** resets. Cell grid lines appear
      from 4×.
@@ -246,9 +246,12 @@ main sound); in the app, another channel of the input device or the audio
 file (the main sound then comes from the device).
 
 No latency is added (see *Latency* below). What lags is the response: it
-reflects the second sound up to Update + Crossfade late, and the part of a
-snapshot beyond 1024 samples (21 ms) starts its crossfade up to 1024
-samples later, beyond 8192 samples (0.17 s) up to 8192 samples later.
+reflects the second sound up to Update + Crossfade late (defaults 30 and
+15 ms since 0.8), and the part of a snapshot beyond 1024 samples (21 ms)
+starts its crossfade up to about 1500 samples (32 ms) later, so a new
+snapshot can follow about every 40 ms. A MIDI **grab** takes the window
+ending at the moment the message arrived (the plugin: the event's sample;
+the app: its arrival), not when the worker gets to it.
 Updating partitions as they arrive (sliding, no crossfade) would cut the
 lag further but does not combine with pitch (resampled snapshots), the
 window's edge fades and normalisation, so it is not implemented.
@@ -334,6 +337,10 @@ The core follows bare-metal rules so the same files build for the Pi:
   | async 1 | $[2BG, 2BG^2)$ | partitions of $L = BG$ |
   | async 2 | $[2BG^2, \text{end})$ | partitions of $L = BG^2$ (largest 8192) |
 
+  The app and the plugin stop at async 1 ($L = 512$ to the end): a new
+  response is then fully in within about 40 ms instead of 250 ms, for
+  more CPU on very long responses (see Test results).
+
   An FFT stage is one partition late by construction, and each stage
   starts at a tap where that lateness is hidden: the sync stage (one block
   late) at tap $B$, an async stage of block $L$ at tap $2L$. So the output
@@ -387,7 +394,30 @@ before, 127 samples). What remains is the audio interface or host buffer:
 in the app *Device period* (64 samples = 1.3 ms at 48 kHz, each way), in
 a DAW its buffer size. The plugin reports 0 to the host.
 
-## Test results (v0.7)
+Since 0.8:
+
+- **Measure it.** In the app's Audio panel, *Measure latency (loopback)*
+  sends 8 clicks to the output and listens on the input (connect an
+  output to the input with a cable, or hold a mic to the speaker; turn the
+  speakers down). It shows the median round trip: converters, driver,
+  buffers and this app. The status line shows the period the driver
+  actually gave (out and in), which can be larger than the one asked for.
+- **Windows shared mode** asks for WASAPI's low-latency path (pro-audio
+  stream category, no Windows resampling, so IAudioClient3 can give
+  periods below 10 ms; the app runs at the device's own rate). Exclusive
+  mode is still the lowest.
+- **Denormals** are flushed to zero in the audio callbacks, so a decaying
+  tail costs no more CPU than a loud one (no late blocks).
+- **Edits are heard sooner.** Every canvas change is sent to the worker at
+  once (was at most every 120 ms; the worker drops stale jobs), the
+  crossfade is 15 ms (was 50), spectrogram responses build about 16-19
+  times faster (spectrogram phantom 51 → 3 ms, *Dark plate* 443 → 23 ms) and the
+  whole new response is in within about 40 ms (was up to 250 ms).
+- **Live mode** defaults to Update 30 ms and Crossfade 15 ms (were 100 and
+  30), a grab is picked up within 1 ms and is sample-accurate (see *Live
+  impulse response*).
+
+## Test results (v0.8)
 
     RealFft vs naive DFT                 rel err ≤ 1.4e-07
     PartitionedConvolver vs direct       rel err ≤ 3.4e-07  (5 cases)
@@ -459,6 +489,19 @@ a DAW its buffer size. The plugin reports 0 to the host.
                                          524 288 taps  441 µs (16.5 %) / 24 µs (0.9 %)
     Worst block, zero-latency            ~185 µs at B=128, ~110 µs at B=64 (the
                                          FFT units of the largest stage)
+    Denormal flush (x86 MXCSR / ARM FPCR) 1e-39 * 1 -> 0 inside, restored after
+    Spectrogram synthesis, 0.8 vs 0.7    max diff 3e-06 of peak (6 random grids)
+    LiveIr force_at()                    waits for the position, window ends
+                                         there exactly; too old -> newest
+    Loopback measurement (simulated      37 / 517 / 2000 samples measured
+    delay line, noise, -10 dB)           exactly, 8 of 8 clicks
+    Largest stage 512 (app, plugin)      per 64 samples / response fully in:
+      vs 4096 (0.7), B = 64                96 000 taps   0.8 % / 0.6 %, 37 ms / 213 ms
+                                         262 144 taps  4.0 % / 0.9 %
+                                         524 288 taps  7.1 % / 1.4 %
+                                         (switch max 41 ms vs 252 ms)
+    Response build time (this machine)   spectrogram phantom 51.4 -> 3.2 ms,
+                                         Dark plate 443 -> 23 ms, raster 0.5-0.9 ms
 
 Not tested here (Linux container, no Windows, no DAW, no sound card, no
 MIDI hardware): the GUI and audio inside a DAW (including how a host

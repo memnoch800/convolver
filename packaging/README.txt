@@ -1,4 +1,4 @@
-K-space Convolver 0.7.0
+K-space Convolver 0.8.0
 =======================
 
 Paint on MRI k-space and hear it as a convolution reverb, live.
@@ -25,6 +25,21 @@ VST3 plugin
    VST > Re-scan) and add "K-space Convolver" to a track.
 Wet, Dry, Output and Bypass are automatable; the canvas and settings are
 saved with the project. Latency: none (reported to the host as 0).
+
+New in 0.8: faster response to edits, latency measurement
+----------------------------------------------------------
+- Canvas edits are heard sooner: every change goes to the worker at once,
+  the crossfade is 15 ms (was 50), spectrogram responses build about 16x
+  faster, and a whole new response is in within about 40 ms (was 250).
+- Live mode: Update 30 ms and Crossfade 15 ms by default (were 100 / 30);
+  a MIDI grab takes the sound up to the moment of the note, exactly.
+- App: "Measure latency (loopback)" in the Audio panel. Connect an output
+  to the input (cable) or hold a mic to the speaker, speakers down, press
+  it: you get the real round trip in ms. The status line shows the buffer
+  the driver actually gave.
+- App, Windows shared mode: asks for WASAPI's low-latency path.
+- No CPU spikes on quiet reverb tails (denormals flushed).
+Very long responses (over 5 s) now cost a few % of a core (was ~1 %).
 
 New in 0.7: zero latency
 ------------------------
