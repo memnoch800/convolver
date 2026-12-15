@@ -42,8 +42,11 @@ add_library(kc_core STATIC
   core/zl_convolver.cpp
   core/zl_dual.cpp
   core/kspace_ir.cpp
-  core/live_ir.cpp)
+  core/live_ir.cpp
+  third_party/pffft/pffft.c)
 target_include_directories(kc_core PUBLIC core)
+# pffft: SIMD FFT (SSE / NEON), set up in arena memory; no malloc linked.
+target_compile_definitions(kc_core PRIVATE PFFFT_NO_MALLOC)
 
 # ---------------------------------------------------------------- canvas model
 # Painter data and editing logic without GUI (shared by app, plugin, tests).

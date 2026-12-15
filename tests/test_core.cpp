@@ -83,6 +83,38 @@ static void test_fft() {
     }
 }
 
+static void test_fft_simd() {
+    std::printf("RealFft: SIMD (pffft) vs radix-2 reference, aligned and unaligned buffers\n");
+    double worst_f = 0, worst_i = 0;
+    bool simd = true;
+    for (int n = 32; n <= 32768; n *= 2) {
+        Mem m(2 * RealFft::bytes(n) + 4096);
+        RealFft fs, fr;
+        CHECK(fs.init(m.arena, n) && fr.init(m.arena, n, true), "init n=%d", n);
+        simd = simd && fs.simd() && !fr.simd();
+        const int K = n / 2 + 1;
+        auto x = noise(n + 1, 90 + n);
+        std::vector<float> ar(K), ai(K), br(K), bi(K), y(n + 1), z(n + 1);
+        for (int off = 0; off < 2; ++off) {  // off 1: unaligned input / output
+            fs.forward(x.data() + off, ar.data(), ai.data());
+            fr.forward(x.data() + off, br.data(), bi.data());
+            double e = 0, pk = 0;
+            for (int k = 0; k < K; ++k) {
+                e = std::fmax(e, std::hypot(ar[k] - br[k], ai[k] - bi[k]));
+                pk = std::fmax(pk, std::hypot(br[k], bi[k]));
+            }
+            worst_f = std::fmax(worst_f, e / pk);
+            fs.inverse(ar.data(), ai.data(), y.data() + off);
+            double ei = 0;
+            for (int i = 0; i < n; ++i) ei = std::fmax(ei, std::fabs(y[i + off] - x[i + off]));
+            worst_i = std::fmax(worst_i, ei);
+        }
+    }
+    std::printf("  n = 32..32768: SIMD used %d, spectrum rel err vs reference %.2e, round trip max err %.2e\n",
+                (int)simd, worst_f, worst_i);
+    CHECK(simd && worst_f < 1e-5 && worst_i < 1e-5, "simd fft");
+}
+
 static void test_convolver() {
     std::printf("PartitionedConvolver vs direct convolution\n");
     struct Case { int B, hlen, blocks; };
@@ -1094,6 +1126,7 @@ static void test_live_force_at() {
 
 int main() {
     test_fft();
+    test_fft_simd();
     test_convolver();
     test_partition_split();
     test_switcher();

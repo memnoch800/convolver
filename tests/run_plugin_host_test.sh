@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 S=third_party/vst3sdk
 mkdir -p build-test
 cc -O2 -c third_party/miniaudio/miniaudio.c -o build-test/miniaudio.o
+cc -O2 -DPFFFT_NO_MALLOC -c third_party/pffft/pffft.c -o build-test/pffft.o
 c++ -std=c++17 -O2 -DRELEASE=1 -Itests/stubs -I$S -Iplugin -Idesktop -Ithird_party/imgui -Ithird_party/miniaudio -Ithird_party/stb \
   tests/plugin_host_test.cpp plugin/kc_plugin.cpp plugin/kc_editor.cpp desktop/shared/painter.cpp desktop/shared/canvas_model.cpp desktop/shared/image_io.cpp desktop/shared/live_runner.cpp desktop/shared/midi_map.cpp desktop/shared/presets.cpp desktop/cfl_io.cpp \
   core/*.cpp third_party/imgui/imgui*.cpp \
@@ -18,5 +19,5 @@ c++ -std=c++17 -O2 -DRELEASE=1 -Itests/stubs -I$S -Iplugin -Idesktop -Ithird_par
   $S/public.sdk/source/vst/vstcomponentbase.cpp $S/public.sdk/source/vst/vstparameters.cpp \
   $S/public.sdk/source/vst/vstinitiids.cpp $S/public.sdk/source/common/pluginview.cpp \
   $S/public.sdk/source/common/commoniids.cpp $S/public.sdk/source/common/memorystream.cpp \
-  build-test/miniaudio.o -lpthread -ldl -lm -o build-test/plugin_host_test
+  build-test/miniaudio.o build-test/pffft.o -lpthread -ldl -lm -o build-test/plugin_host_test
 ./build-test/plugin_host_test

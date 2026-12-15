@@ -6,10 +6,13 @@
 // Forward transforms are unscaled; inverse transforms scale by 1/n, so
 // inverse(forward(x)) == x.
 //
-// This is the reference backend. A NEON or SSE backend (e.g. pffft) can
-// replace it later behind the same interface.
+// RealFft uses pffft (third_party/pffft: SSE on x86-64, NEON on AArch64,
+// set up in arena memory, no malloc) for n >= 32, and the portable radix-2
+// reference code below 32 or when asked for (tests compare the two).
 #pragma once
 #include "arena.h"
+
+struct PFFFT_Setup;  // third_party/pffft (C)
 
 namespace kc {
 
@@ -33,17 +36,23 @@ private:
 
 class RealFft {
 public:
-    bool init(Arena& a, int n);  // n must be a power of two >= 4
+    // n must be a power of two >= 4. reference: use the radix-2 code even
+    // where pffft could run.
+    bool init(Arena& a, int n, bool reference = false);
     // x[n] -> re[n/2+1], im[n/2+1]
     void forward(const float* x, float* re, float* im) const;
     // re[n/2+1], im[n/2+1] -> x[n], includes 1/n
     void inverse(const float* re, const float* im, float* x) const;
     int size() const { return n_; }
     int bins() const { return n_ / 2 + 1; }
-    static std::size_t bytes(int n) { return ComplexFft::bytes(n / 2) + 4 * 64 + (std::size_t)(2 * n + 2) * 4; }
+    static std::size_t bytes(int n);
+    bool simd() const { return pf_ != nullptr; }
 
 private:
     int n_ = 0;
+    PFFFT_Setup* pf_ = nullptr;
+    float* buf_ = nullptr;   // n, aligned: ordered spectrum / staging
+    float* work_ = nullptr;  // n, aligned: pffft scratch
     ComplexFft half_;
     float* wr_ = nullptr;  // e^{-j 2 pi k / n}, k = 0..n/2
     float* wi_ = nullptr;
