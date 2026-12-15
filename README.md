@@ -6,7 +6,7 @@ The repository has two halves:
 
 | Folder | What it is | Runs on |
 |---|---|---|
-| `core/` | Portable DSP: FFT, partitioned convolver, click-free impulse-response swap, k-space → impulse-response mappings | Desktop now; bare-metal Raspberry Pi Zero 2 W later |
+| `core/` | Portable DSP: FFT, zero-latency non-uniform partitioned convolver, click-free impulse-response swap, k-space → impulse-response mappings | Desktop now; bare-metal Raspberry Pi Zero 2 W later |
 | `desktop/` | The painting app: GLFW + Dear ImGui window, miniaudio (WASAPI) audio; `desktop/shared/` holds the painter UI used by the app and the plugin | Windows (also builds on Linux/macOS) |
 | `plugin/` | VST3 effect (VST 3 SDK, MIT): the same painter in the plugin window, convolution in the host's audio thread | Windows |
 | `tests/` | Core checks against direct convolution and reference DFTs; canvas-model, plugin-host and Windows load tests | Any host |
@@ -231,7 +231,7 @@ Convolve the input with a second sound while both play: open *Live impulse
 response (sidechain)* and tick *Use the sidechain as the impulse response*.
 At most every *Update* ms the last *Window* ms of the second sound (up to
 2 s) are copied, given raised-cosine edges (*Edge fade*), scaled to unit
-energy and loaded through the same `IrSwitcher` as canvas edits, which
+energy and loaded through the same convolver as canvas edits, which
 crossfades from the previous snapshot over *Crossfade* ms. The default
 fade is equal-power ($\cos/\sin$), so the level holds steady between
 unrelated snapshots; a linear fade dips by 3 dB half-way. A new snapshot
@@ -245,11 +245,13 @@ stereo, averaged) or the **right input channel** (the left one is then the
 main sound); in the app, another channel of the input device or the audio
 file (the main sound then comes from the device).
 
-No latency is added: the convolution is the same uniformly partitioned
-one. What lags is the response: it reflects the second sound up to
-Update + Crossfade late. If that turns out to be too slow, the next step is
-updating partitions as they arrive (sliding, no crossfade); it is not
-implemented.
+No latency is added (see *Latency* below). What lags is the response: it
+reflects the second sound up to Update + Crossfade late, and the part of a
+snapshot beyond 1024 samples (21 ms) starts its crossfade up to 1024
+samples later, beyond 8192 samples (0.17 s) up to 8192 samples later.
+Updating partitions as they arrive (sliding, no crossfade) would cut the
+lag further but does not combine with pitch (resampled snapshots), the
+window's edge fades and normalisation, so it is not implemented.
 
 Real scanner data: `python tools/fetch_knee.py` downloads a fully sampled
 knee scan (mridata.org, via mikgroup/espirit-python) into `data/`. The app
@@ -274,8 +276,8 @@ starts with a synthetic Shepp-Logan phantom, which needs no download.
 Notes: stereo or mono in and out (the convolution runs on the mono sum; dry
 keeps its stereo image). A second input bus, *Sidechain*, feeds live mode
 (in Reaper: send the second track to channels 3/4 of this track and connect
-the plug-in's input pins 3/4). Latency is 127 samples and is reported to the host,
-which compensates for it. Tempo-synced cell spacing follows the host tempo
+the plug-in's input pins 3/4). The plug-in has no latency (reported as 0):
+playing through it live adds only the host's own buffers. Tempo-synced cell spacing follows the host tempo
 (*Follow host tempo*), also while the plugin window is closed. File paths
 typed in the plugin are relative to the host's working folder, so use full
 paths or drag files onto the window.
@@ -321,31 +323,71 @@ The core follows bare-metal rules so the same files build for the Pi:
 - **No allocation after `init()`.** Everything comes from an `Arena` over
   caller-owned memory.
 - **No exceptions, RTTI, threads or file I/O** in `core/`.
-- **Partition ranges are independent.** Per block:
+- **Zero latency, non-uniform partitions** (`ZlConvolver`, used by the
+  app and the plugin). The impulse response is cut into stages
+  (block $B = 64$ in the app and plugin, growth $G = 8$):
 
-      push_input(in)                       // one core
-      accumulate(bank, p0, p1, acc_core)   // any range, any core
-      finish(sum of accumulators, out)     // one core
+  | Stage | Taps | Computed |
+  |---|---|---|
+  | head | $[0, B)$ | direct-form FIR, sample by sample |
+  | sync | $[B, 2BG)$ | partitions of $B$, every block |
+  | async 1 | $[2BG, 2BG^2)$ | partitions of $L = BG$ |
+  | async 2 | $[2BG^2, \text{end})$ | partitions of $L = BG^2$ (largest 8192) |
 
-  so the multicore polling design can give the short head partitions to
-  one core and the long tail to the others. `tests/test_core.cpp` checks
-  that splitting the partitions across three accumulators gives the same
-  output as one.
-- **Impulse-response swaps are click-free.** `IrSwitcher` keeps one
-  frequency-domain delay line and two impulse-response banks; the writer
-  fills the inactive bank, the audio path crossfades, using only
-  `std::atomic<int>` (lock-free on x86-64 and AArch64).
+  An FFT stage is one partition late by construction, and each stage
+  starts at a tap where that lateness is hidden: the sync stage (one block
+  late) at tap $B$, an async stage of block $L$ at tap $2L$. So the output
+  has no latency, and an async stage has $L$ samples of slack: its work
+  for each block of $L$ input samples is cut into $R = L/B$ units (forward
+  FFT, $R-2$ slices of frequency bins, inverse FFT) and spread over the
+  next $R$ audio blocks, one unit per block, so the load stays even.
+  Per sample this costs about $B + 2G + \text{length}/L_\text{last}$
+  complex multiply-adds instead of $\text{length}/B$: 18 times less CPU
+  at 524 288 taps (see Test results).
+- **Multi-core, without threads in the core.** Async units are claimed
+  with atomics (`help()`): any other core or thread can run them ahead of
+  time, and the audio path runs whatever is still due. Bin slices of one
+  unit's job never overlap, so several cores share one accumulator. On the
+  Pi this is the plan for cores 1-3; the desktop builds do not use helpers,
+  because a helper thread pre-empted by the OS mid-unit would stall the
+  audio thread (and the whole job takes under 1 % of a core anyway).
+  `tests/test_core.cpp` runs a helper thread (and writer + audio + helper
+  under ThreadSanitizer) and checks the output is unchanged.
+- **Impulse-response swaps are click-free.** Both convolvers keep one
+  frequency-domain delay line per stage and two impulse-response banks;
+  the writer fills the inactive bank, the audio path crossfades, using
+  only `std::atomic` (lock-free on x86-64 and AArch64). In `ZlConvolver`
+  each stage crossfades as soon as its output for the new bank exists: the
+  head and sync stage at the next block, an async stage within $2R$ blocks
+  (its jobs started after the load compute both banks). The start of a new
+  response is heard at once; its late tail follows within $2L$ samples.
+- **Vectorisation.** The multiply-add loops are written alias-free
+  (`__restrict`) and the head FIR as a sum of shifted copies, so compilers
+  vectorise them for SSE (x86-64 baseline) and NEON (AArch64) without
+  intrinsics. The work is memory-bound, so hand-written SIMD would add
+  little.
 - **FFT** is a portable radix-2 reference implementation behind a small
   interface, so a NEON backend can replace it on the Pi.
+- `IrSwitcher` (uniform partitions, one block of latency) is kept as the
+  simple reference; `PartitionedConvolver` splits by partition ranges
+  (`accumulate`) or bin ranges (`accumulate_bins`).
 
-Convolution: uniformly partitioned overlap-save. Block size $B$, FFT size
-$2B$, $P = \lceil L/B \rceil$ partitions, and per block
+Uniformly partitioned overlap-save, block size $B$, FFT size $2B$,
+$P = \lceil L/B \rceil$ partitions, per block:
 
 $$Y_t = \sum_{p=0}^{P-1} X_{t-p}\, H_p, \qquad y_t = \text{last } B \text{ samples of } \mathrm{IFFT}_{2B}(Y_t).$$
 
-Latency is one block ($B - 1$ samples in the desktop host).
+Each `ZlConvolver` FFT stage is this with its own $B$ (= $L$), applied to
+its slice of taps and delayed by the slice's start.
 
-## Test results (v0.5)
+## Latency
+
+The convolution adds **no latency** in the app and the plugin (since 0.7;
+before, 127 samples). What remains is the audio interface or host buffer:
+in the app *Device period* (64 samples = 1.3 ms at 48 kHz, each way), in
+a DAW its buffer size. The plugin reports 0 to the host.
+
+## Test results (v0.7)
 
     RealFft vs naive DFT                 rel err ≤ 1.4e-07
     PartitionedConvolver vs direct       rel err ≤ 3.4e-07  (5 cases)
@@ -370,7 +412,7 @@ Latency is one block ($B - 1$ samples in the desktop host).
     Fading line echo ratios vs g         max err 2.8e-07
     Image → k-space → reconstruct        0 of 65 536 pixels off at 8 bits
     image_to_cfl.py vs app loader        max rel diff 6e-08
-    Plugin process() vs direct conv      rel err 4.1e-07 (latency 127 compensated)
+    Plugin process() vs direct conv      rel err 2.5e-07, latency 0 (none to compensate)
     Plugin getState/setState round trip  identical
     Plugin follows host tempo            echo at 16 × 7200 samples (100 BPM)
     Equal-power vs linear crossfade      rel err 3.1e-07 vs reference
@@ -403,12 +445,24 @@ Latency is one block ($B - 1$ samples in the desktop host).
     Preset files, settings-only, delete  ok
     Preset text round trip               exact; 24 kB (phantom + strokes),
                                          14 kB (library), damaged text refused
-    Cost per 2.67 ms block, B = 128      65 536 taps ~38 µs (1 %)
-                                         262 144 taps ~171 µs (6 %)
-                                         524 288 taps ~340 µs (13 %)
+    ZlConvolver vs direct, B 64 / 128    rel err 2.5e-07 / 2.8e-07; impulse out
+                                         at sample 0 (host chunks 1-300 samples)
+    ZlConvolver staged crossfade         rel err 2.9e-07 vs exact per-stage
+                                         reference; tail stages start 13 / 109
+                                         blocks later (B = 64)
+    Same with a helper thread            identical; helper ran 990 of 1197 units
+    Writer + audio + helper threads      50 switches, ThreadSanitizer clean
+    Equal-power fade, LiveIr -> ZlConv.  rel err 2.8e-07 / 4.2e-07
+    Average cost per 128 samples,        uniform B=128 (127 latency) / zero-latency
+    this machine (one core, % of 2.67 ms)  65 536 taps   35 µs (1.3 %) / 14 µs (0.5 %)
+                                         262 144 taps  213 µs (8.0 %) / 18 µs (0.7 %)
+                                         524 288 taps  441 µs (16.5 %) / 24 µs (0.9 %)
+    Worst block, zero-latency            ~185 µs at B=128, ~110 µs at B=64 (the
+                                         FFT units of the largest stage)
 
 Not tested here (Linux container, no Windows, no DAW, no sound card, no
-MIDI hardware): the GUI and audio inside a DAW, the plugin's sidechain
+MIDI hardware): the GUI and audio inside a DAW (including how a host
+treats the new zero latency), the app's audio path with a real device, the plugin's sidechain
 routing and MIDI routing in a real host, any real MIDI instrument (the
 KeyStep 37's knob CCs are an assumption; learn fixes them), the app's
 Windows MIDI input, the clipboard inside a DAW window,

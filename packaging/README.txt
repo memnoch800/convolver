@@ -1,4 +1,4 @@
-K-space Convolver 0.6.0
+K-space Convolver 0.7.0
 =======================
 
 Paint on MRI k-space and hear it as a convolution reverb, live.
@@ -24,7 +24,16 @@ VST3 plugin
 2. Rescan plug-ins in your DAW (Reaper: Options > Preferences > Plug-ins >
    VST > Re-scan) and add "K-space Convolver" to a track.
 Wet, Dry, Output and Bypass are automatable; the canvas and settings are
-saved with the project. Latency: 127 samples (reported to the host).
+saved with the project. Latency: none (reported to the host as 0).
+
+New in 0.7: zero latency
+------------------------
+The convolution no longer adds any delay (before: 127 samples). Playing
+through the plug-in or the app, you hear only your interface's buffer.
+Long responses also cost much less CPU (about 1 % of a core for 10 s of
+reverb, was 16 %). In the app, "Block size" is now "Device period": the
+only latency left. When a response changes, its start is heard at once
+and its tail (beyond about 20 ms / 0.17 s) crossfades a little later.
 
 New in 0.6: MIDI control for any instrument
 -------------------------------------------
