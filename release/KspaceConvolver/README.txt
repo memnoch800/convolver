@@ -27,6 +27,17 @@ VST3 plugin
 Wet, Dry, Output and Bypass are automatable; the canvas and settings are
 saved with the project. Latency: none (reported to the host as 0).
 
+New in 0.11: instant live mode (plug-in)
+---------------------------------------
+- Live panel > "Instant (follows within ~1 ms)": the plug-in snapshots
+  the sidechain every 2-16 blocks of 32 samples on the audio thread and
+  switches to it almost at once. A sound on the sidechain reaches the
+  output in about 1 ms (normal live mode: 25-36 ms). Costs much more CPU
+  with long windows (2 s window: 25-40 % of a core; 0.5 s: 6-9 %).
+  Pitch is not applied in instant mode. Off by default.
+- The plug-in's convolver block is 32 samples (was 64): canvas edits and
+  snapshots start up to 0.7 ms sooner, for a little more CPU.
+
 New in 0.10: faster FFT
 -----------------------
 A SIMD FFT (pffft) makes the convolution cheaper: about 40 % less CPU
