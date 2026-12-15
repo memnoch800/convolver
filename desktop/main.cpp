@@ -57,7 +57,7 @@ int main() {
         std::lock_guard<std::mutex> l(eng_mu);
         if (!eng.running()) return true;
         if (live && live->enabled()) return true;  // live mode: resent when it ends
-        kcui::LiveRunner::canvas_fade(eng.switcher(), (float)eng.sample_rate(), eng.block_size());
+        kcui::LiveRunner::canvas_fade(eng.switcher(), (float)eng.sample_rate(), Engine::kConvBlock);
         return eng.try_load_ir(h, n);
     });
     // Live mode: the second sound (a capture channel or the audio file) as
@@ -65,7 +65,7 @@ int main() {
     auto runner = std::make_unique<kcui::LiveRunner>(
         [&](kcui::LiveRunner& r) {
             std::lock_guard<std::mutex> l(eng_mu);
-            if (eng.running()) r.step(eng.live_ir(), eng.switcher(), (float)eng.sample_rate(), eng.block_size());
+            if (eng.running()) r.step(eng.live_ir(), eng.switcher(), (float)eng.sample_rate(), Engine::kConvBlock);
         },
         [&] { painter.worker().resend(); });
     {
@@ -187,7 +187,9 @@ int main() {
                 }
                 combo("Output device", ecfg.playback_index, eng.playback_devices());
                 const char* bs[] = {"64", "128", "256", "512"};
-                ImGui::Combo("Block size", &block_idx, bs, 4);
+                ImGui::Combo("Device period", &block_idx, bs, 4);
+                ImGui::SetItemTooltip("Samples per audio callback: the only latency (the convolver adds none). "
+                                      "Smaller = lower latency, more risk of dropouts.");
                 ImGui::Checkbox("WASAPI exclusive mode (lower latency)", &ecfg.exclusive);
                 if (ImGui::Button(eng.running() ? "Restart audio" : "Start audio")) restart_audio();
                 ImGui::SameLine();

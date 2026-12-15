@@ -55,9 +55,9 @@ int main(){
     AudioBusBuffers ib{}; ib.numChannels=2; ib.channelBuffers32=in; AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
     ProcessData pd; pd.numSamples=n; pd.numInputs=1; pd.inputs=&ib; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32;
     p->process(pd); pos+=n; }
-  // expected: out = 0.7 * (1.0 * conv(mono, h) + 0.0 * dry), delayed by 127
-  const int lat=127; double err=0, pk=0;
-  for(int n=lat;n<N;n+=7){ int m=n-lat; double c=0; for(size_t j=0;j<h.size()&&j<=(size_t)m;j++) c+=0.5*(L[m-j]+R[m-j])*h[j];
+  // expected: out = 0.7 * (1.0 * conv(mono, h) + 0.0 * dry), with the reported latency (0)
+  const int lat=(int)p->getLatencySamples(); double err=0, pk=0;
+  for(int n=lat;n<N;n+=(n<300?1:7)){ int m=n-lat; double c=0; for(size_t j=0;j<h.size()&&j<=(size_t)m;j++) c+=0.5*(L[m-j]+R[m-j])*h[j];
     double ref=0.7*c; pk=std::fmax(pk,std::fabs(ref)); err=std::fmax(err,std::fabs(OL[n]-ref)); err=std::fmax(err,std::fabs(OR[n]-ref)); }
   printf("process vs direct convolution: max rel err %.2e\n", err/pk);
   // state round trip

@@ -8,7 +8,7 @@
 #include <thread>
 #include <vector>
 
-#include "../core/ir_switcher.h"
+#include "../core/zl_convolver.h"
 #include "../core/live_ir.h"
 #include "../desktop/shared/painter.h"
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
@@ -47,7 +47,7 @@ public:
                                           SpeakerArrangement* outputs, int32 numOuts) SMTG_OVERRIDE;
     tresult PLUGIN_API canProcessSampleSize(int32 size) SMTG_OVERRIDE;
     tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE;
-    uint32 PLUGIN_API getLatencySamples() SMTG_OVERRIDE { return (uint32)(kBlock - 1); }
+    uint32 PLUGIN_API getLatencySamples() SMTG_OVERRIDE { return 0; }  // zero-latency convolver
     // Tail: the response loaded (a canvas response or a live snapshot).
     uint32 PLUGIN_API getTailSamples() SMTG_OVERRIDE { return (uint32)ir_len_.load(); }
     tresult PLUGIN_API setState(IBStream* state) SMTG_OVERRIDE;
@@ -80,7 +80,9 @@ public:
     void edit_param(ParamID id, double plain, int phase);  // phase: 0 begin, 1 perform, 2 end
     double param_plain(ParamID id);
 
-    static constexpr int kBlock = 128;
+    // Convolver block: CPU cost only (ZlConvolver adds no latency).
+    static constexpr int kBlock = 64;
+    static constexpr int kChunk = 256;
 
 private:
     bool sink(const float* h, int n);
@@ -103,10 +105,9 @@ private:
     // Real-time state (allocated in setActive).
     std::vector<unsigned char> mem_;
     kc::Arena arena_;
-    kc::IrSwitcher sw_;
+    kc::ZlConvolver sw_;
     kc::LiveIr live_;
-    std::vector<float> blk_in_, blk_out_, out_l_, out_r_, dry_l_, dry_r_;
-    int in_count_ = 0, out_read_ = kBlock;
+    std::vector<float> xbuf_, ybuf_, dry_l_, dry_r_;
 
     std::atomic<float> wet_{1.0f}, dry_{0.0f}, out_{0.7f};
     std::atomic<bool> bypass_{false};

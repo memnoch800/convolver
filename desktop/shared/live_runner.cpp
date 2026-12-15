@@ -29,11 +29,11 @@ void LiveRunner::configure(const Params& p) {
     if (wake) cv_.notify_all();
 }
 
-void LiveRunner::canvas_fade(kc::IrSwitcher& sw, float fs, int block) {
+void LiveRunner::canvas_fade(kc::IrTarget& sw, float fs, int block) {
     sw.set_fade(canvas_fade_blocks(fs, block), kc::FadeShape::Linear);
 }
 
-int LiveRunner::step(kc::LiveIr& live, kc::IrSwitcher& sw, float fs, int block) {
+int LiveRunner::step(kc::LiveIr& live, kc::IrTarget& sw, float fs, int block) {
     Params p;
     {
         std::lock_guard<std::mutex> l(mu_);

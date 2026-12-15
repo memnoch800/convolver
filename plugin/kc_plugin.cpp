@@ -239,32 +239,26 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
         std::lock_guard<std::mutex> l(dsp_mu_);
         if (state) {
             const int maxIr = 1 << 19;
-            const int maxP = (maxIr + kBlock - 1) / kBlock;
-            const std::size_t K = kBlock + 1;
             const int maxWin = (int)std::ceil(kcui::kLiveMaxWindowS * fs_.load());
-            mem_.assign((std::size_t)maxP * K * 4 * 6 + (std::size_t)maxWin * 4 * 5 + (1 << 20), 0);
+            mem_.assign(kc::ZlConvolver::bytes_needed(kBlock, maxIr) + (std::size_t)maxWin * 4 * 5 + (1 << 20), 0);
             arena_.reset(mem_.data(), mem_.size());
             const int fade = kcui::canvas_fade_blocks(fs_.load(), kBlock);
-            sw_.init(arena_, kBlock, maxP, fade);
+            sw_.init(arena_, kBlock, maxIr, fade);
             live_.init(arena_, maxWin);
             const std::vector<float> ir = painter_->worker().last_ir();
             if (!ir.empty() && painter_->worker().last_fs() == (int)fs_.load()) {
                 sw_.try_load(ir.data(), (int)ir.size());
                 std::vector<float> z(kBlock, 0.0f), o(kBlock);
-                while (sw_.busy()) sw_.process(z.data(), o.data());
+                while (sw_.busy()) sw_.process(z.data(), o.data(), kBlock);
                 sw_.reset_state();
                 ir_len_ = (int)ir.size();
             } else {
                 need_rebuild = true;
             }
-            blk_in_.assign(kBlock, 0.0f);
-            blk_out_.assign(kBlock, 0.0f);
-            out_l_.assign(kBlock, 0.0f);
-            out_r_.assign(kBlock, 0.0f);
-            dry_l_.assign(kBlock, 0.0f);
-            dry_r_.assign(kBlock, 0.0f);
-            in_count_ = 0;
-            out_read_ = kBlock;
+            xbuf_.assign(kChunk, 0.0f);
+            ybuf_.assign(kChunk, 0.0f);
+            dry_l_.assign(kChunk, 0.0f);
+            dry_r_.assign(kChunk, 0.0f);
             active_ = true;
         } else {
             active_ = false;
@@ -326,44 +320,39 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
     const bool byp = bypass_.load();
     float ipk = 0.0f, opk = 0.0f;
 
-    for (int32 f = 0; f < data.numSamples; ++f) {
-        const float l = nin > 0 ? in[0][f] : 0.0f;
-        float r = nin > 1 ? in[1][f] : l;
-        if (live) {
-            float sx = 0.0f;
-            if (right_side) {
-                sx = r;
-                r = l;
-            } else if (nside > 0) {
-                for (int c = 0; c < nside; ++c) sx += side[c][f];
-                sx /= (float)nside;
+    // In chunks: gather, convolve (no added latency), mix.
+    for (int32 f0 = 0; f0 < data.numSamples; f0 += kChunk) {
+        const int n = std::min<int>(kChunk, data.numSamples - f0);
+        for (int j = 0; j < n; ++j) {
+            const int32 f = f0 + j;
+            const float l = nin > 0 ? in[0][f] : 0.0f;
+            float r = nin > 1 ? in[1][f] : l;
+            if (live) {
+                float sx = 0.0f;
+                if (right_side) {
+                    sx = r;
+                    r = l;
+                } else if (nside > 0) {
+                    for (int c = 0; c < nside; ++c) sx += side[c][f];
+                    sx /= (float)nside;
+                }
+                spk = std::max(spk, std::fabs(sx));
+                live_.push1(sx);
             }
-            spk = std::max(spk, std::fabs(sx));
-            live_.push1(sx);
+            const float x = 0.5f * (l + r);
+            ipk = std::max(ipk, std::fabs(x));
+            xbuf_[j] = x;
+            dry_l_[j] = l;
+            dry_r_[j] = r;
         }
-        const float x = 0.5f * (l + r);
-        ipk = std::max(ipk, std::fabs(x));
-        blk_in_[in_count_] = x;
-        dry_l_[in_count_] = l;
-        dry_r_[in_count_] = r;
-        if (++in_count_ == kBlock) {
-            sw_.process(blk_in_.data(), blk_out_.data());
-            for (int i = 0; i < kBlock; ++i) {
-                out_l_[i] = og * (byp ? dry_l_[i] : wg * blk_out_[i] + dg * dry_l_[i]);
-                out_r_[i] = og * (byp ? dry_r_[i] : wg * blk_out_[i] + dg * dry_r_[i]);
-            }
-            in_count_ = 0;
-            out_read_ = 0;
+        sw_.process(xbuf_.data(), ybuf_.data(), n);
+        for (int j = 0; j < n; ++j) {
+            const float yl = og * (byp ? dry_l_[j] : wg * ybuf_[j] + dg * dry_l_[j]);
+            const float yr = og * (byp ? dry_r_[j] : wg * ybuf_[j] + dg * dry_r_[j]);
+            opk = std::max(opk, std::max(std::fabs(yl), std::fabs(yr)));
+            if (nout > 0) out[0][f0 + j] = yl;
+            if (nout > 1) out[1][f0 + j] = yr;
         }
-        float yl = 0.0f, yr = 0.0f;
-        if (out_read_ < kBlock) {
-            yl = out_l_[out_read_];
-            yr = out_r_[out_read_];
-            ++out_read_;
-        }
-        opk = std::max(opk, std::max(std::fabs(yl), std::fabs(yr)));
-        if (nout > 0) out[0][f] = yl;
-        if (nout > 1) out[1][f] = yr;
     }
     ob.silenceFlags = 0;
     in_peak_ = std::max(ipk, in_peak_.load() * 0.9f);

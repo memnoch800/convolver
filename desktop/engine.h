@@ -1,10 +1,10 @@
-// engine.h - audio host: miniaudio device -> fixed blocks -> IrSwitcher.
+// engine.h - audio host: miniaudio device -> ZlConvolver (zero latency).
 #pragma once
 #include <atomic>
 #include <string>
 #include <vector>
 
-#include "../core/ir_switcher.h"
+#include "../core/zl_convolver.h"
 #include "../core/live_ir.h"
 #include "miniaudio.h"
 
@@ -15,6 +15,8 @@ struct DeviceEntry {
 
 class Engine {
 public:
+    // Convolver block: CPU cost only, the convolver adds no latency.
+    static constexpr int kConvBlock = 64;
     Engine();
     ~Engine();
 
@@ -57,7 +59,7 @@ public:
     int sample_rate() const { return (int)sample_rate_.load(); }
     int block_size() const { return B_; }
     // Live mode, writer side (one thread, with the same lock as try_load_ir).
-    kc::IrSwitcher& switcher() { return sw_; }
+    kc::ZlConvolver& switcher() { return sw_; }
     kc::LiveIr& live_ir() { return live_; }
 
     std::atomic<float> wet{1.0f}, dry{0.0f}, out_gain{0.7f}, in_gain{1.0f};
@@ -81,11 +83,11 @@ private:
     // Real-time state, allocated in start().
     std::vector<unsigned char> mem_;
     kc::Arena arena_;
-    kc::IrSwitcher sw_;
+    kc::ZlConvolver sw_;
     kc::LiveIr live_;
     int B_ = 128;
-    std::vector<float> in_fifo_, out_fifo_, blk_in_, blk_out_, dry_fifo_, dec_buf_;
-    std::size_t in_count_ = 0, out_count_ = 0, out_read_ = 0;
+    static constexpr int kChunk = 256;
+    std::vector<float> xbuf_, ybuf_, dec_buf_;
     int cap_channels_ = 0, play_channels_ = 2;
     std::atomic<float> sample_rate_{48000.0f};
 };

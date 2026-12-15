@@ -231,7 +231,7 @@ void KspaceEditor::draw() {
     painter.draw_main(fs, [&] {
         if (!ImGui::CollapsingHeader("Output", ImGuiTreeNodeFlags_DefaultOpen)) return;
         const float lw = ImGui::CalcItemWidth();
-        ImGui::Text("%.0f Hz, latency %d samples", fs, KspacePlugin::kBlock - 1);
+        ImGui::Text("%.0f Hz, latency 0 samples (zero-latency convolver)", fs);
         ImGui::ProgressBar(std::min(1.0f, plugin_->meter_in()), ImVec2(lw, 0), "");
         ImGui::SameLine();
         ImGui::TextUnformatted("in");

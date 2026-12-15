@@ -86,16 +86,16 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
         dec_ok_ = true;
     }
 
-    // Real-time memory: convolver with two banks plus scratch.
-    const int maxP = (c.max_ir_samples + B_ - 1) / B_;
-    const std::size_t K = (std::size_t)B_ + 1;
+    // Real-time memory: zero-latency convolver (two banks) plus live mode.
+    // The convolver's block is fixed (64): it sets only CPU cost, never
+    // latency; the device period alone sets the latency.
     const int maxWin = (int)std::ceil(c.max_live_window_s * dev_.sampleRate);
-    std::size_t bytes = (std::size_t)maxP * K * 4 * 6 + (std::size_t)B_ * 4 * 64 +
-                        (std::size_t)maxWin * 4 * 5 + (1 << 20);
+    std::size_t bytes = kc::ZlConvolver::bytes_needed(kConvBlock, c.max_ir_samples) + (std::size_t)maxWin * 4 * 5 +
+                        (1 << 20);
     mem_.assign(bytes, 0);
     arena_.reset(mem_.data(), mem_.size());
-    const int fade_blocks = (int)std::lround(0.05 * dev_.sampleRate / B_);
-    if (!sw_.init(arena_, B_, maxP, fade_blocks < 1 ? 1 : fade_blocks)) {
+    const int fade_blocks = (int)std::lround(0.05 * dev_.sampleRate / kConvBlock);
+    if (!sw_.init(arena_, kConvBlock, c.max_ir_samples, fade_blocks < 1 ? 1 : fade_blocks)) {
         error_ = "out of memory for the convolver";
         stop();
         return false;
@@ -108,17 +108,13 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     if (!initial_ir.empty()) {
         sw_.try_load(initial_ir.data(), (int)initial_ir.size());
         // Complete the first fade now (no audio is running yet).
-        std::vector<float> z(B_, 0.0f), o(B_);
-        while (sw_.busy()) sw_.process(z.data(), o.data());
+        std::vector<float> z(kConvBlock, 0.0f), o(kConvBlock);
+        while (sw_.busy()) sw_.process(z.data(), o.data(), kConvBlock);
         sw_.reset_state();
     }
-    blk_in_.assign(B_, 0.0f);
-    blk_out_.assign(B_, 0.0f);
-    dry_fifo_.assign(B_, 0.0f);
-    out_fifo_.assign(B_, 0.0f);
+    xbuf_.assign(kChunk, 0.0f);
+    ybuf_.assign(kChunk, 0.0f);
     dec_buf_.assign(8192, 0.0f);
-    in_count_ = 0;
-    out_read_ = (std::size_t)B_;  // nothing ready yet
     xruns.store(0);
 
     if (ma_device_start(&dev_) != MA_SUCCESS) {
@@ -150,7 +146,7 @@ bool Engine::try_load_ir(const float* h, int len) {
 std::string Engine::status() const {
     if (!running_) return "stopped";
     char buf[256];
-    std::snprintf(buf, sizeof buf, "%s | %u Hz | block %d (%.1f ms) | %s",
+    std::snprintf(buf, sizeof buf, "%s | %u Hz | period %d (%.1f ms), convolver adds 0 | %s",
                   cfg_.use_file ? "file input" : "interface input", dev_.sampleRate, B_,
                   1000.0 * B_ / dev_.sampleRate,
                   dev_.playback.shareMode == ma_share_mode_exclusive ? "exclusive"
@@ -162,8 +158,8 @@ void Engine::callback(ma_device* d, void* out, const void* in, ma_uint32 frames)
     static_cast<Engine*>(d->pUserData)->process((float*)out, (const float*)in, frames);
 }
 
-// Per frame: collect input into a block; when a block is full, convolve it
-// and start emitting it. Latency is B - 1 samples whatever the callback size.
+// In chunks of up to kChunk frames: gather the mono input, convolve it with
+// no added latency, mix and write the output.
 void Engine::process(float* out, const float* in, ma_uint32 frames) {
     const float ig = in_gain.load(std::memory_order_relaxed);
     const float wg = wet.load(std::memory_order_relaxed);
@@ -196,44 +192,40 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
     const bool side_file = cfg_.side_source == 1 && file;
     float spk = 0.0f;
 
-    for (ma_uint32 f = 0; f < frames; ++f) {
-        if (side_cap || side_file) {
-            const float sx = side_file ? (f < dec_buf_.size() ? file[f] : 0.0f)
-                                       : in[(std::size_t)f * cap_channels_ + cfg_.side_channel];
-            spk = std::fmax(spk, std::fabs(sx));
-            live_.push1(sx);
-        }
-        float x = 0.0f;
-        if (file && cfg_.use_file) {
-            x = f < dec_buf_.size() ? file[f] : 0.0f;
-        } else if (in && cap_channels_ > 0) {
-            const float* fr = in + (std::size_t)f * cap_channels_;
-            if (cfg_.input_channel >= 0 && cfg_.input_channel < cap_channels_) {
-                x = fr[cfg_.input_channel];
-            } else {
-                for (int c = 0; c < cap_channels_; ++c) x += fr[c];
-                x /= (float)cap_channels_;
+    for (ma_uint32 f0 = 0; f0 < frames; f0 += kChunk) {
+        const int n = (int)(frames - f0 < (ma_uint32)kChunk ? frames - f0 : (ma_uint32)kChunk);
+        for (int j = 0; j < n; ++j) {
+            const ma_uint32 f = f0 + (ma_uint32)j;
+            if (side_cap || side_file) {
+                const float sx = side_file ? (f < dec_buf_.size() ? file[f] : 0.0f)
+                                           : in[(std::size_t)f * cap_channels_ + cfg_.side_channel];
+                spk = std::fmax(spk, std::fabs(sx));
+                live_.push1(sx);
             }
-        }
-        x *= ig;
-        ipk = std::fmax(ipk, std::fabs(x));
-        blk_in_[in_count_] = x;
-        dry_fifo_[in_count_] = x;
-        if (++in_count_ == (std::size_t)B_) {
-            sw_.process(blk_in_.data(), blk_out_.data());
-            for (int i = 0; i < B_; ++i) {
-                const float y = byp ? dry_fifo_[i] : (wg * blk_out_[i] + dg * dry_fifo_[i]);
-                out_fifo_[i] = og * y;
+            float x = 0.0f;
+            if (file && cfg_.use_file) {
+                x = f < dec_buf_.size() ? file[f] : 0.0f;
+            } else if (in && cap_channels_ > 0) {
+                const float* fr = in + (std::size_t)f * cap_channels_;
+                if (cfg_.input_channel >= 0 && cfg_.input_channel < cap_channels_) {
+                    x = fr[cfg_.input_channel];
+                } else {
+                    for (int c = 0; c < cap_channels_; ++c) x += fr[c];
+                    x /= (float)cap_channels_;
+                }
             }
-            in_count_ = 0;
-            out_read_ = 0;
+            x *= ig;
+            ipk = std::fmax(ipk, std::fabs(x));
+            xbuf_[j] = x;
         }
-        float y = 0.0f;
-        if (out_read_ < (std::size_t)B_) y = out_fifo_[out_read_++];
-        if (y > 1.0f) y = 1.0f;
-        if (y < -1.0f) y = -1.0f;
-        opk = std::fmax(opk, std::fabs(y));
-        for (int c = 0; c < play_channels_; ++c) out[(std::size_t)f * play_channels_ + c] = y;
+        sw_.process(xbuf_.data(), ybuf_.data(), n);
+        for (int j = 0; j < n; ++j) {
+            float y = og * (byp ? xbuf_[j] : (wg * ybuf_[j] + dg * xbuf_[j]));
+            if (y > 1.0f) y = 1.0f;
+            if (y < -1.0f) y = -1.0f;
+            opk = std::fmax(opk, std::fabs(y));
+            for (int c = 0; c < play_channels_; ++c) out[(std::size_t)(f0 + j) * play_channels_ + c] = y;
+        }
     }
     // Meters: decay toward the new peak.
     in_peak.store(std::fmax(ipk, in_peak.load(std::memory_order_relaxed) * 0.9f),

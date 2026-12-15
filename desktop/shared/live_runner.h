@@ -3,7 +3,7 @@
 // The host's audio path pushes the second signal (sidechain) into a
 // kc::LiveIr. LiveRunner's thread wakes every few milliseconds while live
 // mode is on and calls the host's tick, which takes the host's DSP lock and
-// calls step() with its LiveIr and IrSwitcher. step() sets the live
+// calls step() with its LiveIr and convolver (an IrTarget). step() sets the live
 // crossfade (length and shape) and lets LiveIr load a new snapshot when one
 // is due. Canvas responses use canvas_fade() before their own try_load.
 //
@@ -18,7 +18,7 @@
 #include <thread>
 #include <vector>
 
-#include "../../core/ir_switcher.h"
+#include "../../core/ir_target.h"
 #include "../../core/live_ir.h"
 #include "canvas_model.h"
 
@@ -38,9 +38,9 @@ public:
     int source() const { return source_.load(std::memory_order_relaxed); }
 
     // Inside tick, with the host's DSP lock held. Returns a LiveIr result.
-    int step(kc::LiveIr& live, kc::IrSwitcher& sw, float fs, int block);
+    int step(kc::LiveIr& live, kc::IrTarget& sw, float fs, int block);
     // Before a canvas response is loaded (DSP lock held).
-    static void canvas_fade(kc::IrSwitcher& sw, float fs, int block);
+    static void canvas_fade(kc::IrTarget& sw, float fs, int block);
 
     // Performance controls (any thread, lock-free).
     // grab(): take a snapshot at the next tick, even while frozen.
