@@ -40,6 +40,7 @@ add_library(kc_core STATIC
   core/convolver.cpp
   core/ir_switcher.cpp
   core/zl_convolver.cpp
+  core/zl_dual.cpp
   core/kspace_ir.cpp
   core/live_ir.cpp)
 target_include_directories(kc_core PUBLIC core)

@@ -114,6 +114,7 @@ void ZlConvolver::reset_state() {
     }
     pos_ = 0;
     block_ = 0;
+    zrun_ = 1 << 30;
 }
 
 void ZlConvolver::set_fade(int fade_blocks, FadeShape shape) {
@@ -198,12 +199,13 @@ void ZlConvolver::run_unit(Async& s, long g) {
         const int K = s.L + 1, c = u - 1;
         const int k0 = (int)((long)c * K / s.C), k1 = (int)((long)(c + 1) * K / s.C);
         for (int b = 0; b < 2; ++b)
-            if ((msk >> b & 1) && s.conv.partitions(b) > 0) s.conv.accumulate_bins(b, k0, k1, s.acc[b]);
+            if ((msk >> b & 1) && s.conv.partitions(b) > 0 && !s.conv.silent(b))
+                s.conv.accumulate_bins(b, k0, k1, s.acc[b]);
     } else {
         for (int b = 0; b < 2; ++b) {
             if (!(msk >> b & 1)) continue;
             float* o = s.out[j % 3][b];
-            if (s.conv.partitions(b) > 0) {
+            if (s.conv.partitions(b) > 0 && !s.conv.silent(b)) {
                 s.conv.finish(s.acc[b], o);
             } else {
                 for (int i = 0; i < s.L; ++i) o[i] = 0.0f;
@@ -333,7 +335,7 @@ void ZlConvolver::boundary() {
     // Sync stage output for block c.
     for (int bk = 0; bk < 2; ++bk) {
         if (!(mask >> bk & 1)) continue;
-        if (sync_.partitions(bk) > 0) {
+        if (sync_.partitions(bk) > 0 && !sync_.silent(bk)) {
             sync_.clear_acc(sacc_);
             sync_.accumulate(bk, 0, sync_.partitions(bk), sacc_);
             sync_.finish(sacc_, sync_out_[bk]);
@@ -360,11 +362,22 @@ void ZlConvolver::process(const float* in, float* out, int n) {
     while (i < n) {
         int chunk = B_ - pos_;
         if (chunk > n - i) chunk = n - i;
-        for (int j = 0; j < chunk; ++j) blk_[pos_ + j] = in[i + j];
+        for (int j = 0; j < chunk; ++j) {
+            const float v = in[i + j];
+            blk_[pos_ + j] = v;
+            zrun_ = v != 0.0f ? 0 : (zrun_ < (1 << 30) ? zrun_ + 1 : zrun_);
+        }
         const int a = active_, o = 1 - active_;
         const int nb = switching_ ? 2 : 1;
         // Head FIR, as a sum of shifted copies (vectorises; no reduction).
+        // Skipped when its whole input window is silent.
+        const bool hsilent = zrun_ >= B_ + chunk - 1;
         for (int q = 0; q < nb; ++q) {
+            if (hsilent) {
+                float* y = tmp_[q == 0 ? a : o];
+                for (int j = 0; j < chunk; ++j) y[j] = 0.0f;
+                continue;
+            }
             const int bk = q == 0 ? a : o;
             float* __restrict y = tmp_[bk];
             const float* __restrict hr = hrev_[bk];

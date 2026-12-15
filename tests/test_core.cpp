@@ -15,6 +15,7 @@
 #include "../core/kspace_ir.h"
 #include "../core/live_ir.h"
 #include "../core/zl_convolver.h"
+#include "../core/zl_dual.h"
 #include "../core/denormals.h"
 #include <atomic>
 #include <thread>
@@ -942,6 +943,116 @@ static void bench() {
     }
 }
 
+static void test_zl_silence() {
+    std::printf("ZlConvolver: silent input is skipped exactly (gaps, a load during silence)\n");
+    const int B = 64, hlen = 20000;
+    Mem m(ZlConvolver::bytes_needed(B, hlen, 512));
+    ZlConvolver z;
+    CHECK(z.init(m.arena, B, hlen, 4, 512), "init");
+    auto h = decaying(hlen, 31, 6000.0f);
+    zl_settle(z, h);
+    // Bursts of noise between silences longer and shorter than the response.
+    std::vector<float> x(120000, 0.0f);
+    auto nz = noise((int)x.size(), 32);
+    for (int i = 0; i < (int)x.size(); ++i)
+        if ((i >= 100 && i < 3100) || (i >= 40000 && i < 40001) || (i >= 47000 && i < 47500) ||
+            (i >= 90000 && i < 91234))
+            x[i] = nz[i];
+    auto y = zl_run(z, x, 5);
+    auto r = direct_conv(x, h);
+    double e = 0, pk = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+        e = std::fmax(e, std::fabs(y[i] - r[i]));
+        pk = std::fmax(pk, std::fabs(r[i]));
+    }
+    // A new response loaded during silence, then sound: after the fade,
+    // exactly the new convolution.
+    auto h2 = decaying(hlen, 33, 3000.0f);
+    std::vector<float> zero(B, 0.0f), o(B);
+    for (int i = 0; i < 500; ++i) z.process(zero.data(), o.data(), B);
+    bool zero_out = true;
+    for (int i = 0; i < B; ++i) zero_out = zero_out && o[i] == 0.0f;
+    CHECK(z.try_load(h2.data(), hlen), "load in silence");
+    while (z.busy()) z.process(zero.data(), o.data(), B);
+    auto x2 = noise(30000, 34);
+    auto y2 = zl_run(z, x2, 6);
+    auto r2 = direct_conv(x2, h2);
+    double e2 = 0, pk2 = 0;
+    for (size_t i = 0; i < x2.size(); ++i) {
+        e2 = std::fmax(e2, std::fabs(y2[i] - r2[i]));
+        pk2 = std::fmax(pk2, std::fabs(r2[i]));
+    }
+    std::printf("  gaps: rel err %.2e; output exactly 0 after the tail %d; new response after silence rel err %.2e\n",
+                e / pk, (int)zero_out, e2 / pk2);
+    CHECK(e / pk < 1e-5 && zero_out && e2 / pk2 < 1e-5, "silence exact");
+}
+
+static void test_zl_dual() {
+    std::printf("ZlDual: short responses on the fast layout, long ones on the cheap one, crossfade between\n");
+    const int B = 64, maxlen = 60000, split = 20000;
+    Mem m(ZlDual::bytes_needed(B, maxlen, split, 300));
+    ZlDual d;
+    CHECK(d.init(m.arena, B, maxlen, split, 4, 300), "init");
+    std::vector<float> zero(B, 0.0f), o(B);
+    auto run = [&](const std::vector<float>& x, unsigned seed) {
+        std::vector<float> y(x.size());
+        std::mt19937 rng(seed);
+        std::uniform_int_distribution<int> dist(1, 300);
+        size_t i = 0;
+        while (i < x.size()) {
+            const int n = (int)std::min<size_t>((size_t)dist(rng), x.size() - i);
+            d.process(x.data() + i, y.data() + i, n);
+            i += n;
+        }
+        return y;
+    };
+    auto settle = [&](const std::vector<float>& h) {
+        bool ok = d.try_load(h.data(), (int)h.size());
+        auto x = noise(70000, 40 + (unsigned)h.size());  // keep sound going through the switch
+        size_t i = 0;
+        while (d.busy() && i + B <= x.size()) {
+            d.process(x.data() + i, o.data(), B);
+            i += B;
+        }
+        return ok && !d.busy();
+    };
+    // Exact after each switch: the new layout had the whole input history.
+    const int lens[4] = {12000, 50000, 8000, 59000};
+    const bool want_long[4] = {false, true, false, true};
+    double worst = 0;
+    bool layouts = true, settled = true;
+    for (int k = 0; k < 4; ++k) {
+        auto h = decaying(lens[k], 50 + k, lens[k] / 4.0f);
+        settled = settled && settle(h);
+        layouts = layouts && d.long_active() == want_long[k];
+        // Prefix of the measured input: history that is already in.
+        auto x = noise(90000, 60 + k);
+        auto y = run(x, 70 + k);
+        auto r = direct_conv(x, h);
+        double e = 0, pk = 0;
+        for (size_t i = 0; i < x.size(); ++i) {
+            if ((int)i < lens[k]) continue;  // before the response is full of this input
+            e = std::fmax(e, std::fabs(y[i] - r[i]));
+            pk = std::fmax(pk, std::fabs(r[i]));
+        }
+        worst = std::fmax(worst, e / pk);
+    }
+    // In-place processing.
+    auto x = noise(5000, 80);
+    auto y = x;
+    d.reset_state();
+    std::vector<float> yr(x.size());
+    for (size_t i = 0; i < x.size(); i += 250) d.process(y.data() + i, y.data() + i, 250);
+    d.reset_state();
+    for (size_t i = 0; i < x.size(); i += 250) d.process(x.data() + i, yr.data() + i, 250);
+    double ip = 0;
+    for (size_t i = 0; i < x.size(); ++i) ip = std::fmax(ip, std::fabs(y[i] - yr[i]));
+    std::printf("  12000 / 50000 / 8000 / 59000 taps (split 20000): layouts ok %d, settled %d, "
+                "rel err after each switch %.2e, in place diff %.1e\n",
+                (int)layouts, (int)settled, worst, ip);
+    CHECK(layouts && settled && worst < 1e-5 && ip == 0.0, "dual layout");
+}
+
 static void test_live_force_at() {
     std::printf("LiveIr: force_at() snapshots the window ending at a given ring position\n");
     const int B = 64, W = 1000;
@@ -1001,6 +1112,8 @@ int main() {
     test_zl_switch(true);
     test_zl_equal_power();
     test_zl_live();
+    test_zl_silence();
+    test_zl_dual();
     test_zl_threads();
     test_denormals();
     bench();

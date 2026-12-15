@@ -41,6 +41,9 @@ public:
     // Returns the number of partitions used.
     int load_ir(int bank, const float* h, int length);
     int partitions(int bank) const { return np_[bank]; }
+    // True when every input block bank's partitions read is silent, so the
+    // output of accumulate + finish would be exactly zero (skip them).
+    bool silent(int bank) const { return zslots_ >= np_[bank]; }
 
     void push_input(const float* in);
     void clear_acc(Spectrum acc) const;
@@ -74,6 +77,7 @@ private:
     float* fdl_re_ = nullptr;  // maxP * K
     float* fdl_im_ = nullptr;
     int head_ = 0;             // FDL slot of the newest block
+    int zslots_ = 0;           // newest FDL slots that are all zero (silent input)
     float* h_re_[2] = {nullptr, nullptr};  // maxP * K per bank
     float* h_im_[2] = {nullptr, nullptr};
     int np_[2] = {0, 0};

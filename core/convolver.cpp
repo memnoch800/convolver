@@ -22,6 +22,7 @@ bool PartitionedConvolver::init(Arena& a, int block_size, int max_partitions) {
     time_load_ = a.alloc<float>(N_);
     acc_ = make_acc(a);
     head_ = 0;
+    zslots_ = 0;
     np_[0] = np_[1] = 0;
     return !a.failed();
 }
@@ -53,10 +54,28 @@ int PartitionedConvolver::load_ir(int bank, const float* h, int length) {
 
 void PartitionedConvolver::push_input(const float* in) {
     // Slide: [old | new] where old is the previous block.
-    for (int i = 0; i < B_; ++i) in_[i] = in_[B_ + i];
-    for (int i = 0; i < B_; ++i) in_[B_ + i] = in[i];
+    // A silent window (both halves zero) has a zero spectrum: no FFT, and
+    // accumulate() skips the newest zslots_ slots.
+    bool any = false;
+    for (int i = 0; i < B_; ++i) {
+        const float v = in_[B_ + i];
+        in_[i] = v;
+        any = any || v != 0.0f;
+    }
+    for (int i = 0; i < B_; ++i) {
+        in_[B_ + i] = in[i];
+        any = any || in[i] != 0.0f;
+    }
     head_ = (head_ + 1) % maxP_;
-    fft_.forward(in_, fdl_re_ + (std::size_t)head_ * K_, fdl_im_ + (std::size_t)head_ * K_);
+    float* xr = fdl_re_ + (std::size_t)head_ * K_;
+    float* xi = fdl_im_ + (std::size_t)head_ * K_;
+    if (any) {
+        fft_.forward(in_, xr, xi);
+        zslots_ = 0;
+    } else {
+        for (int k = 0; k < K_; ++k) xr[k] = xi[k] = 0.0f;
+        if (zslots_ < maxP_) ++zslots_;
+    }
 }
 
 void PartitionedConvolver::clear_acc(Spectrum acc) const {
@@ -69,6 +88,7 @@ void PartitionedConvolver::clear_acc(Spectrum acc) const {
 // acc += sum_{p in [p0, p1)} X_{t-p} * H_p
 void PartitionedConvolver::accumulate(int bank, int p0, int p1, Spectrum acc) const {
     if (p1 > np_[bank]) p1 = np_[bank];
+    if (p0 < zslots_) p0 = zslots_;  // zero input there
     for (int p = p0; p < p1; ++p) {
         int slot = head_ - p;
         if (slot < 0) slot += maxP_;
@@ -95,7 +115,7 @@ void PartitionedConvolver::accumulate_bins(int bank, int k0, int k1, Spectrum ac
         ai[k] = 0.0f;
     }
     const int P = np_[bank];
-    for (int p = 0; p < P; ++p) {
+    for (int p = zslots_; p < P; ++p) {
         int slot = head_ - p;
         if (slot < 0) slot += maxP_;
         const float* __restrict xr = fdl_re_ + (std::size_t)slot * K_;
@@ -117,6 +137,10 @@ void PartitionedConvolver::finish(Spectrum acc, float* out) {
 
 void PartitionedConvolver::process(int bank, const float* in, float* out) {
     push_input(in);
+    if (silent(bank)) {
+        for (int i = 0; i < B_; ++i) out[i] = 0.0f;
+        return;
+    }
     clear_acc(acc_);
     accumulate(bank, 0, np_[bank], acc_);
     finish(acc_, out);
@@ -128,6 +152,7 @@ void PartitionedConvolver::reset_state() {
         fdl_re_[i] = 0.0f;
         fdl_im_[i] = 0.0f;
     }
+    zslots_ = maxP_;
 }
 
 }  // namespace kc

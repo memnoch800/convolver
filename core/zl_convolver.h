@@ -131,6 +131,7 @@ private:
     Spectrum sacc_;
     int pos_ = 0;               // sample index inside the current block
     long block_ = 0;            // index of the current block
+    int zrun_ = 0;              // consecutive silent input samples (head FIR skip)
 
     // Crossfade: stage 0 = head + sync, 1 + k = async stage k.
     float* sine_ = nullptr;
