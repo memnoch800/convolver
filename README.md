@@ -280,8 +280,8 @@ Notes: stereo or mono in and out (the convolution runs on the mono sum; dry
 keeps its stereo image). A second input bus, *Sidechain*, feeds live mode
 (in Reaper: send the second track to channels 3/4 of this track and connect
 the plug-in's input pins 3/4). The plug-in has no latency (reported as 0):
-playing through it live adds only the host's own buffers. CPU: about 0.6 %
-of one core for a 0.5 s response, 1.4 % for 2-11 s (64-sample blocks,
+playing through it live adds only the host's own buffers. CPU: about 0.4 %
+of one core for a 0.5 s response, 0.7-1.2 % for 2-11 s (64-sample blocks,
 this machine), and almost nothing while the input is silent and the tail
 has died away (output then flagged silent to the host). Tempo-synced cell spacing follows the host tempo
 (*Follow host tempo*), also while the plugin window is closed. File paths
@@ -388,8 +388,11 @@ The core follows bare-metal rules so the same files build for the Pi:
   vectorise them for SSE (x86-64 baseline) and NEON (AArch64) without
   intrinsics. The work is memory-bound, so hand-written SIMD would add
   little.
-- **FFT** is a portable radix-2 reference implementation behind a small
-  interface, so a NEON backend can replace it on the Pi.
+- **FFT:** `RealFft` runs on pffft (`third_party/pffft`, SSE on x86-64,
+  NEON on AArch64, so the Pi gets it too), 4-6 times faster than the
+  portable radix-2 code, which stays for sizes below 32 and as the test
+  reference. pffft is patched to set up in arena memory, and built with
+  `PFFFT_NO_MALLOC` it needs only `cosf` / `sinf` from libm.
 - `IrSwitcher` (uniform partitions, one block of latency) is kept as the
   simple reference; `PartitionedConvolver` splits by partition ranges
   (`accumulate`) or bin ranges (`accumulate_bins`).
@@ -432,9 +435,18 @@ Since 0.8:
   30), a grab is picked up within 1 ms and is sample-accurate (see *Live
   impulse response*).
 
-## Test results (v0.9)
+## Test results (v0.10)
 
-    RealFft vs naive DFT                 rel err ≤ 1.4e-07
+    RealFft vs naive DFT                 rel err ≤ 1.7e-07
+    RealFft pffft vs radix-2, 32-32768   rel err 2.9e-07, round trip 4.8e-07
+                                         (aligned and unaligned buffers)
+    FFT time per transform, 128 / 1024 / 8192 points
+                                         0.44 / 4.6 / 46 µs -> 0.10 / 0.80 / 11 µs
+    Plugin (ZlDual) per 64 samples,      24 000 taps    8.0 -> 4.9 µs
+      radix-2 -> pffft, back to back     96 000 taps   15.0 -> 14.8 µs (multiply-adds)
+                                         262 144 taps  13.6 -> 10.5 µs
+                                         524 288 taps  18.4 -> 16.8 µs
+      99.9th percentile block            82-114 -> 37-95 µs
     PartitionedConvolver vs direct       rel err ≤ 3.4e-07  (5 cases)
     Partition split across 3 accumulators  max diff 1.5e-05
     IrSwitcher before / during / after   rel err ≤ 2.3e-07
@@ -545,6 +557,8 @@ path are tested by driving the processor directly (`plugin_host_test`).
 
 Code in `core/`, `desktop/`, `plugin/`, `tests/`, `tools/`: yours to licence.
 The VST 3 SDK subset in `third_party/vst3sdk` is MIT-licensed (Steinberg).
+`third_party/pffft` (FFT) is under the FFTPACK licence (BSD-style; its
+notice must ship with binaries, so the release has `LICENSES.txt`).
 `third_party/stb/stb_image.h` and `stb_image_write.h` (used only for its zlib
 compressor, for preset text) are public domain (or MIT, at your choice). Vendored
 libraries keep their own licences (`third_party/*/LICENSE*`). The knee data

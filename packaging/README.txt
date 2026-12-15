@@ -1,5 +1,5 @@
-K-space Convolver 0.9.0
-=======================
+K-space Convolver 0.10.0
+========================
 
 Paint on MRI k-space and hear it as a convolution reverb, live.
 Source, documentation and issues: https://github.com/memnoch800/convolver
@@ -9,6 +9,7 @@ Contents
   kspace_convolver.exe       standalone app (Windows 10 or later, nothing to install)
   K-space Convolver.vst3\    VST3 effect plugin (the whole folder)
   README.txt                 this file
+  LICENSES.txt               licences of the third-party code inside
 
 Standalone app
 --------------
@@ -25,6 +26,12 @@ VST3 plugin
    VST > Re-scan) and add "K-space Convolver" to a track.
 Wet, Dry, Output and Bypass are automatable; the canvas and settings are
 saved with the project. Latency: none (reported to the host as 0).
+
+New in 0.10: faster FFT
+-----------------------
+A SIMD FFT (pffft) makes the convolution cheaper: about 40 % less CPU
+for short responses, 10-25 % for long ones, and the busiest blocks are
+up to half as heavy, which helps at small buffer sizes.
 
 New in 0.9: lower CPU in the plug-in
 ------------------------------------
