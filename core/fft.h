@@ -19,6 +19,8 @@ public:
     void forward(float* re, float* im) const { run(re, im, -1.0f); }
     void inverse(float* re, float* im) const;  // includes 1/n
     int size() const { return n_; }
+    // Arena bytes init() takes (with alignment padding).
+    static std::size_t bytes(int n) { return 3 * 64 + (std::size_t)n * 8; }
 
 private:
     void run(float* re, float* im, float sign) const;
@@ -38,6 +40,7 @@ public:
     void inverse(const float* re, const float* im, float* x) const;
     int size() const { return n_; }
     int bins() const { return n_ / 2 + 1; }
+    static std::size_t bytes(int n) { return ComplexFft::bytes(n / 2) + 4 * 64 + (std::size_t)(2 * n + 2) * 4; }
 
 private:
     int n_ = 0;

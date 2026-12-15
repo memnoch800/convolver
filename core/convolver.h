@@ -13,6 +13,10 @@
 //                                       each core with its own accumulator
 //   finish(acc, out)                    sum accumulators first, then one core
 //
+// accumulate_bins(bank, k0, k1, acc) is the other way to split: every
+// partition, but only bins [k0, k1). Cores given disjoint bin ranges can
+// share one accumulator (ZlConvolver uses this).
+//
 // process() does all three for the single-threaded case.
 //
 // Real-time rules: init() is the only call that takes memory. load_ir()
@@ -41,6 +45,8 @@ public:
     void push_input(const float* in);
     void clear_acc(Spectrum acc) const;
     void accumulate(int bank, int p0, int p1, Spectrum acc) const;
+    // acc[k0..k1) = sum over all partitions (overwrites those bins).
+    void accumulate_bins(int bank, int k0, int k1, Spectrum acc) const;
     void finish(Spectrum acc, float* out);  // writes block_size samples
 
     void process(int bank, const float* in, float* out);
@@ -49,6 +55,12 @@ public:
     // Scratch accumulator owned by the convolver (for process()).
     Spectrum make_acc(Arena& a) const;
 
+    // Arena bytes init() takes (with alignment padding).
+    static std::size_t bytes(int block_size, int max_partitions) {
+        const std::size_t K = (std::size_t)block_size + 1, P = (std::size_t)max_partitions;
+        return 2 * RealFft::bytes(2 * block_size) + 11 * 64 + 6 * P * K * 4 + 3 * (std::size_t)block_size * 2 * 4 +
+               2 * K * 4;
+    }
     int block_size() const { return B_; }
     int bins() const { return K_; }
     int max_partitions() const { return maxP_; }

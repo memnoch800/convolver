@@ -16,12 +16,11 @@
 #include <atomic>
 
 #include "convolver.h"
+#include "ir_target.h"
 
 namespace kc {
 
-enum class FadeShape { Linear, EqualPower };
-
-class IrSwitcher {
+class IrSwitcher : public IrTarget {
 public:
     bool init(Arena& a, int block_size, int max_partitions, int fade_blocks);
 
@@ -29,11 +28,11 @@ public:
     // try_load() calls. Linear (default) keeps the sum exact for identical
     // or correlated responses; equal-power (cos/sin) keeps the level of
     // unrelated responses (a linear fade dips 3 dB half-way).
-    void set_fade(int fade_blocks, FadeShape shape);
+    void set_fade(int fade_blocks, FadeShape shape) override;
 
     // Writer side. Returns false if a previous change is still fading.
-    bool try_load(const float* h, int length);
-    bool busy() const { return state_.load(std::memory_order_acquire) != kIdle; }
+    bool try_load(const float* h, int length) override;
+    bool busy() const override { return state_.load(std::memory_order_acquire) != kIdle; }
 
     // Audio side: one block in, one block out.
     void process(const float* in, float* out);

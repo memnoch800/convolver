@@ -39,6 +39,7 @@ add_library(kc_core STATIC
   core/fft.cpp
   core/convolver.cpp
   core/ir_switcher.cpp
+  core/zl_convolver.cpp
   core/kspace_ir.cpp
   core/live_ir.cpp)
 target_include_directories(kc_core PUBLIC core)
@@ -55,7 +56,7 @@ target_link_libraries(kc_model PUBLIC kc_core Threads::Threads)
 # ---------------------------------------------------------------- tests
 if(KC_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   add_executable(test_core tests/test_core.cpp)
-  target_link_libraries(test_core PRIVATE kc_core)
+  target_link_libraries(test_core PRIVATE kc_core Threads::Threads)
   add_executable(test_model tests/test_model.cpp)
   target_link_libraries(test_model PRIVATE kc_model)
 endif()

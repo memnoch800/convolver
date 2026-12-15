@@ -1,5 +1,6 @@
 // live_ir.h - a live signal as the impulse response ("convolve with another
-// sound"), using IrSwitcher's click-free crossfade.
+// sound"), using the click-free crossfade of an IrTarget (IrSwitcher or
+// ZlConvolver).
 //
 // The audio path pushes the second signal (sidechain) into a ring buffer.
 // A writer (a worker thread on the desktop, a spare core on bare metal)
@@ -17,7 +18,7 @@
 #include <atomic>
 
 #include "arena.h"
-#include "ir_switcher.h"
+#include "ir_target.h"
 
 namespace kc {
 
@@ -51,7 +52,7 @@ public:
     }
 
     // Writer side. Returns one of the results above.
-    int poll(IrSwitcher& sw, const LiveIrParams& p);
+    int poll(IrTarget& sw, const LiveIrParams& p);
     // Forget the history (e.g. after the stream restarts).
     void reset();
     // Writer side: take the next snapshot at the next poll, whatever the

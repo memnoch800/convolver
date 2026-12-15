@@ -33,7 +33,7 @@ void LiveIr::push(const float* x, int n) {
     write_.store(w + (unsigned)n, std::memory_order_release);
 }
 
-int LiveIr::poll(IrSwitcher& sw, const LiveIrParams& p) {
+int LiveIr::poll(IrTarget& sw, const LiveIrParams& p) {
     const unsigned w = write_.load(std::memory_order_acquire);
     const unsigned upd = p.update < 1 ? 1u : (unsigned)p.update;
     if (have_update_ && w - last_update_ < upd) return kWaiting;

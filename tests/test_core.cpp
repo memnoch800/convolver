@@ -7,12 +7,16 @@
 #include <cstdlib>
 #include <random>
 #include <vector>
+#include <climits>
 
 #include "../core/convolver.h"
 #include "../core/fft.h"
 #include "../core/ir_switcher.h"
 #include "../core/kspace_ir.h"
 #include "../core/live_ir.h"
+#include "../core/zl_convolver.h"
+#include <atomic>
+#include <thread>
 
 using namespace kc;
 
@@ -590,6 +594,315 @@ static void test_sonified() {
           "compander");
 }
 
+// ---------------------------------------------------------------- ZlConvolver
+// Runs x through z in irregular chunks (like host buffers), loading h2 just
+// before the block `switch_at` starts (if h2 is given).
+static std::vector<float> zl_run(ZlConvolver& z, const std::vector<float>& x, unsigned seed,
+                                 const std::vector<float>* h2 = nullptr, long switch_at = -1) {
+    std::vector<float> y(x.size());
+    std::mt19937 rng(seed);
+    std::uniform_int_distribution<int> d(1, 300);
+    const int B = z.block_size();
+    size_t i = 0;
+    bool loaded = false;
+    while (i < x.size()) {
+        int n = d(rng);
+        if (h2 && !loaded) {
+            // Stop at the block boundary where the switch happens.
+            const size_t at = (size_t)switch_at * B;
+            if (i == at) {
+                CHECK(z.try_load(h2->data(), (int)h2->size()), "load h2");
+                loaded = true;
+            } else if (i + n > at) {
+                n = (int)(at - i);
+            }
+        }
+        if (i + n > x.size()) n = (int)(x.size() - i);
+        z.process(&x[i], &y[i], n);
+        i += n;
+    }
+    return y;
+}
+
+static void zl_settle(ZlConvolver& z, const std::vector<float>& h) {
+    CHECK(z.try_load(h.data(), (int)h.size()), "load");
+    std::vector<float> zero(z.block_size(), 0.0f), o(z.block_size());
+    int guard = 0;
+    while (z.busy() && guard++ < 100000) z.process(zero.data(), o.data(), z.block_size());
+    CHECK(!z.busy(), "settles");
+    z.reset_state();
+}
+
+static std::vector<float> decaying(int n, unsigned seed, float tau) {
+    auto h = noise(n, seed);
+    for (int i = 0; i < n; ++i) h[i] *= std::exp(-(float)i / tau);
+    return h;
+}
+
+static void test_zl_plan() {
+    std::printf("ZlConvolver layout and memory\n");
+    const ZlConvolver::Plan p = ZlConvolver::plan(128, 1 << 19);
+    std::printf("  B=128, 524288 taps: head %d, sync to %d (%d partitions)", p.head, p.sync_end, p.sync_P);
+    for (int k = 0; k < p.n_async; ++k)
+        std::printf(", L=%d [%d, %d) %d partitions", p.L[k], p.offset[k], p.end[k], p.P[k]);
+    std::printf("\n");
+    CHECK(p.head == 128 && p.sync_end == 2048 && p.n_async == 2 && p.L[0] == 1024 && p.offset[0] == 2048 &&
+          p.end[0] == 16384 && p.L[1] == 8192 && p.offset[1] == 16384 && p.end[1] == (1 << 19) && p.P[1] == 62,
+          "plan");
+    for (int len : {100, 128, 1000, 2048, 20000, 1 << 19}) {
+        const std::size_t need = ZlConvolver::bytes_needed(128, len);
+        Mem m(need);
+        ZlConvolver z;
+        const bool ok = z.init(m.arena, 128, len, 4);
+        CHECK(ok && m.arena.used() <= need, "bytes_needed len %d (%zu used of %zu)", len, m.arena.used(), need);
+    }
+}
+
+static void test_zl_exact() {
+    std::printf("ZlConvolver: zero latency, exact vs direct convolution, irregular buffers\n");
+    for (int B : {64, 128}) {
+        const int hlen = 20000;
+        Mem m(ZlConvolver::bytes_needed(B, hlen));
+        ZlConvolver z;
+        CHECK(z.init(m.arena, B, hlen, 4), "init");
+        auto h = decaying(hlen, 21, 6000.0f);
+        zl_settle(z, h);
+        // Impulse: out = h from sample 0.
+        std::vector<float> imp(hlen + 500, 0.0f);
+        imp[0] = 1.0f;
+        auto yi = zl_run(z, imp, 3);
+        double ie = 0;
+        for (int i = 0; i < hlen; ++i) ie = std::fmax(ie, std::fabs(yi[i] - h[i]));
+        for (int i = hlen; i < (int)imp.size(); ++i) ie = std::fmax(ie, std::fabs(yi[i]));
+        z.reset_state();
+        auto x = noise(40000, 22);
+        auto y = zl_run(z, x, 4);
+        auto r = direct_conv(x, h);
+        double e = 0, pk = 0;
+        for (size_t i = 0; i < x.size(); ++i) {
+            e = std::fmax(e, std::fabs(y[i] - r[i]));
+            pk = std::fmax(pk, std::fabs(r[i]));
+        }
+        std::printf("  B=%d: impulse out[0] %.6f (h[0] %.6f), max err vs h %.2e; noise rel err %.2e; %d async stages\n",
+                    B, yi[0], h[0], ie, e / pk, z.layout().n_async);
+        CHECK(ie < 1e-5 && e / pk < 1e-5, "zero latency exact B=%d", B);
+    }
+}
+
+// Exact reference for a switch: every stage crossfades linearly, starting
+// at the block the class's rule gives (see zl_convolver.h).
+static void test_zl_switch(bool with_helper) {
+    std::printf("ZlConvolver switch, staged crossfade vs exact reference%s\n", with_helper ? ", helper thread" : "");
+    const int B = 64, hlen = 20000, fade = 6;
+    Mem m(ZlConvolver::bytes_needed(B, hlen));
+    ZlConvolver z;
+    CHECK(z.init(m.arena, B, hlen, fade), "init");
+    auto h1 = decaying(hlen, 31, 5000.0f), h2 = decaying(hlen - 3000, 32, 3000.0f);
+    zl_settle(z, h1);
+    std::atomic<bool> quit{false};
+    std::thread helper;
+    if (with_helper)
+        helper = std::thread([&] {
+            while (!quit.load()) {
+                if (z.help(4) == 0) std::this_thread::yield();
+            }
+        });
+    const long t = 211;  // switch before block t
+    auto x = noise(40000, 33);
+    auto y = zl_run(z, x, 5, &h2, t);
+    if (with_helper) {
+        quit = true;
+        helper.join();
+    }
+    const ZlConvolver::Plan p = z.layout();
+    // Stage tap ranges: 0 = head + sync, then each async stage.
+    std::vector<int> lo{0}, hi{p.sync_end}, R{1};
+    for (int k = 0; k < p.n_async; ++k) {
+        lo.push_back(p.offset[k]);
+        hi.push_back(p.end[k]);
+        R.push_back(p.L[k] / B);
+    }
+    double e = 0, pk = 0;
+    std::vector<double> yr(x.size(), 0.0);
+    for (size_t k = 0; k < lo.size(); ++k) {
+        auto part = [&](const std::vector<float>& h) {
+            std::vector<float> s(hi[k] - lo[k], 0.0f);
+            for (int i = lo[k]; i < hi[k] && i < (int)h.size(); ++i) s[i - lo[k]] = h[i];
+            std::vector<float> d(lo[k] + s.size(), 0.0f);
+            for (size_t i = 0; i < s.size(); ++i) d[lo[k] + i] = s[i];
+            return direct_conv(x, d);
+        };
+        auto r1 = part(h1), r2 = part(h2);
+        bool new_empty = (int)h2.size() <= lo[k];
+        long fs = t + 1;
+        if (k > 0 && !new_empty)
+            while (!(fs < 2L * R[k] || (fs / R[k] - 1) * R[k] - 1 >= t)) ++fs;
+        for (size_t n = 0; n < x.size(); ++n) {
+            const long c = (long)n / B;
+            double g = c < fs ? 0.0 : std::fmin(1.0, (double)((c - fs) * B + (long)(n % B) + 1) / (fade * B));
+            yr[n] += (1 - g) * r1[n] + g * r2[n];
+        }
+        std::printf("  stage %zu taps [%d, %d): crossfade starts %ld blocks after the load\n", k, lo[k], hi[k],
+                    fs - t);
+    }
+    for (size_t n = 0; n < x.size(); ++n) {
+        e = std::fmax(e, std::fabs(y[n] - yr[n]));
+        pk = std::fmax(pk, std::fabs(yr[n]));
+    }
+    std::printf("  rel err %.2e, idle again %d, units by audio %ld / helper %ld\n", e / pk, (int)!z.busy(),
+                z.units_audio(), z.units_helped());
+    CHECK(e / pk < 1e-5 && !z.busy(), "staged switch");
+    if (with_helper) CHECK(z.units_helped() > 0, "helper ran units");
+}
+
+static void test_zl_equal_power() {
+    std::printf("ZlConvolver: equal-power fade (short responses: head + sync only)\n");
+    const int B = 32, fade = 5;
+    Mem m(ZlConvolver::bytes_needed(B, 400));
+    ZlConvolver z;
+    CHECK(z.init(m.arena, B, 400, fade), "init");
+    auto h1 = noise(300, 41), h2 = noise(400, 42);
+    zl_settle(z, h1);
+    z.set_fade(fade, FadeShape::EqualPower);
+    const long t = 40;
+    auto x = noise(3000, 43);
+    auto y = zl_run(z, x, 6, &h2, t);
+    auto r1 = direct_conv(x, h1), r2 = direct_conv(x, h2);
+    double e = 0, pk = 0;
+    for (size_t n = 0; n < x.size(); ++n) {
+        const long c = (long)n / B;
+        const double g = c <= t ? 0.0 : std::fmin(1.0, (double)((c - t - 1) * B + (long)(n % B) + 1) / (fade * B));
+        const double ref = std::cos(M_PI / 2 * g) * r1[n] + std::sin(M_PI / 2 * g) * r2[n];
+        e = std::fmax(e, std::fabs(y[n] - ref));
+        pk = std::fmax(pk, std::fabs(ref));
+    }
+    std::printf("  rel err %.2e (sine table interpolation)\n", e / pk);
+    CHECK(e / pk < 1e-4, "equal power");
+}
+
+static void test_zl_live() {
+    std::printf("LiveIr drives ZlConvolver (IrTarget)\n");
+    const int B = 64, W = 4800;
+    Mem m(ZlConvolver::bytes_needed(B, W) + (1 << 20));
+    ZlConvolver z;
+    LiveIr live;
+    CHECK(z.init(m.arena, B, W, 3) && live.init(m.arena, W), "init");
+    auto s = noise(20000, 51);
+    live.push(s.data(), (int)s.size());
+    LiveIrParams lp;
+    lp.window = W;
+    lp.update = 1000;
+    lp.edge = 0;
+    lp.normalize = false;
+    CHECK(live.poll(z, lp) == LiveIr::kLoaded, "loaded");
+    std::vector<float> zero(B, 0.0f), o(B);
+    while (z.busy()) z.process(zero.data(), o.data(), B);
+    z.reset_state();
+    std::vector<float> imp(W, 0.0f);
+    imp[0] = 1.0f;
+    auto y = zl_run(z, imp, 7);
+    double e = 0;
+    for (int i = 0; i < W; ++i) e = std::fmax(e, std::fabs(y[i] - s[20000 - W + i]));
+    std::printf("  impulse response = last window of the second sound, max err %.2e\n", e);
+    CHECK(e < 1e-5, "live snapshot through ZlConvolver");
+}
+
+// Writer, audio and helper threads at once (run under ThreadSanitizer too).
+static void test_zl_threads() {
+    std::printf("ZlConvolver: writer + audio + helper threads, repeated switches\n");
+    const int B = 64, hlen = 20000;
+    Mem m(ZlConvolver::bytes_needed(B, hlen));
+    ZlConvolver z;
+    CHECK(z.init(m.arena, B, hlen, 2), "init");
+    auto h1 = decaying(hlen, 61, 4000.0f), h2 = decaying(9000, 62, 2000.0f);
+    std::atomic<bool> quit{false};
+    std::atomic<int> loads{0};
+    std::thread writer([&] {
+        int k = 0;
+        while (!quit.load()) {
+            const auto& h = (k & 1) ? h2 : h1;
+            if (z.try_load(h.data(), (int)h.size())) {
+                ++k;
+                loads.fetch_add(1);
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(300));
+        }
+    });
+    std::thread helper([&] {
+        while (!quit.load())
+            if (z.help(3) == 0) std::this_thread::yield();
+    });
+    auto x = noise(B * 3000, 63);
+    std::vector<float> y(x.size());
+    for (size_t i = 0; i < x.size(); i += 37) {
+        const int n = (int)std::min<size_t>(37, x.size() - i);
+        z.process(&x[i], &y[i], n);
+    }
+    quit = true;
+    writer.join();
+    helper.join();
+    double pk = 0;
+    bool finite = true;
+    for (float v : y) {
+        finite = finite && std::isfinite(v);
+        pk = std::fmax(pk, std::fabs(v));
+    }
+    std::printf("  %d switches in %zu samples, output finite %d, peak %.1f\n", loads.load(), x.size(), (int)finite, pk);
+    CHECK(loads.load() >= 5 && finite && pk < 200.0, "threads");
+}
+
+static void bench_zl() {
+    std::printf("Benchmark: uniform (IrSwitcher, latency B-1) vs zero-latency non-uniform (ZlConvolver)\n");
+    for (int hlen : {65536, 262144, 524288}) {
+        auto h = noise(hlen, 5);
+        double u_avg = 0, u_max = 0;
+        {
+            Mem m(64 << 20);
+            IrSwitcher sw;
+            sw.init(m.arena, 128, hlen / 128, 16);
+            sw.try_load(h.data(), hlen);
+            auto x = noise(128, 6);
+            std::vector<float> y(128);
+            const int iters = 1024;
+            double tot = 0;
+            for (int i = 0; i < iters; ++i) {
+                auto t0 = std::chrono::steady_clock::now();
+                sw.process(x.data(), y.data());
+                const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+                tot += us;
+                if (i > 64) u_max = std::fmax(u_max, us);
+            }
+            u_avg = tot / iters;
+        }
+        for (int B : {128, 64, 32}) {
+            Mem m(ZlConvolver::bytes_needed(B, hlen));
+            ZlConvolver z;
+            z.init(m.arena, B, hlen, 16);
+            zl_settle(z, h);
+            auto x = noise(B, 6);
+            std::vector<float> y(B);
+            const int iters = std::max(1024, 3 * 8192 * 8 / B);
+            double tot = 0, mx = 0;
+            std::vector<double> all;
+            for (int i = 0; i < iters; ++i) {
+                auto t0 = std::chrono::steady_clock::now();
+                z.process(x.data(), y.data(), B);
+                const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+                tot += us;
+                all.push_back(us);
+                if (i > 64) mx = std::fmax(mx, us);
+            }
+            std::sort(all.begin(), all.end());
+            const double budget = 1e6 * B / 48000.0, avg = tot / iters;
+            if (B == 128)
+                std::printf("  %6d taps: uniform B=128  avg %6.1f us, max %6.1f us per 128 samples (%4.1f%% of a core)\n",
+                            hlen, u_avg, u_max, 100.0 * u_avg / 2666.7);
+            std::printf("  %6d taps: zero-lat B=%-3d avg %6.1f us, 99.9%% %6.1f, max %6.1f us per %d samples (%4.1f%%)\n",
+                        hlen, B, avg, all[(size_t)(all.size() * 0.999)], mx, B, 100.0 * avg / budget);
+        }
+    }
+}
+
 static void bench() {
     std::printf("Benchmark: cost per block (single core, this machine)\n");
     struct BC { int B, hlen; };
@@ -627,7 +940,15 @@ int main() {
     test_phantom();
     test_additive();
     test_sonified();
+    test_zl_plan();
+    test_zl_exact();
+    test_zl_switch(false);
+    test_zl_switch(true);
+    test_zl_equal_power();
+    test_zl_live();
+    test_zl_threads();
     bench();
+    bench_zl();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", g_fail);
     return g_fail ? 1 : 0;
 }

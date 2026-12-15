@@ -72,13 +72,37 @@ void PartitionedConvolver::accumulate(int bank, int p0, int p1, Spectrum acc) co
     for (int p = p0; p < p1; ++p) {
         int slot = head_ - p;
         if (slot < 0) slot += maxP_;
-        const float* xr = fdl_re_ + (std::size_t)slot * K_;
-        const float* xi = fdl_im_ + (std::size_t)slot * K_;
-        const float* hr = h_re_[bank] + (std::size_t)p * K_;
-        const float* hi = h_im_[bank] + (std::size_t)p * K_;
-        float* ar = acc.re;
-        float* ai = acc.im;
+        // restrict: no aliasing, so the loop vectorises (SSE / NEON)
+        // without runtime overlap checks.
+        const float* __restrict xr = fdl_re_ + (std::size_t)slot * K_;
+        const float* __restrict xi = fdl_im_ + (std::size_t)slot * K_;
+        const float* __restrict hr = h_re_[bank] + (std::size_t)p * K_;
+        const float* __restrict hi = h_im_[bank] + (std::size_t)p * K_;
+        float* __restrict ar = acc.re;
+        float* __restrict ai = acc.im;
         for (int k = 0; k < K_; ++k) {
+            ar[k] += xr[k] * hr[k] - xi[k] * hi[k];
+            ai[k] += xr[k] * hi[k] + xi[k] * hr[k];
+        }
+    }
+}
+
+void PartitionedConvolver::accumulate_bins(int bank, int k0, int k1, Spectrum acc) const {
+    float* __restrict ar = acc.re;
+    float* __restrict ai = acc.im;
+    for (int k = k0; k < k1; ++k) {
+        ar[k] = 0.0f;
+        ai[k] = 0.0f;
+    }
+    const int P = np_[bank];
+    for (int p = 0; p < P; ++p) {
+        int slot = head_ - p;
+        if (slot < 0) slot += maxP_;
+        const float* __restrict xr = fdl_re_ + (std::size_t)slot * K_;
+        const float* __restrict xi = fdl_im_ + (std::size_t)slot * K_;
+        const float* __restrict hr = h_re_[bank] + (std::size_t)p * K_;
+        const float* __restrict hi = h_im_[bank] + (std::size_t)p * K_;
+        for (int k = k0; k < k1; ++k) {
             ar[k] += xr[k] * hr[k] - xi[k] * hi[k];
             ai[k] += xr[k] * hi[k] + xi[k] * hr[k];
         }

@@ -1,0 +1,398 @@
+#include "zl_convolver.h"
+
+#include <climits>
+#include <cmath>
+
+namespace kc {
+
+ZlConvolver::Plan ZlConvolver::plan(int block, int max_len, int max_stage_block) {
+    Plan p;
+    p.block = block;
+    p.max_len = max_len < 1 ? 1 : max_len;
+    p.head = p.max_len < block ? p.max_len : block;
+    p.sync_end = block;
+    if (p.max_len > block) {
+        const long e = 2L * block * kGrowth;
+        p.sync_end = p.max_len < e ? p.max_len : (int)e;
+    }
+    p.sync_P = (p.sync_end - block + block - 1) / block;
+    int off = p.sync_end;
+    long L = (long)block * kGrowth;
+    while (off < p.max_len && p.n_async < kMaxAsync) {
+        const int k = p.n_async++;
+        const bool last = L * kGrowth > max_stage_block || p.n_async == kMaxAsync;
+        long end = last ? p.max_len : 2 * L * kGrowth;
+        if (end > p.max_len) end = p.max_len;
+        p.L[k] = (int)L;
+        p.offset[k] = off;
+        p.end[k] = (int)end;
+        p.P[k] = (int)((end - off + L - 1) / L);
+        off = (int)end;
+        L *= kGrowth;
+    }
+    return p;
+}
+
+std::size_t ZlConvolver::bytes_needed(int block, int max_len, int max_stage_block) {
+    const Plan p = plan(block, max_len, max_stage_block);
+    std::size_t n = PartitionedConvolver::bytes(block, p.sync_P < 1 ? 1 : p.sync_P);
+    for (int k = 0; k < p.n_async; ++k) {
+        const std::size_t L = (std::size_t)p.L[k], K = L + 1;
+        n += PartitionedConvolver::bytes(p.L[k], p.P[k]);
+        n += 2 * L * 4 + 4 * K * 4 + 6 * L * 4 + 12 * 64;
+    }
+    n += (2 + 2 + 2 + 1 + 2) * (std::size_t)block * 4 + 2 * (std::size_t)(block + 1) * 4 + (kSineN + 1) * 4 +
+         16 * 64;
+    return n;
+}
+
+bool ZlConvolver::init(Arena& a, int block, int max_len, int fade_blocks, int max_stage_block) {
+    if (block < 16 || (block & (block - 1)) != 0) return false;
+    plan_ = plan(block, max_len, max_stage_block);
+    B_ = block;
+    if (!sync_.init(a, B_, plan_.sync_P < 1 ? 1 : plan_.sync_P)) return false;
+    n_async_ = plan_.n_async;
+    for (int k = 0; k < n_async_; ++k) {
+        Async& s = as_[k];
+        s.L = plan_.L[k];
+        s.R = s.L / B_;
+        s.U = s.R;          // forward FFT, R - 2 bin slices, inverse FFT
+        s.C = s.R - 2;
+        s.offset = plan_.offset[k];
+        s.end = plan_.end[k];
+        if (!s.conv.init(a, s.L, plan_.P[k])) return false;
+        s.fill[0] = a.alloc<float>(s.L);
+        s.fill[1] = a.alloc<float>(s.L);
+        s.acc[0] = s.conv.make_acc(a);
+        s.acc[1] = s.conv.make_acc(a);
+        for (int j = 0; j < 3; ++j)
+            for (int b = 0; b < 2; ++b) s.out[j][b] = a.alloc<float>(s.L);
+    }
+    hx_ = a.alloc<float>(2 * B_);
+    blk_ = hx_ ? hx_ + B_ : nullptr;
+    for (int b = 0; b < 2; ++b) {
+        hrev_[b] = a.alloc<float>(B_);
+        sync_out_[b] = a.alloc<float>(B_);
+        tmp_[b] = a.alloc<float>(B_);
+    }
+    amix_ = a.alloc<float>(B_);
+    sacc_ = sync_.make_acc(a);
+    sine_ = a.alloc<float>(kSineN + 1);
+    if (a.failed()) return false;
+    for (int i = 0; i <= kSineN; ++i) sine_[i] = (float)std::sin(1.5707963267948966 * i / kSineN);
+    next_fade_blocks_ = fade_blocks < 1 ? 1 : fade_blocks;
+    fade_len_ = next_fade_blocks_ * B_;
+    shape_ = next_shape_ = FadeShape::Linear;
+    active_ = 0;
+    switching_ = 0;
+    for (long& f : fstart_) f = -1;
+    state_.store(kIdle);
+    reset_state();
+    return true;
+}
+
+void ZlConvolver::reset_state() {
+    for (int i = 0; i < 2 * B_; ++i) hx_[i] = 0.0f;
+    for (int b = 0; b < 2; ++b)
+        for (int i = 0; i < B_; ++i) sync_out_[b][i] = tmp_[b][i] = 0.0f;
+    for (int i = 0; i < B_; ++i) amix_[i] = 0.0f;
+    sync_.reset_state();
+    for (int k = 0; k < n_async_; ++k) {
+        Async& s = as_[k];
+        s.conv.reset_state();
+        for (int i = 0; i < s.L; ++i) s.fill[0][i] = s.fill[1][i] = 0.0f;
+        for (int j = 0; j < 3; ++j)
+            for (int b = 0; b < 2; ++b)
+                for (int i = 0; i < s.L; ++i) s.out[j][b][i] = 0.0f;
+        for (int& m : s.mask) m = 0;
+        s.fill_n = 0;
+        s.jobs = 0;
+        s.last_use[0] = s.last_use[1] = -1;
+        s.next.store(0);
+        s.limit.store(0);
+        s.completed.store(0);
+    }
+    pos_ = 0;
+    block_ = 0;
+}
+
+void ZlConvolver::set_fade(int fade_blocks, FadeShape shape) {
+    next_fade_blocks_ = fade_blocks < 1 ? 1 : fade_blocks;
+    next_shape_ = shape;
+}
+
+bool ZlConvolver::try_load(const float* h, int length) {
+    int expected = kIdle;
+    if (!state_.compare_exchange_strong(expected, kLoading, std::memory_order_acq_rel)) return false;
+    // Idle was published after the audio side last changed active_.
+    const int t = 1 - active_;
+    if (length > plan_.max_len) length = plan_.max_len;
+    if (length < 0) length = 0;
+    for (int j = 0; j < B_; ++j) {
+        const int i = B_ - 1 - j;
+        hrev_[t][j] = i < length ? h[i] : 0.0f;
+    }
+    auto part = [&](int from, int to) {
+        int n = length - from;
+        if (n < 0) n = 0;
+        if (n > to - from) n = to - from;
+        return n;
+    };
+    const int ns = part(B_, plan_.sync_end);
+    sync_.load_ir(t, ns > 0 ? h + B_ : h, ns);
+    for (int k = 0; k < n_async_; ++k) {
+        Async& s = as_[k];
+        const int n = part(s.offset, s.end);
+        s.conv.load_ir(t, n > 0 ? h + s.offset : h, n);
+    }
+    fade_len_ = next_fade_blocks_ * B_;
+    shape_ = next_shape_;
+    state_.store(kSwitching, std::memory_order_release);
+    return true;
+}
+
+// Fade gains of the old (ga) and new (gb) bank for sample i of block c.
+float ZlConvolver::gain(int stage, long c, int i) const {
+    if (fstart_[stage] < 0 || c < fstart_[stage]) return 0.0f;
+    const float g = (float)((c - fstart_[stage]) * B_ + i + 1) / (float)fade_len_;
+    return g > 1.0f ? 1.0f : g;
+}
+
+static inline void fade_pair(FadeShape shape, const float* sine, int n, float g, float& ga, float& gb) {
+    if (shape == FadeShape::Linear) {
+        ga = 1.0f - g;
+        gb = g;
+        return;
+    }
+    const float u = g * n;
+    int i = (int)u;
+    if (i >= n) i = n - 1;
+    const float f = u - (float)i;
+    gb = sine[i] + f * (sine[i + 1] - sine[i]);
+    ga = sine[n - i] + f * (sine[n - i - 1] - sine[n - i]);
+}
+
+bool ZlConvolver::claim(Async& s, long below, long& g) {
+    g = s.next.load(std::memory_order_relaxed);
+    for (;;) {
+        long lim = s.limit.load(std::memory_order_acquire);
+        if (below < lim) lim = below;
+        if (g >= lim) return false;
+        if (s.next.compare_exchange_weak(g, g + 1, std::memory_order_acq_rel, std::memory_order_relaxed))
+            return true;
+    }
+}
+
+void ZlConvolver::run_unit(Async& s, long g) {
+    const long j = g / s.U;
+    const int u = (int)(g % s.U);
+    // Forward FFT after the previous job; bin slices after the forward FFT;
+    // inverse FFT after every slice.
+    const long req = u == 0 ? j * s.U : (u <= s.C ? j * s.U + 1 : j * s.U + 1 + s.C);
+    while (s.completed.load(std::memory_order_acquire) < req) {
+    }
+    const int msk = s.mask[j % 4];
+    if (u == 0) {
+        s.conv.push_input(s.fill[j % 2]);
+    } else if (u <= s.C) {
+        const int K = s.L + 1, c = u - 1;
+        const int k0 = (int)((long)c * K / s.C), k1 = (int)((long)(c + 1) * K / s.C);
+        for (int b = 0; b < 2; ++b)
+            if ((msk >> b & 1) && s.conv.partitions(b) > 0) s.conv.accumulate_bins(b, k0, k1, s.acc[b]);
+    } else {
+        for (int b = 0; b < 2; ++b) {
+            if (!(msk >> b & 1)) continue;
+            float* o = s.out[j % 3][b];
+            if (s.conv.partitions(b) > 0) {
+                s.conv.finish(s.acc[b], o);
+            } else {
+                for (int i = 0; i < s.L; ++i) o[i] = 0.0f;
+            }
+        }
+    }
+    s.completed.fetch_add(1, std::memory_order_release);
+}
+
+void ZlConvolver::ensure(Async& s, long need) {
+    while (s.completed.load(std::memory_order_acquire) < need) {
+        long g;
+        if (claim(s, need, g)) {
+            run_unit(s, g);
+            ++units_audio_;
+        }
+        // else a helper is finishing the rest: wait.
+    }
+}
+
+int ZlConvolver::help(int max_units) {
+    int n = 0;
+    while (n < max_units) {
+        bool ran = false;
+        for (int k = n_async_ - 1; k >= 0 && !ran; --k) {
+            long g;
+            if (claim(as_[k], LONG_MAX, g)) {
+                run_unit(as_[k], g);
+                units_helped_.fetch_add(1, std::memory_order_relaxed);
+                ran = true;
+            }
+        }
+        if (!ran) break;
+        ++n;
+    }
+    return n;
+}
+
+void ZlConvolver::mix_async(long c) {
+    for (int i = 0; i < B_; ++i) amix_[i] = 0.0f;
+    const int a = active_, o = 1 - active_;
+    for (int k = 0; k < n_async_; ++k) {
+        const Async& s = as_[k];
+        if (c < 2L * s.R) continue;  // no input this far back yet
+        const long m = c / s.R - 2;
+        const int msk = s.mask[m % 4];
+        const int off = (int)(c % s.R) * B_;
+        const float* ya = (msk >> a & 1) ? s.out[m % 3][a] + off : nullptr;
+        const float* yb = (msk >> o & 1) ? s.out[m % 3][o] + off : nullptr;
+        if (!switching_ || fstart_[1 + k] < 0) {
+            if (ya)
+                for (int i = 0; i < B_; ++i) amix_[i] += ya[i];
+            continue;
+        }
+        for (int i = 0; i < B_; ++i) {
+            float ga, gb;
+            fade_pair(shape_, sine_, kSineN, gain(1 + k, c, i), ga, gb);
+            amix_[i] += (ya ? ga * ya[i] : 0.0f) + (yb ? gb * yb[i] : 0.0f);
+        }
+    }
+}
+
+// Block block_ is complete: run the block work and prepare block block_ + 1.
+void ZlConvolver::boundary() {
+    const long b = block_, c = b + 1;
+    // A switch ends when every stage has finished its fade.
+    if (switching_) {
+        bool done = true;
+        for (int k = 0; k <= n_async_ && done; ++k)
+            done = fstart_[k] >= 0 && (c - fstart_[k]) * B_ >= fade_len_;
+        if (done) {
+            active_ = 1 - active_;
+            switching_ = 0;
+            for (long& f : fstart_) f = -1;
+            state_.store(kDraining, std::memory_order_release);
+        }
+    }
+    const int st = state_.load(std::memory_order_acquire);
+    if (!switching_ && st == kSwitching) {
+        switching_ = 1;
+        for (long& f : fstart_) f = -1;
+    }
+    const int a = active_, o = 1 - active_;
+    const int mask = (1 << a) | (switching_ ? 1 << o : 0);
+
+    // Inputs: sync stage now, async stages when their block of L is full.
+    sync_.push_input(blk_);
+    for (int k = 0; k < n_async_; ++k) {
+        Async& s = as_[k];
+        float* f = s.fill[s.jobs % 2] + s.fill_n;
+        for (int i = 0; i < B_; ++i) f[i] = blk_[i];
+        s.fill_n += B_;
+        if (s.fill_n == s.L) {
+            const long j = s.jobs;
+            s.mask[j % 4] = mask;
+            for (int bk = 0; bk < 2; ++bk)
+                if (mask >> bk & 1) s.last_use[bk] = j;
+            s.jobs = j + 1;
+            s.fill_n = 0;
+            s.limit.store(s.jobs * s.U, std::memory_order_release);
+        }
+    }
+    // Async work due by now: one unit per block per stage (fewer if helped).
+    for (int k = 0; k < n_async_; ++k) {
+        Async& s = as_[k];
+        if (s.jobs == 0) continue;
+        const long m = s.jobs - 1;
+        const long i = b - ((m + 1) * s.R - 1);
+        const long due = i + 1 < s.U ? i + 1 : s.U;
+        ensure(s, m * s.U + due);
+    }
+    // The current block becomes the head FIR's history.
+    for (int i = 0; i < B_; ++i) hx_[i] = hx_[B_ + i];
+
+    // Fades: head + sync at once, an async stage once its output for block
+    // c has the new bank (or the new bank has nothing in that stage).
+    if (switching_) {
+        if (fstart_[0] < 0) fstart_[0] = c;
+        for (int k = 0; k < n_async_; ++k) {
+            if (fstart_[1 + k] >= 0) continue;
+            const Async& s = as_[k];
+            bool ready = s.conv.partitions(o) == 0 || c < 2L * s.R;
+            if (!ready) ready = (s.mask[(c / s.R - 2) % 4] >> o & 1) != 0;
+            if (ready) fstart_[1 + k] = c;
+        }
+    }
+    // Sync stage output for block c.
+    for (int bk = 0; bk < 2; ++bk) {
+        if (!(mask >> bk & 1)) continue;
+        if (sync_.partitions(bk) > 0) {
+            sync_.clear_acc(sacc_);
+            sync_.accumulate(bk, 0, sync_.partitions(bk), sacc_);
+            sync_.finish(sacc_, sync_out_[bk]);
+        } else {
+            for (int i = 0; i < B_; ++i) sync_out_[bk][i] = 0.0f;
+        }
+    }
+    mix_async(c);
+    block_ = c;
+
+    // After a switch: idle once no async job still reads the old bank.
+    if (state_.load(std::memory_order_relaxed) == kDraining) {
+        bool clear = true;
+        for (int k = 0; k < n_async_ && clear; ++k) {
+            const Async& s = as_[k];
+            clear = s.completed.load(std::memory_order_acquire) >= (s.last_use[o] + 1) * s.U;
+        }
+        if (clear) state_.store(kIdle, std::memory_order_release);
+    }
+}
+
+void ZlConvolver::process(const float* in, float* out, int n) {
+    int i = 0;
+    while (i < n) {
+        int chunk = B_ - pos_;
+        if (chunk > n - i) chunk = n - i;
+        for (int j = 0; j < chunk; ++j) blk_[pos_ + j] = in[i + j];
+        const int a = active_, o = 1 - active_;
+        const int nb = switching_ ? 2 : 1;
+        // Head FIR, as a sum of shifted copies (vectorises; no reduction).
+        for (int q = 0; q < nb; ++q) {
+            const int bk = q == 0 ? a : o;
+            float* __restrict y = tmp_[bk];
+            const float* __restrict hr = hrev_[bk];
+            for (int j = 0; j < chunk; ++j) y[j] = 0.0f;
+            const float* x = hx_ + pos_ + 1;
+            for (int t = 0; t < B_; ++t) {
+                const float w = hr[t];
+                const float* __restrict xt = x + t;
+                for (int j = 0; j < chunk; ++j) y[j] += w * xt[j];
+            }
+        }
+        if (!switching_) {
+            for (int j = 0; j < chunk; ++j) out[i + j] = tmp_[a][j] + sync_out_[a][pos_ + j] + amix_[pos_ + j];
+        } else {
+            for (int j = 0; j < chunk; ++j) {
+                float ga, gb;
+                fade_pair(shape_, sine_, kSineN, gain(0, block_, pos_ + j), ga, gb);
+                out[i + j] = ga * (tmp_[a][j] + sync_out_[a][pos_ + j]) +
+                             gb * (tmp_[o][j] + sync_out_[o][pos_ + j]) + amix_[pos_ + j];
+            }
+        }
+        pos_ += chunk;
+        i += chunk;
+        if (pos_ == B_) {
+            boundary();
+            pos_ = 0;
+        }
+    }
+}
+
+}  // namespace kc
