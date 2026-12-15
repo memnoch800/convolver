@@ -252,9 +252,23 @@ starts its crossfade up to about 1500 samples (32 ms) later, so a new
 snapshot can follow about every 40 ms. A MIDI **grab** takes the window
 ending at the moment the message arrived (the plugin: the event's sample;
 the app: its arrival), not when the worker gets to it.
-Updating partitions as they arrive (sliding, no crossfade) would cut the
-lag further but does not combine with pitch (resampled snapshots), the
-window's edge fades and normalisation, so it is not implemented.
+**Instant mode (plugin, since 0.11).** Tick *Instant (follows within
+~1 ms)* in the live panel. The audio thread itself then takes a snapshot
+every *Snapshots* blocks (2, 4, 8 or 16 blocks of 32 samples: 1.3 to
+11 ms at 48 kHz) and loads it into a convolver whose partitions are all
+32 samples, so the whole new response is in one block later, with a
+linear crossfade across the interval (no worker, no queue). A change in
+the sidechain reaches the output in about 1 ms (plugin host test: 0.2 ms
+from a click on the sidechain; normal live mode 25-36 ms). Window, edge
+fade, silence gate, normalisation, grab and freeze work as before; Update
+and Crossfade are not used, and pitch (snapshot playback rate) is not
+applied in instant mode. It costs much more CPU, growing with the window
+(this machine, one core, 64-sample host buffers): 50 ms window ~1 %,
+0.5 s 6-9 %, 2 s 25-40 % (Snapshots 8 vs 2). The snapshot is the window
+in time order, so the newest sidechain sound is at the end of the
+response: with a sustained main sound the whole change is heard at once,
+with short main notes the new part arrives as their tail.
+Normal mode keeps the cheap staged convolver and the crossfade settings.
 
 Real scanner data: `python tools/fetch_knee.py` downloads a fully sampled
 knee scan (mridata.org, via mikgroup/espirit-python) into `data/`. The app
@@ -271,8 +285,7 @@ starts with a synthetic Shepp-Logan phantom, which needs no download.
    the height and the right panel scales between 300 and 420 px. **Wet**,
    **Dry**, **Output** and **Bypass** are host parameters, so they
    automate; the canvas (both layers) and mapping settings are saved with
-   the project (state version 4; projects saved by v0.2 to v0.4 still
-   load).
+   the project (state version 6; projects saved since v0.2 still load).
 4. Ctrl+Z / Ctrl+Y work even when the host keeps the keyboard (the plugin
    handles VST3 `onKeyDown`); the Undo/Redo buttons always do.
 
@@ -280,9 +293,11 @@ Notes: stereo or mono in and out (the convolution runs on the mono sum; dry
 keeps its stereo image). A second input bus, *Sidechain*, feeds live mode
 (in Reaper: send the second track to channels 3/4 of this track and connect
 the plug-in's input pins 3/4). The plug-in has no latency (reported as 0):
-playing through it live adds only the host's own buffers. CPU: about 0.4 %
-of one core for a 0.5 s response, 0.7-1.2 % for 2-11 s (64-sample blocks,
-this machine), and almost nothing while the input is silent and the tail
+playing through it live adds only the host's own buffers. Since 0.11 the
+plug-in's first partition is 32 samples (was 64), so a canvas edit or a
+live snapshot starts sounding up to one 32-sample block sooner. CPU: about
+0.5 % of one core for a 0.5 s response, 1.4-1.8 % for 2-11 s (64-sample
+host buffers, this machine), and almost nothing while the input is silent and the tail
 has died away (output then flagged silent to the host). Tempo-synced cell spacing follows the host tempo
 (*Follow host tempo*), also while the plugin window is closed. File paths
 typed in the plugin are relative to the host's working folder, so use full
@@ -435,7 +450,7 @@ Since 0.8:
   30), a grab is picked up within 1 ms and is sample-accurate (see *Live
   impulse response*).
 
-## Test results (v0.10)
+## Test results (v0.11)
 
     RealFft vs naive DFT                 rel err ≤ 1.7e-07
     RealFft pffft vs radix-2, 32-32768   rel err 2.9e-07, round trip 4.8e-07
@@ -491,7 +506,8 @@ Since 0.8:
     Channel filter, invert, exp. range   ok; middle = geometric mean
     Mapping text (KSM1:)                 exact; 185 characters for 4 rows
     Plugin MIDI (event + mapped CCs)     note painted, knobs set decay and wet
-    State v5 round trip, v1-v4 load      byte-identical; v4 KeyStep -> preset
+    State v6 round trip, v1-v5 load      byte-identical; v4 KeyStep -> preset;
+                                         v5 -> instant off
     Library: 16 presets                  each one undo step
     Low-pass / high-pass                 +29.5 / +32.0 dB pass vs stop band
     Telephone                            +30.5 dB vs 70-140 Hz, +33.1 vs 7-11 kHz
@@ -542,6 +558,16 @@ Since 0.8:
                                          524 288 taps 1.4 % (208 ms; was 7.1 %)
     Plugin silence flags                 flagged-silent input ignored; output
                                          after the tail 0 and flagged; sound -> 0
+    Instant live (core), B 16 / 32 / 64  frozen snapshot vs direct rel err 2-4e-7;
+      sidechain click -> output         35 / 46 / 131 samples (0.7 / 1.0 / 2.7 ms)
+    Plugin sidechain click -> output     normal 1196-1710 samples (25-36 ms),
+      (64-sample host buffers)           instant 11 samples (0.2 ms)
+    Instant live cost, B = 32,           window 50 ms   0.6-1.1 %
+      per 64 samples (Snapshots 8 / 2)   window 0.5 s   5.6-9.4 %
+                                         window 2 s     22-45 % (noisy machine)
+    Plugin, ZlDual, B = 32 vs 64         24 000 taps  0.5 % vs 0.3 %
+                                         120 000 taps 1.8 % vs 1.3 %
+                                         524 288 taps 1.4 % vs 1.1 %
 
 Not tested here (Linux container, no Windows, no DAW, no sound card, no
 MIDI hardware): the GUI and audio inside a DAW (including how a host
