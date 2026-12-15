@@ -1,4 +1,4 @@
-K-space Convolver 0.8.0
+K-space Convolver 0.9.0
 =======================
 
 Paint on MRI k-space and hear it as a convolution reverb, live.
@@ -26,6 +26,16 @@ VST3 plugin
 Wet, Dry, Output and Bypass are automatable; the canvas and settings are
 saved with the project. Latency: none (reported to the host as 0).
 
+New in 0.9: lower CPU in the plug-in
+------------------------------------
+- Long reverbs (over 2.5 s) cost about 1.4 % of a core again (0.8: up to
+  7 %), while short responses and live mode keep their fast changes.
+  The tail of a long reverb takes up to about 0.25 s to change after an
+  edit (its start changes at once).
+- Silence is almost free: once the input is silent and the reverb has
+  died away, the plug-in does next to no work and tells the host its
+  output is silent.
+
 New in 0.8: faster response to edits, latency measurement
 ----------------------------------------------------------
 - Canvas edits are heard sooner: every change goes to the worker at once,
@@ -39,7 +49,8 @@ New in 0.8: faster response to edits, latency measurement
   the driver actually gave.
 - App, Windows shared mode: asks for WASAPI's low-latency path.
 - No CPU spikes on quiet reverb tails (denormals flushed).
-Very long responses (over 5 s) now cost a few % of a core (was ~1 %).
+Very long responses (over 5 s) now cost a few % of a core (was ~1 %;
+back to ~1 % in the plug-in since 0.9).
 
 New in 0.7: zero latency
 ------------------------

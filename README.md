@@ -280,7 +280,10 @@ Notes: stereo or mono in and out (the convolution runs on the mono sum; dry
 keeps its stereo image). A second input bus, *Sidechain*, feeds live mode
 (in Reaper: send the second track to channels 3/4 of this track and connect
 the plug-in's input pins 3/4). The plug-in has no latency (reported as 0):
-playing through it live adds only the host's own buffers. Tempo-synced cell spacing follows the host tempo
+playing through it live adds only the host's own buffers. CPU: about 0.6 %
+of one core for a 0.5 s response, 1.4 % for 2-11 s (64-sample blocks,
+this machine), and almost nothing while the input is silent and the tail
+has died away (output then flagged silent to the host). Tempo-synced cell spacing follows the host tempo
 (*Follow host tempo*), also while the plugin window is closed. File paths
 typed in the plugin are relative to the host's working folder, so use full
 paths or drag files onto the window.
@@ -337,9 +340,21 @@ The core follows bare-metal rules so the same files build for the Pi:
   | async 1 | $[2BG, 2BG^2)$ | partitions of $L = BG$ |
   | async 2 | $[2BG^2, \text{end})$ | partitions of $L = BG^2$ (largest 8192) |
 
-  The app and the plugin stop at async 1 ($L = 512$ to the end): a new
-  response is then fully in within about 40 ms instead of 250 ms, for
-  more CPU on very long responses (see Test results).
+  The largest stage is a trade-off. Stopping at async 1 ($L = 512$ to the
+  end) brings a whole new response in within about 40 ms (instead of
+  ~250 ms) but costs more CPU on long responses. The plugin (`ZlDual`,
+  since 0.9) keeps one convolver of each kind: responses up to 2.5 s (all
+  live snapshots) use the fast one, longer ones the cheap one. Both run
+  on the same input, so a response moving between them crossfades with
+  its full history; the idle one holds an empty response and costs only
+  its forward FFTs. The app still uses the 512 layout alone.
+- **Silence costs almost nothing.** A silent input window has a zero
+  spectrum: no forward FFT, and partitions that would multiply it are
+  skipped; once the whole response has passed, no FFTs or multiply-adds
+  run at all (about 0.5 µs per 64 samples). This is exact, so nothing
+  resets and there is no glitch when sound returns. The plugin reports
+  silent output channels to the host and ignores input channels the host
+  marks silent.
 
   An FFT stage is one partition late by construction, and each stage
   starts at a tap where that lateness is hidden: the sync stage (one block
@@ -417,7 +432,7 @@ Since 0.8:
   30), a grab is picked up within 1 ms and is sample-accurate (see *Live
   impulse response*).
 
-## Test results (v0.8)
+## Test results (v0.9)
 
     RealFft vs naive DFT                 rel err ≤ 1.4e-07
     PartitionedConvolver vs direct       rel err ≤ 3.4e-07  (5 cases)
@@ -502,6 +517,19 @@ Since 0.8:
                                          (switch max 41 ms vs 252 ms)
     Response build time (this machine)   spectrogram phantom 51.4 -> 3.2 ms,
                                          Dark plate 443 -> 23 ms, raster 0.5-0.9 ms
+    Silent input (exact, no reset)       gaps of 0-80 000 samples: rel err 2.3e-07;
+                                         output exactly 0 after the tail; a load
+                                         during silence then sound: 2.4e-07
+    Cost per 64 samples, 524 288 taps    sound 23 / 135 µs (stage 4096 / 512),
+                                         tail ring-out 10 / 56, silent 0.5 / 0.5
+    ZlDual (plugin) switching layouts    12k / 50k / 8k / 59k taps, split 20k:
+                                         rel err 2.8e-07 after each; in place exact
+    Plugin, ZlDual, B = 64               24 000 taps  0.6 % (change in 37 ms)
+                                         96 000 taps  1.4 % (37 ms)
+                                         262 144 taps 1.3 % (208 ms)
+                                         524 288 taps 1.4 % (208 ms; was 7.1 %)
+    Plugin silence flags                 flagged-silent input ignored; output
+                                         after the tail 0 and flagged; sound -> 0
 
 Not tested here (Linux container, no Windows, no DAW, no sound card, no
 MIDI hardware): the GUI and audio inside a DAW (including how a host
