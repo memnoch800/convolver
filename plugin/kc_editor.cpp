@@ -10,6 +10,7 @@
 #include "imgui.h"
 #include "../desktop/shared/style.h"
 #include "../desktop/shared/widgets.h"
+#include "../desktop/shared/audio_clip.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -62,6 +63,7 @@ tresult PLUGIN_API KspaceEditor::checkSizeConstraint(ViewRect* r) {
 #ifdef _WIN32
 
 static const wchar_t* kClassName = L"KspaceConvolverEditor";
+static const UINT kMsgOpenFile = WM_APP + 7;
 
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* ed = reinterpret_cast<KspaceEditor*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -182,6 +184,15 @@ long long KspaceEditor::handle_message(void* hwnd, unsigned msg, unsigned long l
             handled = true;
             return 0;
         }
+        case kMsgOpenFile: {
+            std::string path;
+            if (kcui::open_audio_file_dialog(hwnd, path)) {
+                std::lock_guard<std::recursive_mutex> ul(plugin_->ui_mutex());
+                plugin_->painter().handle_drop(path);
+            }
+            handled = true;
+            return 0;
+        }
         case WM_GETDLGCODE:
             handled = true;
             return DLGC_WANTALLKEYS;
@@ -218,6 +229,9 @@ void KspaceEditor::render() {
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     SwapBuffers((HDC)hdc_);
+    // "Choose audio file": the modal dialog runs from the message loop,
+    // outside this frame (its own loop keeps sending WM_TIMER).
+    if (plugin_->painter().take_open_request()) PostMessageW(hwnd, kMsgOpenFile, 0, 0);
 }
 
 #elif !defined(__APPLE__)  // no editor on other platforms (macOS: kc_editor_mac.mm)

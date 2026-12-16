@@ -434,6 +434,7 @@ std::string preset_to_text(const CanvasModel& m, bool include_custom_bg, std::st
     c.cv = m.cv;
     if (tag == -1) kind = include_custom_bg ? -1 : -2;
     if (kind != -1) c.cv.bg.zero();
+    c.cv.clip.reset();  // an audio file would make the text huge; it stays in project files and presets
     std::vector<std::uint8_t> blob;
     c.serialize(blob);
     std::vector<std::uint8_t> payload(8);

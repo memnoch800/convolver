@@ -85,7 +85,17 @@ public:
     // Height draw_main gives the host strip.
     static float strip_height();
     void handle_shortcuts();
+    // A dropped or chosen file: k-space (.cfl/.hdr), picture, or audio
+    // (.wav/.mp3/.flac: becomes the response, Audio file mode).
     void handle_drop(const std::string& path);
+    // True once after "Choose audio file" was pressed: the host then runs
+    // open_audio_file_dialog (audio_clip.h) outside the ImGui frame and
+    // passes the result to handle_drop.
+    bool take_open_request() {
+        const bool r = want_open_;
+        want_open_ = false;
+        return r;
+    }
 
     // Undo / redo from a key event delivered outside ImGui (the VST3 host's
     // onKeyDown). A second delivery of the same key press within 50 ms (the
@@ -136,6 +146,8 @@ private:
     void draw_paint_screen(float fs);
     void draw_paint_column(float fs);
     void draw_live_screen(float fs);
+    void draw_file_screen(float fs);
+    bool load_audio_path(const std::string& path);
     void draw_response(float fs, float height, bool live);
     void draw_preset_menu();
     void midi_host(struct MidiHost& h);
@@ -179,6 +191,10 @@ private:
     bool force_post_ = true, view_dirty_ = true, auto_apply_ = true;
     std::chrono::steady_clock::time_point last_post_, last_key_;
 
+    bool want_open_ = false;     // "Choose audio file" pressed (take_open_request)
+    // Waveform of the loaded clip, min/max per bin (rebuilt when it changes).
+    const AudioClip* peaks_of_ = nullptr;
+    std::vector<float> peaks_;
     bool advanced_ = false;      // Advanced panel shown
     bool show_picture_ = true;   // decoded picture beside the canvas
     std::string shown_msg_;      // message shown as a toast since msg_time_

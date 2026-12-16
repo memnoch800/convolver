@@ -284,16 +284,31 @@ head outline with 5-12 random features; *New scan* rolls another), which
 needs no download. The seed is saved with presets and projects, so a
 random scan you like comes back exactly.
 
+### Audio file mode
+
+*Audio file* (top bar) uses a recording instead of the canvas: choose a
+`.wav`, `.mp3` or `.flac` (or drag one onto the window) and your input is
+convolved with it. The file is mixed to mono and resampled to the session
+rate; the first 30 s are kept. *Start* (or a click on the waveform) and
+*Length* pick the part that is used (up to the convolver's 2^19 samples,
+about 10.9 s at 48 kHz), *Decay* fades it out, *Pre-delay* adds a gap and
+*Reverse* plays it backwards. The result is scaled to unit energy like the
+canvas responses. A short sound (a clap, a snare, a speaker-cabinet
+impulse response) works like a room or a cabinet; a longer clip smears the
+input into its rhythm and tone. The audio is stored in the project and in
+saved presets (16-bit; shareable text presets leave it out).
+
 ## VST3 plugin (Windows)
 
 1. Copy the whole `K-space Convolver.vst3` folder (from the zip) into
    `C:\Program Files\Common Files\VST3\`.
 2. In Reaper: Options → Preferences → Plug-ins → VST → **Re-scan**, then add
    *K-space Convolver* to a track's FX chain.
-3. The window has two screens, picked at the top: **Painted canvas**
+3. The window has three screens, picked at the top: **Painted canvas**
    (paint the picture that becomes the echo or reverb, with the main
-   settings as knobs beside it) and **Live sidechain** (another track
-   becomes the room: Instant, Freeze and Grab buttons, plus a few knobs).
+   settings as knobs beside it), **Audio file** (any recording becomes the
+   room, see below) and **Live sidechain** (another track becomes the
+   room: Instant, Freeze and Grab buttons, plus a few knobs).
    **Advanced** opens a side panel with every technical setting. Knobs
    drag up and down (Shift for fine steps), take the mouse wheel and reset
    on double-click. The window resizes freely down to 900 x 600. The

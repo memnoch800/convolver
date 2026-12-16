@@ -8,6 +8,7 @@
 // portable core; the painter's worker thread calls it.
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -59,6 +60,12 @@ struct Params {
     int live_instant_blocks = 2;   // >= 2
     // v5: MIDI control on/off (the mapping itself is CanvasModel::midi).
     bool midi_on = false;
+    // v7: the response from an audio file (Canvas::clip) instead of the
+    // canvas. live_on still takes priority over both.
+    int ir_source = 0;            // 0 canvas, 1 audio file
+    float file_start_s = 0.0f;    // where in the file the response starts
+    float file_len_s = 3.0f;      // how much of it is used
+    bool file_reverse = false;    // play that part backwards
     bool operator==(const Params& o) const;
     bool operator!=(const Params& o) const { return !(*this == o); }
 };
@@ -68,9 +75,20 @@ struct Layer {
     void zero();
 };
 
+// A decoded audio file used as the impulse response: mono, at the file's
+// own sample rate, at most kClipMaxS long. Shared and never modified, so
+// copying a Canvas (undo, the worker's jobs) stays cheap.
+struct AudioClip {
+    std::vector<float> s;
+    int fs = 48000;
+    std::string name;  // file name, for display
+};
+constexpr float kClipMaxS = 30.0f;
+
 struct Canvas {
     Layer bg;     // loaded k-space or phantom
     Layer paint;  // everything the brushes do
+    std::shared_ptr<const AudioClip> clip;  // audio-file response (may be empty)
     float peak = 1.0f;  // 0 dB reference, fixed when the background is loaded
     void set_peak();     // from the background
     // Where the background came from, so a preset can refer to it instead of
@@ -254,7 +272,7 @@ public:
     unsigned revision() const { return revision_; }
     void touch() { ++revision_; }
 
-    // State blob (plugin state). Writes version 5, reads 1 to 5.
+    // State blob (plugin state). Writes version 7, reads 1 to 7.
     void serialize(std::vector<std::uint8_t>& out) const;
     bool deserialize(const std::uint8_t* data, std::size_t size);
 

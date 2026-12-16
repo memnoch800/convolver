@@ -25,6 +25,7 @@
 #include "presets.h"
 #include "style.h"
 #include "widgets.h"
+#include "audio_clip.h"
 #include "imgui.h"
 
 #ifndef GL_CLAMP_TO_EDGE
@@ -284,7 +285,9 @@ bool Painter::load_image_as(const std::string& path, int what) {
 }
 
 void Painter::handle_drop(const std::string& p) {
-    if (ends_with(p, ".cfl") || ends_with(p, ".hdr")) {
+    if (is_audio_file(p)) {
+        load_audio_path(p);
+    } else if (ends_with(p, ".cfl") || ends_with(p, ".hdr")) {
         std::snprintf(cfl_path_, sizeof cfl_path_, "%s", p.c_str());
         load_cfl_path(p);
     } else if (is_image_file(p)) {
@@ -498,6 +501,7 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel, cons
     const bool side = advanced_ || (extra_panel && !strip);
     const float side_w = side ? panel_width(vp->WorkSize.x) : 0.0f;
     const bool live_mode = live_ && m_.prm.live_on;
+    const bool file_mode = !live_mode && m_.prm.ir_source == 1;
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::BeginChild("stage", ImVec2(side ? -(side_w + st.ItemSpacing.x) : 0.0f, below), ImGuiChildFlags_None,
@@ -505,6 +509,7 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel, cons
     ImGui::PopStyleColor();
     const ImVec2 s0 = ImGui::GetWindowPos(), ssz = ImGui::GetWindowSize();
     if (live_mode) draw_live_screen(fs);
+    else if (file_mode) draw_file_screen(fs);
     else draw_paint_screen(fs);
     // Messages ("loaded ...", errors) as a toast at the bottom left for a few seconds.
     if (message != shown_msg_) {
@@ -601,21 +606,28 @@ void Painter::draw_topbar(float fs) {
     draw_preset_menu();
     // Narrow windows: drop the caption and shorten the mode names so the
     // right-hand buttons still fit.
-    const bool narrow = ImGui::GetWindowWidth() < 1040.0f;
-    if (live_) {
+    const bool narrow = ImGui::GetWindowWidth() < 1180.0f;
+    {
         ImGui::SameLine(0.0f, narrow ? 16.0f : 28.0f);
         if (!narrow) {
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("Sound from");
             ImGui::SameLine();
         }
-        int mode = m_.prm.live_on ? 1 : 0;
-        const char* names[2] = {narrow ? "Canvas" : "Painted canvas", narrow ? "Sidechain" : "Live sidechain"};
-        if (segmented("mode", &mode, names, 2, 0.0f, mode ? col::kLive : col::kAccent)) m_.prm.live_on = mode == 1;
+        Params& p = m_.prm;
+        int mode = (live_ && p.live_on) ? 2 : (p.ir_source == 1 ? 1 : 0);
+        const char* names[3] = {narrow ? "Canvas" : "Painted canvas", narrow ? "File" : "Audio file",
+                                narrow ? "Sidechain" : "Live sidechain"};
+        if (segmented("mode", &mode, names, live_ ? 3 : 2, 0.0f, mode == 2 ? col::kLive : col::kAccent)) {
+            p.live_on = mode == 2;
+            if (mode < 2) p.ir_source = mode;
+        }
         tip("Where the effect's 'room' comes from.\n\nPainted canvas: the picture you paint is turned "
-            "into an echo / reverb pattern.\n\nLive sidechain: a second sound (e.g. a drum track sent "
-            "to this plug-in's sidechain input) is used as the room, live, so your guitar or bass "
-            "takes on its rhythm and tone.");
+            "into an echo / reverb pattern.\n\nAudio file: any recording (wav, mp3, flac) becomes the "
+            "room. A clap or a drum hit sounds like a space; a longer clip smears your playing into its "
+            "texture.\n\nLive sidechain: a second sound (e.g. a drum track sent to this plug-in's "
+            "sidechain input) is used as the room, live, so your guitar or bass takes on its rhythm "
+            "and tone.");
     }
     // Right-aligned: undo, redo, MIDI, Advanced.
     const ImGuiStyle& st = ImGui::GetStyle();
@@ -644,6 +656,166 @@ void Painter::draw_topbar(float fs) {
         "settings, the list of painted echoes and MIDI details. Nothing here is needed for "
         "everyday use.");
     ImGui::Dummy(ImVec2(0.0f, 2.0f));
+}
+
+bool Painter::load_audio_path(const std::string& path) {
+    auto a = std::make_shared<AudioClip>();
+    bool truncated = false;
+    std::string err;
+    if (!load_audio_clip(path, *a, &truncated, err)) {
+        message = err;
+        return false;
+    }
+    const float dur = (float)a->s.size() / (float)a->fs;
+    m_.push_undo();
+    m_.cv.clip = a;
+    Params& p = m_.prm;
+    p.ir_source = 1;
+    p.live_on = false;
+    p.file_start_s = 0.0f;
+    p.file_len_s = std::min(dur, 4.0f);
+    p.file_reverse = false;
+    m_.touch();
+    char buf[640];
+    std::snprintf(buf, sizeof buf, "Loaded %s (%.1f s%s). Undo goes back.", a->name.c_str(), dur,
+                  truncated ? ", first 30 s kept" : "");
+    message = buf;
+    return true;
+}
+
+void Painter::draw_file_screen(float fs) {
+    Params& p = m_.prm;
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const AudioClip* a = m_.cv.clip.get();
+    const float dur = a ? (float)a->s.size() / (float)a->fs : 0.0f;
+
+    // ---- file row
+    {
+        FontScope f(true);
+        if (ImGui::Button(a ? "Choose another file..." : "Choose audio file...", ImVec2(0.0f, 30.0f))) want_open_ = true;
+    }
+    tip("Pick a recording (wav, mp3 or flac) to use as the effect. You can also drag a file onto the window.");
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (a) {
+        {
+            FontScope f(true);
+            ImGui::TextUnformatted(a->name.c_str());
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("%.1f s  \xc2\xb7  %.1f kHz", dur, a->fs / 1000.0f);
+    } else {
+        ImGui::TextDisabled("No file yet");
+    }
+
+    // ---- waveform of the whole clip, the part in use highlighted
+    const float controls_h = ImGui::GetTextLineHeightWithSpacing() + knob_cell_height() + 3.0f * st.ItemSpacing.y +
+                             2.0f * ImGui::GetTextLineHeightWithSpacing() + 8.0f;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float rest = std::max(160.0f, avail.y - controls_h);
+    const float wave_h = std::max(70.0f, 0.45f * rest - ImGui::GetTextLineHeightWithSpacing());
+    const float resp_h = std::max(60.0f, rest - wave_h - 2.0f * ImGui::GetTextLineHeightWithSpacing());
+    {
+        FontScope f(true, 0.85f);
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col::kAccent), "THE SOUND USED AS THE ROOM");
+    }
+    if (a) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%.2f s used, from %.2f s%s", std::min(p.file_len_s, std::max(0.0f, dur - p.file_start_s)),
+                            p.file_start_s, p.file_reverse ? ", reversed" : "");
+    }
+    const ImVec2 w0 = ImGui::GetCursorScreenPos();
+    const ImVec2 wsz(avail.x, wave_h);
+    ImGui::InvisibleButton("##wave", wsz);
+    const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(w0, ImVec2(w0.x + wsz.x, w0.y + wsz.y), IM_COL32(18, 20, 24, 255), 6.0f);
+    if (!a) {
+        const char* t = "Drop a .wav, .mp3 or .flac file here, or press Choose audio file";
+        const ImVec2 ts = ImGui::CalcTextSize(t);
+        dl->AddRect(w0, ImVec2(w0.x + wsz.x, w0.y + wsz.y), col::kDim, 6.0f, 0, 1.0f);
+        dl->AddText(ImVec2(w0.x + 0.5f * (wsz.x - ts.x), w0.y + 0.5f * (wsz.y - ts.y)), col::kDim, t);
+    } else {
+        // Peaks: 2048 bins over the clip, rebuilt when the clip changes.
+        const int bins = 2048;
+        if (peaks_of_ != a) {
+            peaks_.assign(2 * bins, 0.0f);
+            const std::size_t n = a->s.size();
+            for (int b = 0; b < bins; ++b) {
+                const std::size_t i0 = n * b / bins, i1 = std::max(i0 + 1, n * (b + 1) / bins);
+                float lo = 0.0f, hi = 0.0f;
+                for (std::size_t i = i0; i < i1 && i < n; ++i) {
+                    lo = std::min(lo, a->s[i]);
+                    hi = std::max(hi, a->s[i]);
+                }
+                peaks_[2 * b] = lo;
+                peaks_[2 * b + 1] = hi;
+            }
+            peaks_of_ = a;
+        }
+        float pk = 1e-6f;
+        for (float v : peaks_) pk = std::max(pk, std::fabs(v));
+        const float x_of = wsz.x / std::max(dur, 1e-3f);
+        const float sx0 = w0.x + p.file_start_s * x_of;
+        const float sx1 = std::min(w0.x + wsz.x, sx0 + p.file_len_s * x_of);
+        dl->AddRectFilled(ImVec2(sx0, w0.y), ImVec2(std::max(sx1, sx0 + 2.0f), w0.y + wsz.y),
+                          (col::kAccent & 0x00FFFFFF) | 0x30000000, 4.0f);
+        const float mid = w0.y + 0.5f * wsz.y, amp = 0.46f * wsz.y / pk;
+        const int cols = std::max(1, (int)wsz.x);
+        for (int xcol = 0; xcol < cols; ++xcol) {
+            const int b0 = xcol * bins / cols, b1 = std::max(b0 + 1, (xcol + 1) * bins / cols);
+            float lo = 0.0f, hi = 0.0f;
+            for (int b = b0; b < b1 && b < bins; ++b) {
+                lo = std::min(lo, peaks_[2 * b]);
+                hi = std::max(hi, peaks_[2 * b + 1]);
+            }
+            const float x = w0.x + xcol + 0.5f;
+            const bool in = x >= sx0 && x <= sx1;
+            dl->AddLine(ImVec2(x, mid - hi * amp), ImVec2(x, mid - lo * amp + 1.0f), in ? col::kAccent : col::kDim);
+        }
+        dl->AddLine(ImVec2(sx0, w0.y), ImVec2(sx0, w0.y + wsz.y), col::kText, 2.0f);
+        // Click or drag on the waveform: the used part starts there.
+        if (active || (hovered && ImGui::IsMouseClicked(0))) {
+            const float t = (ImGui::GetIO().MousePos.x - w0.x) / x_of;
+            p.file_start_s = std::clamp(t, 0.0f, std::max(0.0f, dur - 0.01f));
+        }
+    }
+    tip(a ? "The whole recording. The bright part is what the effect uses; click or drag to choose where it "
+            "starts."
+          : "Drop a recording here: a clap, a drum hit, a chord, a bit of a song, a field recording.");
+
+    // ---- what you hear
+    draw_response(fs, resp_h, false);
+
+    // ---- knobs
+    Row r;
+    r.next();
+    const float max_len = std::min(kMaxIrSamples / std::max(fs, 8000.0f), 10.0f);
+    ImGui::BeginDisabled(!a);
+    knob("Start", &p.file_start_s, 0.0f, std::max(0.01f, dur - 0.01f), "%.2f s", kopt(0.0f));
+    tip("Where in the recording the effect starts. You can also click on the waveform.");
+    r.next();
+    knob("Length", &p.file_len_s, 0.02f, max_len, p.file_len_s < 1.0f ? "%.0f ms" : "%.2f s", kopt(3.0f, true));
+    tip("How much of the recording is used. Short (under 0.3 s): a tone colour or a tight slap. Long: a "
+        "smear or a 'reverb' made of this sound. Longer costs more CPU.");
+    r.next();
+    knob("Decay", &p.decay_s, 0.0f, 3.0f, p.decay_s <= 0.0f ? "off" : "%.2f s", kopt(0.0f));
+    tip("Fades the sound out over time so the effect tails off naturally. Off: used as it is.");
+    r.next();
+    knob("Pre-delay", &p.predelay_ms, 0.0f, 250.0f, "%.0f ms", kopt(0.0f));
+    tip("A gap before the effect starts, separating your dry note from the effect.");
+    r.next();
+    ImGui::BeginGroup();
+    ImGui::Dummy(ImVec2(0.0f, 0.5f * (knob_cell_height() - 30.0f) - 2.0f));
+    toggle_button("Reverse", &p.file_reverse, ImVec2(kKnobW + 10.0f, 30.0f));
+    ImGui::EndGroup();
+    tip("Play the chosen part backwards: the effect swells up into each note instead of dying away.");
+    ImGui::EndDisabled();
+    // file_start_s may now be past the end of a shorter clip.
+    if (a) p.file_start_s = std::clamp(p.file_start_s, 0.0f, std::max(0.0f, dur - 0.01f));
+    hint("Your live input is played through this sound (convolution): every note you play triggers the whole "
+         "recording. Short sounds work like a room or a speaker cabinet; longer ones blend your playing "
+         "into their rhythm and tone.");
 }
 
 void Painter::draw_response(float fs, float height, bool live) {

@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <string>
 #include <random>
 #include <thread>
 using namespace Steinberg; using namespace Steinberg::Vst;
@@ -208,7 +210,41 @@ int main(){
            (int)mapped, row, (int)note, m.prm.decay_s, wet, p->painter().midi_mapper().last_action.c_str());
     ks_ok = mapped && note && m.prm.decay_s==10.0f && std::fabs(wet-2.0*32.0/127.0)<1e-6 && p->painter().midi_mapper().cursor_x==0 && p->painter().midi_mapper().received>=3;
   }
+  // Audio file mode: a 44.1 kHz wav dropped on the painter becomes the
+  // response; a click through the plugin gives that response back.
+  bool file_ok=false;
+  { const std::string wav = (std::filesystem::temp_directory_path() / "kc_host_test.wav").string();
+    { const int fsw=44100, nw=fsw/2; std::FILE* f=std::fopen(wav.c_str(),"wb");
+      auto u32=[&](uint32_t v){ std::fwrite(&v,4,1,f); }; auto u16=[&](uint16_t v){ std::fwrite(&v,2,1,f); };
+      std::fwrite("RIFF",1,4,f); u32(36+2*nw); std::fwrite("WAVEfmt ",1,8,f); u32(16); u16(1); u16(1); u32(fsw); u32(2*fsw); u16(2); u16(16);
+      std::fwrite("data",1,4,f); u32(2*nw);
+      for(int i=0;i<nw;i++){ int16_t s=(int16_t)(12000.0*std::sin(0.05*i)*std::exp(-i/8000.0)); std::fwrite(&s,2,1,f); }
+      std::fclose(f); }
+    auto& m = p->painter().model();
+    m.prm.live_on=false;
+    p->painter().handle_drop(wav);
+    const bool loaded = m.cv.clip && m.cv.clip->fs==44100 && m.cv.clip->s.size()==22050 && m.prm.ir_source==1;
+    m.prm.file_len_s=0.25f; p->painter().post_now(48000.0f);
+    uint32 tl=0; std::vector<float> zl(256,0.0f), yl(256), yr(256);
+    auto block=[&](float first, std::vector<float>* rec){
+      std::vector<float> il(256,0.0f); il[0]=first; float* in[2]={il.data(),il.data()}; float* out[2]={yl.data(),yr.data()};
+      AudioBusBuffers ib{}; ib.numChannels=2; ib.channelBuffers32=in; AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
+      ProcessData pd; pd.numSamples=256; pd.numInputs=1; pd.inputs=&ib; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32;
+      p->process(pd); if(rec) rec->insert(rec->end(), yl.begin(), yl.end()); };
+    for(int k=0;k<200 && (tl=p->getTailSamples())!=12000;k++){ block(0.0f,nullptr); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    for(int k=0;k<60;k++) block(0.0f,nullptr);   // let any crossfade finish
+    const std::vector<float> ir = p->painter().worker().last_ir();
+    std::vector<float> rec; block(1.0f,&rec); for(int k=0;k<50;k++) block(0.0f,&rec);
+    // The MIDI check above left wet at 0.5: expected gain wet * output (dry 0).
+    const double gain = p->param_plain(kcvst::kWet) * p->param_plain(kcvst::kOut);
+    double fe=0, fpk=0;
+    for(size_t n=0;n<ir.size() && n<rec.size();n++){ double ref=gain*ir[n]; fpk=std::fmax(fpk,std::fabs(ref)); fe=std::fmax(fe,std::fabs(rec[n]-ref)); }
+    double after=0; for(size_t n=ir.size(); n<rec.size(); n++) after=std::fmax(after,std::fabs(rec[n]));
+    printf("audio file: loaded %d, response %zu samples (tail %u), click out vs response max rel err %.2e, silent after %d\n",
+           (int)loaded, ir.size(), tl, fe/std::fmax(fpk,1e-30), (int)(after<1e-6));
+    file_ok = loaded && ir.size()==12000 && tl==12000 && fe/fpk<1e-5 && after<1e-6;
+    std::remove(wav.c_str()); }
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
-  printf("flags: conv %d silence %d state %d tempo %d live %d instant %d midi %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)inst_ok, (int)ks_ok);
-  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
+  printf("flags: conv %d silence %d state %d tempo %d live %d instant %d midi %d file %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)inst_ok, (int)ks_ok, (int)file_ok);
+  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok && file_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
 }

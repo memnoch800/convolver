@@ -23,7 +23,8 @@ bool Params::operator==(const Params& o) const {
            live_fade_ms == o.live_fade_ms && live_equal_power == o.live_equal_power &&
            live_edge_ms == o.live_edge_ms && live_gate_db == o.live_gate_db && live_mute == o.live_mute &&
            live_instant == o.live_instant && live_instant_blocks == o.live_instant_blocks &&
-           midi_on == o.midi_on;
+           midi_on == o.midi_on && ir_source == o.ir_source && file_start_s == o.file_start_s &&
+           file_len_s == o.file_len_s && file_reverse == o.file_reverse;
 }
 
 void Layer::zero() {
@@ -799,7 +800,7 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     out.clear();
     Writer w{out};
     w.put(std::uint32_t(0x3156434B));  // "KCV1"
-    w.put(std::uint32_t(6));
+    w.put(std::uint32_t(7));
     const Params& p = prm;
     w.put(p.mapping); w.put(p.max_len_s); w.put(p.decay_s); w.put(p.predelay_ms);
     w.put(p.spec_duration_s); w.put(p.spec_fmin); w.put(p.spec_fmax);
@@ -828,6 +829,22 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     w.put(cv.peak);
     // version 6 fields (after the canvas)
     w.put(std::uint8_t(p.live_instant)); w.put(p.live_instant_blocks);
+    // version 7: audio-file response settings and the clip itself (16-bit,
+    // scaled by its peak).
+    w.put(p.ir_source); w.put(p.file_start_s); w.put(p.file_len_s); w.put(std::uint8_t(p.file_reverse));
+    const AudioClip* a = cv.clip.get();
+    const std::uint32_t na = a ? (std::uint32_t)a->s.size() : 0u;
+    w.put(na);
+    if (na) {
+        w.put(std::int32_t(a->fs));
+        w.put(std::uint32_t(a->name.size()));
+        w.o.insert(w.o.end(), a->name.begin(), a->name.end());
+        float pk = 0.0f;
+        for (float v : a->s) pk = std::max(pk, std::fabs(v));
+        if (pk <= 0.0f) pk = 1.0f;
+        w.put(pk);
+        for (float v : a->s) w.put(std::int16_t(std::lround(std::clamp(v / pk, -1.0f, 1.0f) * 32767.0f)));
+    }
 }
 
 // Version 1: "KCV1", 1, v1 Params fields, n, re[n], im[n], peak (one layer,
@@ -835,11 +852,12 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
 // after the v1 fields and stores background then paint. Version 3 adds the
 // live (sidechain) fields after the v2 ones; version 4 the KeyStep fields;
 // version 5 replaces those with MIDI on/off and the MIDI mapping; version 6
-// adds the instant live mode fields at the end.
+// adds the instant live mode fields at the end; version 7 the audio-file
+// response settings and clip after those.
 bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
     Reader r{data, size};
     std::uint32_t magic = 0, ver = 0, n = 0;
-    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 6) return false;
+    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 7) return false;
     Params p;
     std::uint8_t b1 = 0, b2 = 0;
     bool ok = r.get(p.mapping) && r.get(p.max_len_s) && r.get(p.decay_s) && r.get(p.predelay_ms) &&
@@ -904,6 +922,33 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
         p.live_instant = in != 0;
         if (p.live_instant_blocks < 2) p.live_instant_blocks = 2;
     }
+    if (ver >= 7) {
+        std::uint8_t rv = 0;
+        std::uint32_t na = 0;
+        if (!r.get(p.ir_source) || !r.get(p.file_start_s) || !r.get(p.file_len_s) || !r.get(rv) || !r.get(na))
+            return false;
+        p.file_reverse = rv != 0;
+        if (na) {
+            std::int32_t afs = 0;
+            std::uint32_t nl = 0;
+            float pk = 1.0f;
+            if (!r.get(afs) || afs < 1000 || afs > 768000 || !r.get(nl) || nl > 4096 || r.n - r.at < nl)
+                return false;
+            if (na > (std::uint32_t)(kClipMaxS * afs) + 1) return false;
+            auto a = std::make_shared<AudioClip>();
+            a->fs = afs;
+            a->name.assign((const char*)r.p + r.at, nl);
+            r.at += nl;
+            if (!r.get(pk)) return false;
+            a->s.resize(na);
+            for (auto& v : a->s) {
+                std::int16_t q = 0;
+                if (!r.get(q)) return false;
+                v = q * (pk / 32767.0f);
+            }
+            c.clip = std::move(a);
+        }
+    }
     end_stroke();
     prm = p;
     midi = mm;
@@ -915,7 +960,47 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
 }
 
 // ---------------------------------------------------------------- impulse response
+// Audio-file response: the chosen part of the clip, resampled to fs
+// (Catmull-Rom), optionally reversed, with short edge fades, then the usual
+// decay, pre-delay and unit-energy scaling. No clip: a single impulse
+// (the effect passes the sound through unchanged).
+static int build_file_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& h) {
+    if (!c.clip || c.clip->s.size() < 2) {
+        h.assign(1, 1.0f);
+        return 1;
+    }
+    const AudioClip& a = *c.clip;
+    const int n_src = (int)a.s.size();
+    const double step = (double)a.fs / fs;  // source samples per output sample
+    const double src0 = std::clamp((double)p.file_start_s * a.fs, 0.0, (double)(n_src - 2));
+    const int pre = std::clamp((int)(p.predelay_ms * 0.001f * fs + 0.5f), 0, kMaxIrSamples / 2);
+    const int avail = std::max(1, (int)((n_src - 1 - src0) / step));
+    const int len = std::clamp((int)std::lround(std::max(0.001f, p.file_len_s) * fs), 1,
+                               std::min(avail, kMaxIrSamples - pre));
+    h.assign((size_t)len + pre, 0.0f);
+    auto at = [&](int i) { return a.s[(size_t)std::clamp(i, 0, n_src - 1)]; };
+    for (int n = 0; n < len; ++n) {
+        const double x = src0 + (p.file_reverse ? (len - 1 - n) : n) * step;
+        const int i = (int)x;
+        const float t = (float)(x - i);
+        const float y0 = at(i - 1), y1 = at(i), y2 = at(i + 1), y3 = at(i + 2);
+        h[n] = y1 + 0.5f * t * (y2 - y0 + t * (2.0f * y0 - 5.0f * y1 + 4.0f * y2 - y3 + t * (3.0f * (y1 - y2) + y3 - y0)));
+    }
+    // Edge fades so the cut points do not click: 2 ms in, 10 ms out.
+    const int fi = std::min(len / 4, (int)(0.002f * fs)), fo = std::min(len / 4, (int)(0.010f * fs));
+    for (int n = 0; n < fi; ++n) h[n] *= (float)n / fi;
+    for (int n = 0; n < fo; ++n) h[len - 1 - n] *= (float)n / fo;
+    kc::ShapeParams s;
+    s.fs = fs;
+    s.decay_s = p.decay_s;
+    s.predelay_s = p.predelay_ms / 1000.0f;
+    const int total = kc::shape_ir(h.data(), len, len + pre, s);
+    h.resize(std::max(total, 1));
+    return (int)h.size();
+}
+
 int build_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& h, float host_bpm) {
+    if (p.ir_source == 1) return build_file_ir(c, p, fs, h);
     std::vector<int> order(NY);
     std::vector<float> re, im;
     composite(c, p, re, im);

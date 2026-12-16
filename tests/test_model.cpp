@@ -172,14 +172,23 @@ static void test_state() {
     CanvasModel c;
     const bool ok2 = c.deserialize(s1.data(), s1.size());
     c.serialize(s2);
-    std::printf("  v6 blob %zu bytes: loaded %d, re-serialised identical %d, mapping kept %d\n", s1.size(),
+    std::printf("  v7 blob %zu bytes: loaded %d, re-serialised identical %d, mapping kept %d\n", s1.size(),
                 (int)ok2, (int)(s1 == s2), (int)(c.midi == b.midi));
     CHECK(ok2 && s1 == s2 && c.prm == b.prm && c.midi == b.midi && c.cv.paint.re == b.cv.paint.re &&
           c.cv.bg.im == b.cv.bg.im && c.cv.peak == b.cv.peak && c.prm.live_instant &&
-          c.prm.live_instant_blocks == 4, "v6 round trip");
+          c.prm.live_instant_blocks == 4, "v7 round trip");
+    // A v6 blob (v7 without the 17 audio-file bytes of a blob with no clip)
+    // loads in canvas mode.
+    std::vector<std::uint8_t> v6(s1.begin(), s1.end() - 17);
+    v6[4] = 6;
+    {
+        CanvasModel d;
+        const bool ok = d.deserialize(v6.data(), v6.size());
+        CHECK(ok && d.prm.ir_source == 0 && !d.cv.clip && d.prm.live_instant, "v6 load");
+    }
     // A v5 blob (v6 without the 5 instant bytes at the end) loads with
     // instant mode off.
-    std::vector<std::uint8_t> v5(s1.begin(), s1.end() - 5);
+    std::vector<std::uint8_t> v5(v6.begin(), v6.end() - 5);
     v5[4] = 5;
     {
         CanvasModel d;
@@ -1147,6 +1156,56 @@ static void test_user_presets() {
     CHECK(rejected && !s2.can_undo(), "damaged text");
 }
 
+// Audio-file response: the chosen part of the clip, resampled, reversed,
+// scaled to unit energy, saved with the state.
+static void test_audio_file() {
+    std::printf("audio file response\n");
+    CanvasModel m;
+    auto a = std::make_shared<AudioClip>();
+    a->fs = 24000;  // half the build rate: every other output sample is a source sample
+    a->name = "ramp.wav";
+    for (int i = 0; i < 24000; ++i) a->s.push_back(std::sin(0.01f * i) * (1.0f - i / 24000.0f));
+    m.cv.clip = a;
+    m.prm.ir_source = 1;
+    m.prm.file_start_s = 0.25f;
+    m.prm.file_len_s = 0.5f;
+    std::vector<float> h;
+    const int n = build_ir(m.cv, m.prm, 48000.0f, h);
+    double e = 0.0;
+    for (float v : h) e += (double)v * v;
+    // Source sample 6000 + k sits at output 2k (inside the edge fades, compare ratios).
+    const float r1 = h[2000] / h[4000], r2 = a->s[7000] / a->s[8000];
+    std::printf("  length %d (expect 24000), energy %.6f, ratio %.5f vs %.5f\n", n, e, r1, r2);
+    CHECK(n == 24000 && std::fabs(e - 1.0) < 1e-4 && std::fabs(r1 - r2) < 1e-3f, "file response");
+    m.prm.file_reverse = true;
+    std::vector<float> hr;
+    build_ir(m.cv, m.prm, 48000.0f, hr);
+    // The edge fades fall on different parts, so the overall scale differs: compare shapes.
+    const float rr = hr[n - 1 - 2000] / hr[n - 1 - 4000];
+    std::printf("  reversed: %zu samples, ratio %.5f vs %.5f\n", hr.size(), rr, r1);
+    CHECK((int)hr.size() == n && std::fabs(rr - r1) < 1e-3f, "reversed");
+    m.prm.file_reverse = false;
+    m.prm.predelay_ms = 10.0f;
+    std::vector<float> hp;
+    build_ir(m.cv, m.prm, 48000.0f, hp);
+    CHECK((int)hp.size() == n + 480 && hp[100] == 0.0f && std::fabs(hp[480 + 4000] - h[4000]) < 1e-5f, "pre-delay");
+    // State round trip keeps the clip (16-bit) and the settings.
+    std::vector<std::uint8_t> blob;
+    m.serialize(blob);
+    CanvasModel b;
+    const bool ok = b.deserialize(blob.data(), blob.size());
+    float err = 0.0f;
+    if (ok && b.cv.clip)
+        for (std::size_t i = 0; i < a->s.size(); ++i) err = std::max(err, std::fabs(b.cv.clip->s[i] - a->s[i]));
+    std::printf("  state %zu bytes, loaded %d, max sample error %.2e\n", blob.size(), (int)ok, err);
+    CHECK(ok && b.cv.clip && b.cv.clip->fs == 24000 && b.cv.clip->name == "ramp.wav" && b.prm == m.prm &&
+          err < 1e-4f, "file state");
+    // No clip: a single impulse (sound passes through).
+    m.cv.clip.reset();
+    build_ir(m.cv, m.prm, 48000.0f, h);
+    CHECK(h.size() == 1 && h[0] == 1.0f, "no clip");
+}
+
 int main() {
     test_stroke_strength();
     test_undo_redo();
@@ -1165,6 +1224,7 @@ int main() {
     test_midi_generic();
     test_factory_presets();
     test_user_presets();
+    test_audio_file();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL MODEL TESTS PASSED\n", g_fail);
     return g_fail ? 1 : 0;
 }

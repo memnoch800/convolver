@@ -93,13 +93,20 @@ if(KC_BUILD_DESKTOP)
   target_compile_definitions(miniaudio PUBLIC MA_NO_GENERATION)
 
   # Painting UI + impulse-response worker, shared by the app and the plugin.
-  add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/cfl_io.cpp)
+  add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp)
+  if(APPLE)
+    target_sources(kc_painter PRIVATE desktop/shared/audio_clip_mac.mm)
+    set_source_files_properties(desktop/shared/audio_clip_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  elseif(WIN32)
+    target_link_libraries(kc_painter PUBLIC comdlg32)
+  endif()
   target_include_directories(kc_painter PUBLIC desktop ${IMGUI})
   target_link_libraries(kc_painter PUBLIC kc_model kc_core miniaudio)
   if(APPLE)
     target_compile_definitions(kc_painter PUBLIC GL_SILENCE_DEPRECATION)
     target_link_libraries(kc_painter PUBLIC "-framework OpenGL" "-framework CoreFoundation"
-                          "-framework CoreAudio" "-framework AudioToolbox")
+                          "-framework CoreAudio" "-framework AudioToolbox" "-framework Cocoa"
+                          "-framework UniformTypeIdentifiers")
   endif()
 endif()
 

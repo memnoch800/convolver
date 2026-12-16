@@ -14,6 +14,7 @@
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
+#include "shared/audio_clip.h"
 #include "shared/image_io.h"
 #include "shared/painter.h"
 #include "shared/style.h"
@@ -130,7 +131,9 @@ int main() {
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
         for (const std::string& p : g_dropped) {
-            if (is_kspace(p) || kcui::is_image_file(p)) {
+            // Audio in Audio file mode becomes the response; otherwise it is the input file.
+            if (is_kspace(p) || kcui::is_image_file(p) ||
+                (kcui::is_audio_file(p) && painter.model().prm.ir_source == 1 && !painter.model().prm.live_on)) {
                 painter.handle_drop(p);
             } else {
                 std::snprintf(file_in, sizeof file_in, "%s", p.c_str());
@@ -289,6 +292,10 @@ int main() {
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(win);
+        if (painter.take_open_request()) {
+            std::string path;
+            if (kcui::open_audio_file_dialog(nullptr, path)) painter.handle_drop(path);
+        }
     }
 
     midi.close();

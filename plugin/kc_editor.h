@@ -36,6 +36,7 @@ public:
     void render_frame(int fb_w, int fb_h);
     void undo_key(bool redo);
     void drop_file(const char* path);
+    bool open_requested();
 
     static constexpr int kWidth = 1180, kHeight = 760;
 

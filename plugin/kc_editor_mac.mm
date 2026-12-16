@@ -19,6 +19,7 @@
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
 #include "../desktop/shared/style.h"
+#include "../desktop/shared/audio_clip.h"
 #include "../resources/version.h"
 
 // Objective-C class names are global per process; a versioned name keeps
@@ -256,6 +257,16 @@ using kcvst::KspaceEditor;
     last_t = now;
     editor->render_frame((int)px.width, (int)px.height);
     [[self openGLContext] flushBuffer];
+    // "Choose audio file": the modal panel runs after this draw, not inside it.
+    if (editor->open_requested()) {
+        __weak KCEditorView* weak = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            std::string path;
+            if (!kcui::open_audio_file_dialog(nullptr, path)) return;
+            KCEditorView* v = weak;
+            if (v && v->editor) v->editor->drop_file(path.c_str());
+        });
+    }
 }
 
 // ---------------------------------------------------------------- input
@@ -461,6 +472,8 @@ void KspaceEditor::render_frame(int fb_w, int fb_h) {
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
+
+bool KspaceEditor::open_requested() { return plugin_->painter().take_open_request(); }
 
 void KspaceEditor::undo_key(bool redo) {
     if (redo) plugin_->painter().key_redo();
