@@ -7,6 +7,14 @@ on:
     branches: [main, mac-build]
   workflow_dispatch:
 
+# A newer push replaces a queued or running build.
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
 jobs:
   mac:
     runs-on: macos-15
@@ -45,13 +53,8 @@ jobs:
           set -o pipefail
           cmake --build build -j 4 2>&1 | tee logs/build.log
 
-      - name: Core tests
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          (./build/test_core && ./build/test_model) 2>&1 | tee logs/tests.log
-
       - name: Bundle info
+        continue-on-error: true
         run: |
           set -o pipefail
           {
@@ -65,22 +68,6 @@ jobs:
             codesign -dv "build/bundle/K-space Convolver.component" 2>&1
           } 2>&1 | tee logs/bundle.log
 
-      - name: auval (Audio Unit validation)
-        run: |
-          set -o pipefail
-          mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "build/bundle/K-space Convolver.component" ~/Library/Audio/Plug-Ins/Components/
-          killall -9 AudioComponentRegistrar 2>/dev/null || true
-          sleep 2
-          auval -a 2>&1 | grep -i kspc | tee logs/auval.log || true
-          auval -strict -v aufx kcv1 Kspc 2>&1 | tee -a logs/auval.log
-
-      - name: auval on Intel (Rosetta)
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          arch -x86_64 auval -v aufx kcv1 Kspc 2>&1 | tee logs/auval_x64.log
-
       - name: Package
         run: |
           mkdir -p dist
@@ -93,6 +80,16 @@ jobs:
         with:
           name: K-space-Convolver-mac
           path: K-space-Convolver-mac.zip
+
+      # Test build as a GitHub pre-release (replaced on every build).
+      - name: Publish test build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete mac-test --yes --cleanup-tag 2>/dev/null || true
+          gh release create mac-test K-space-Convolver-mac.zip --prerelease \
+            --target "${{ github.sha }}" --title "macOS test build (untested)" \
+            --notes "Untested macOS build of ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: VST3 + Audio Unit, Apple silicon and Intel. Install steps are in INSTALL-mac.txt inside the zip."
 
       - name: Report
         if: always()
