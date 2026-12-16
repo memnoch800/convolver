@@ -18,6 +18,7 @@
 #include "../core/zl_dual.h"
 #include "../core/instant_live.h"
 #include "../core/denormals.h"
+#include "../core/spectral_mac.h"
 #include <atomic>
 #include <thread>
 
@@ -911,6 +912,94 @@ static void test_instant_window_loads() {
     }
 }
 
+// Spectral kernels: this CPU's (AVX2 + FMA when available) against the
+// portable ones, every tile shape and remainder, ring wrap, bin ranges.
+static void test_spectral_kernels() {
+    const MacKernels& best = mac_kernels();
+    const MacKernels& port = mac_kernels_portable();
+    std::printf("Spectral kernels: %s vs %s\n", best.name, port.name);
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    double worst = 0.0;
+    int cases = 0;
+    for (int K : {1, 2, 3, 7, 8, 9, 15, 16, 17, 23, 24, 25, 33, 39, 40, 41, 47, 65, 129, 257, 513}) {
+        const int slots = 37, P = 30;
+        std::vector<float> xr(slots * K), xi(slots * K), h[4];
+        for (auto& v : xr) v = u(rng);
+        for (auto& v : xi) v = u(rng);
+        for (auto& b : h) {
+            b.resize(P * K);
+            for (auto& v : b) v = u(rng);
+        }
+        for (int t = 0; t < 4; ++t) {
+            const int head = (int)(rng() % slots), p0 = (int)(rng() % 5), p1 = P - (int)(rng() % 5);
+            const int k0 = t < 2 ? 0 : (int)(rng() % K), k1 = t < 2 ? K : k0 + (int)(rng() % (K - k0 + 1));
+            const MacRing x{xr.data(), xi.data(), head, slots, K};
+            std::vector<float> a[8];
+            for (auto& v : a) {
+                v.resize(K);
+                for (auto& s : v) s = u(rng);
+            }
+            for (int j = 4; j < 8; ++j) a[j] = a[j - 4];
+            // best: mac2 for banks 0/1; portable: mac1 twice.
+            best.mac2(x, p0, p1, k0, k1, h[0].data(), h[1].data(), a[0].data(), a[1].data(), h[2].data(), h[3].data(),
+                      a[2].data(), a[3].data());
+            port.mac1(x, p0, p1, k0, k1, h[0].data(), h[1].data(), a[4].data(), a[5].data());
+            port.mac1(x, p0, p1, k0, k1, h[2].data(), h[3].data(), a[6].data(), a[7].data());
+            // best mac1 vs portable mac1
+            std::vector<float> b1r(K), b1i(K);
+            for (int k = 0; k < K; ++k) {
+                b1r[k] = 0.25f * k;
+                b1i[k] = -0.5f * k;
+            }
+            std::vector<float> p1r(b1r), p1i(b1i);
+            best.mac1(x, p0, p1, k0, k1, h[2].data(), h[3].data(), b1r.data(), b1i.data());
+            port.mac1(x, p0, p1, k0, k1, h[2].data(), h[3].data(), p1r.data(), p1i.data());
+            for (int k = 0; k < K; ++k) {
+                const bool in = k >= k0 && k < k1;
+                for (int j = 0; j < 4; ++j) {
+                    const double d = std::fabs((double)a[j][k] - a[j + 4][k]) / std::fmax(1.0, std::fabs(a[j + 4][k]));
+                    worst = std::fmax(worst, d);
+                    if (!in) CHECK(a[j][k] == a[j + 4][k], "kernel touched bin %d outside [%d,%d) K=%d", k, k0, k1, K);
+                }
+                worst = std::fmax(worst, std::fabs((double)b1r[k] - p1r[k]) / std::fmax(1.0, std::fabs(p1r[k])));
+                worst = std::fmax(worst, std::fabs((double)b1i[k] - p1i[k]) / std::fmax(1.0, std::fabs(p1i[k])));
+                if (!in) CHECK(b1r[k] == p1r[k] && b1i[k] == p1i[k], "mac1 outside range K=%d", K);
+            }
+            ++cases;
+        }
+    }
+    std::printf("  %d cases, max diff %.2e (relative to max(1, |value|); FMA rounding)\n", cases, worst);
+    CHECK(worst < 1e-5, "spectral kernels agree");  // ~30 terms * float eps
+
+    // Whole path: instant mode (fading all the time, both banks) with this
+    // CPU's kernels against the portable ones.
+    const int B = 32, W = 24000;
+    Mem ma(InstantLive::bytes_needed(B, W) + (4 << 20)), mb(InstantLive::bytes_needed(B, W) + (4 << 20));
+    LiveIr la, lb;
+    InstantLive ia, ib;
+    CHECK(la.init(ma.arena, W) && lb.init(mb.arena, W) && ia.init(ma.arena, B, W) && ib.init(mb.arena, B, W), "init");
+    ib.convolver().use_portable_kernels(true);
+    LiveIrParams lp;
+    lp.window = W;
+    lp.gate_rms = 1e-6f;
+    ia.configure(lp, 2);
+    ib.configure(lp, 2);
+    auto x = noise(40000, 31), s = noise(40000, 32);
+    std::vector<float> ya(x.size()), yb(x.size());
+    for (size_t i = 0; i < x.size(); i += 64) {
+        ia.process(la, x.data() + i, s.data() + i, ya.data() + i, 64);
+        ib.process(lb, x.data() + i, s.data() + i, yb.data() + i, 64);
+    }
+    double e = 0, pk = 0;
+    for (size_t t = 0; t < x.size(); ++t) {
+        e = std::fmax(e, std::fabs((double)ya[t] - yb[t]));
+        pk = std::fmax(pk, std::fabs((double)yb[t]));
+    }
+    std::printf("  instant mode, 0.5 s window, %ld snapshots: %s vs portable rel diff %.2e\n", ia.loads(), best.name, e / pk);
+    CHECK(e / pk < 1e-5 && ia.loads() > 500, "kernels in instant mode");
+}
+
 static void test_zl_threads() {
     std::printf("ZlConvolver: writer + audio + helper threads, repeated switches\n");
     const int B = 64, hlen = 20000;
@@ -1289,6 +1378,7 @@ int main() {
     test_zl_dual();
     test_instant_live();
     test_instant_window_loads();
+    test_spectral_kernels();
     test_zl_threads();
     test_denormals();
     bench();

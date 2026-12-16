@@ -262,9 +262,13 @@ the sidechain reaches the output in about 1 ms (plugin host test: 0.2 ms
 from a click on the sidechain; normal live mode 25-36 ms). Window, edge
 fade, silence gate, normalisation, grab and freeze work as before; Update
 and Crossfade are not used, and pitch (snapshot playback rate) is not
-applied in instant mode. It costs much more CPU, growing with the window
-(this machine, one core, 64-sample host buffers): 50 ms window ~1 %,
-0.5 s 6-9 %, 2 s 25-40 % (Snapshots 8 vs 2). The snapshot is the window
+applied in instant mode. It costs more CPU, growing with the window
+(plugin, guitar DI with a drum sidechain, 64-sample host buffers, Ryzen 5
+7600X; time in `process()` over the buffer's duration): 50 ms window about
+3 % on average (worst 0.1 % of buffers 15 %), 0.5 s 5 % (18 %), 2 s 11 %
+(31 %). Consecutive snapshots are the same window moved on by whole
+partitions, so each load transforms only the new and edge-faded
+partitions and reuses the rest of the previous snapshot's spectra. The snapshot is the window
 in time order, so the newest sidechain sound is at the end of the
 response: with a sustained main sound the whole change is heard at once,
 with short main notes the new part arrives as their tail.
@@ -398,11 +402,15 @@ The core follows bare-metal rules so the same files build for the Pi:
   head and sync stage at the next block, an async stage within $2R$ blocks
   (its jobs started after the load compute both banks). The start of a new
   response is heard at once; its late tail follows within $2L$ samples.
-- **Vectorisation.** The multiply-add loops are written alias-free
-  (`__restrict`) and the head FIR as a sum of shifted copies, so compilers
-  vectorise them for SSE (x86-64 baseline) and NEON (AArch64) without
-  intrinsics. The work is memory-bound, so hand-written SIMD would add
-  little.
+- **Vectorisation.** The spectral multiply-adds (`core/spectral_mac.cpp`)
+  have a portable version, written alias-free (`__restrict`) so compilers
+  vectorise it for SSE (x86-64 baseline) and NEON (AArch64), and on x86-64
+  an AVX2 + FMA version chosen at run time when the CPU and OS support it
+  (one binary for every x86-64 CPU; no special compiler flags). For short
+  spectra (live instant mode, 33 bins) it keeps the accumulators in
+  registers across all partitions, and during a crossfade both banks share
+  one pass over the input spectra. The head FIR is a sum of shifted copies
+  the compiler vectorises.
 - **FFT:** `RealFft` runs on pffft (`third_party/pffft`, SSE on x86-64,
   NEON on AArch64, so the Pi gets it too), 4-6 times faster than the
   portable radix-2 code, which stays for sizes below 32 and as the test

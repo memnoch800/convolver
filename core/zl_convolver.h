@@ -100,6 +100,12 @@ public:
     long units_audio() const { return units_audio_; }
     long units_helped() const { return units_helped_.load(std::memory_order_relaxed); }
     // Window loads: partitions copied from the previous window / transformed.
+    // Spectral kernels: portable instead of this CPU's fastest (tests).
+    // Call between init() and processing.
+    void use_portable_kernels(bool on) {
+        sync_.use_portable_kernels(on);
+        for (int k = 0; k < n_async_; ++k) as_[k].conv.use_portable_kernels(on);
+    }
     long partitions_reused() const { return reused_; }
     long partitions_transformed() const { return transformed_; }
 
@@ -141,7 +147,7 @@ private:
     float* amix_ = nullptr;     // async stages mixed (with their fades), current block
     float* wbuf_ = nullptr;     // B samples: one partition of a window load
     float* tmp_[2] = {nullptr, nullptr};       // head output scratch
-    Spectrum sacc_;
+    Spectrum sacc_, sacc2_;  // sync accumulators (the second for fades)
     int pos_ = 0;               // sample index inside the current block
     long block_ = 0;            // index of the current block
     int zrun_ = 0;              // consecutive silent input samples (head FIR skip)

@@ -38,6 +38,7 @@ option(KC_BUILD_DESKTOP "Build the desktop painting app (GLFW + ImGui + miniaudi
 add_library(kc_core STATIC
   core/fft.cpp
   core/convolver.cpp
+  core/spectral_mac.cpp
   core/ir_switcher.cpp
   core/zl_convolver.cpp
   core/zl_dual.cpp

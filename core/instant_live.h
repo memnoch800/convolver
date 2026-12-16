@@ -50,6 +50,7 @@ public:
     long loads() const { return loads_; }
     int block_size() const { return conv_.block_size(); }
     const ZlConvolver& convolver() const { return conv_; }
+    ZlConvolver& convolver() { return conv_; }
 
 private:
     void boundary(LiveIr& live);

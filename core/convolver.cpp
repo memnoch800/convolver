@@ -11,6 +11,7 @@ bool PartitionedConvolver::init(Arena& a, int block_size, int max_partitions) {
     N_ = 2 * block_size;
     K_ = block_size + 1;
     maxP_ = max_partitions;
+    if (!mk_) mk_ = &mac_kernels();
     if (!fft_.init(a, N_)) return false;
     if (!fft_load_.init(a, N_)) return false;
     in_ = a.alloc<float>(N_);
@@ -106,44 +107,31 @@ void PartitionedConvolver::clear_acc(Spectrum acc) const {
 void PartitionedConvolver::accumulate(int bank, int p0, int p1, Spectrum acc) const {
     if (p1 > np_[bank]) p1 = np_[bank];
     if (p0 < zslots_) p0 = zslots_;  // zero input there
-    for (int p = p0; p < p1; ++p) {
-        int slot = head_ - p;
-        if (slot < 0) slot += maxP_;
-        // restrict: no aliasing, so the loop vectorises (SSE / NEON)
-        // without runtime overlap checks.
-        const float* __restrict xr = fdl_re_ + (std::size_t)slot * K_;
-        const float* __restrict xi = fdl_im_ + (std::size_t)slot * K_;
-        const float* __restrict hr = h_re_[bank] + (std::size_t)p * K_;
-        const float* __restrict hi = h_im_[bank] + (std::size_t)p * K_;
-        float* __restrict ar = acc.re;
-        float* __restrict ai = acc.im;
-        for (int k = 0; k < K_; ++k) {
-            ar[k] += xr[k] * hr[k] - xi[k] * hi[k];
-            ai[k] += xr[k] * hi[k] + xi[k] * hr[k];
-        }
+    if (p0 >= p1) return;
+    mk_->mac1(ring(), p0, p1, 0, K_, h_re_[bank], h_im_[bank], acc.re, acc.im);
+}
+
+void PartitionedConvolver::accumulate_both(Spectrum acc0, Spectrum acc1) const {
+    const int p0 = zslots_;
+    const int common = np_[0] < np_[1] ? np_[0] : np_[1];
+    if (p0 < common)
+        mk_->mac2(ring(), p0, common, 0, K_, h_re_[0], h_im_[0], acc0.re, acc0.im, h_re_[1], h_im_[1], acc1.re,
+                  acc1.im);
+    // The longer bank's remaining partitions.
+    const int lb = np_[0] > np_[1] ? 0 : 1;
+    const int q0 = p0 > common ? p0 : common;
+    if (q0 < np_[lb]) {
+        const Spectrum a = lb == 0 ? acc0 : acc1;
+        mk_->mac1(ring(), q0, np_[lb], 0, K_, h_re_[lb], h_im_[lb], a.re, a.im);
     }
 }
 
 void PartitionedConvolver::accumulate_bins(int bank, int k0, int k1, Spectrum acc) const {
-    float* __restrict ar = acc.re;
-    float* __restrict ai = acc.im;
     for (int k = k0; k < k1; ++k) {
-        ar[k] = 0.0f;
-        ai[k] = 0.0f;
+        acc.re[k] = 0.0f;
+        acc.im[k] = 0.0f;
     }
-    const int P = np_[bank];
-    for (int p = zslots_; p < P; ++p) {
-        int slot = head_ - p;
-        if (slot < 0) slot += maxP_;
-        const float* __restrict xr = fdl_re_ + (std::size_t)slot * K_;
-        const float* __restrict xi = fdl_im_ + (std::size_t)slot * K_;
-        const float* __restrict hr = h_re_[bank] + (std::size_t)p * K_;
-        const float* __restrict hi = h_im_[bank] + (std::size_t)p * K_;
-        for (int k = k0; k < k1; ++k) {
-            ar[k] += xr[k] * hr[k] - xi[k] * hi[k];
-            ai[k] += xr[k] * hi[k] + xi[k] * hr[k];
-        }
-    }
+    if (zslots_ < np_[bank]) mk_->mac1(ring(), zslots_, np_[bank], k0, k1, h_re_[bank], h_im_[bank], acc.re, acc.im);
 }
 
 // Overlap-save: the last B samples of the 2B circular result are valid.

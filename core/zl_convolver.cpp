@@ -44,8 +44,8 @@ std::size_t ZlConvolver::bytes_needed(int block, int max_len, int max_stage_bloc
         n += PartitionedConvolver::bytes(p.L[k], p.P[k]);
         n += 2 * L * 4 + 4 * K * 4 + 6 * L * 4 + 12 * 64;
     }
-    n += (2 + 2 + 2 + 1 + 2 + 1) * (std::size_t)block * 4 + 2 * (std::size_t)(block + 1) * 4 + (kSineN + 1) * 4 +
-         17 * 64;
+    n += (2 + 2 + 2 + 1 + 2 + 1) * (std::size_t)block * 4 + 4 * (std::size_t)(block + 1) * 4 + (kSineN + 1) * 4 +
+         19 * 64;
     return n;
 }
 
@@ -81,6 +81,7 @@ bool ZlConvolver::init(Arena& a, int block, int max_len, int fade_blocks, int ma
     amix_ = a.alloc<float>(B_);
     wbuf_ = a.alloc<float>(B_);
     sacc_ = sync_.make_acc(a);
+    sacc2_ = sync_.make_acc(a);
     sine_ = a.alloc<float>(kSineN + 1);
     if (a.failed()) return false;
     for (int i = 0; i <= kSineN; ++i) sine_[i] = (float)std::sin(1.5707963267948966 * i / kSineN);
@@ -411,13 +412,26 @@ void ZlConvolver::boundary() {
             if (ready) fstart_[1 + k] = c;
         }
     }
-    // Sync stage output for block c.
+    // Sync stage output for block c. Both banks (a fade): one pass over
+    // the input spectra for both.
+    bool live[2];
+    for (int bk = 0; bk < 2; ++bk)
+        live[bk] = (mask >> bk & 1) && sync_.partitions(bk) > 0 && !sync_.silent(bk);
+    if (live[0] && live[1]) {
+        sync_.clear_acc(sacc_);
+        sync_.clear_acc(sacc2_);
+        sync_.accumulate_both(sacc_, sacc2_);
+        sync_.finish(sacc_, sync_out_[0]);
+        sync_.finish(sacc2_, sync_out_[1]);
+    }
     for (int bk = 0; bk < 2; ++bk) {
         if (!(mask >> bk & 1)) continue;
-        if (sync_.partitions(bk) > 0 && !sync_.silent(bk)) {
-            sync_.clear_acc(sacc_);
-            sync_.accumulate(bk, 0, sync_.partitions(bk), sacc_);
-            sync_.finish(sacc_, sync_out_[bk]);
+        if (live[bk]) {
+            if (!(live[0] && live[1])) {
+                sync_.clear_acc(sacc_);
+                sync_.accumulate(bk, 0, sync_.partitions(bk), sacc_);
+                sync_.finish(sacc_, sync_out_[bk]);
+            }
             const float g = sgain_[bk];
             if (g != 1.0f)
                 for (int i = 0; i < B_; ++i) sync_out_[bk][i] *= g;

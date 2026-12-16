@@ -25,6 +25,7 @@
 #pragma once
 #include "arena.h"
 #include "fft.h"
+#include "spectral_mac.h"
 
 namespace kc {
 
@@ -55,6 +56,12 @@ public:
     void push_input(const float* in);
     void clear_acc(Spectrum acc) const;
     void accumulate(int bank, int p0, int p1, Spectrum acc) const;
+    // Both banks over all their partitions (acc0 for bank 0, acc1 for
+    // bank 1), sharing the input spectra: cheaper than two accumulate()
+    // calls during a crossfade. Accumulators are added to, as above.
+    void accumulate_both(Spectrum acc0, Spectrum acc1) const;
+    // Kernels: the fastest this CPU supports (default) or the portable ones.
+    void use_portable_kernels(bool on) { mk_ = on ? &mac_kernels_portable() : &mac_kernels(); }
     // acc[k0..k1) = sum over all partitions (overwrites those bins).
     void accumulate_bins(int bank, int k0, int k1, Spectrum acc) const;
     void finish(Spectrum acc, float* out);  // writes block_size samples
@@ -91,6 +98,8 @@ private:
     float* time_ = nullptr;    // 2B scratch (audio path)
     float* time_load_ = nullptr;  // 2B scratch (load_ir)
     Spectrum acc_;             // for process()
+    const MacKernels* mk_ = nullptr;
+    MacRing ring() const { return MacRing{fdl_re_, fdl_im_, head_, maxP_, K_}; }
 };
 
 }  // namespace kc
