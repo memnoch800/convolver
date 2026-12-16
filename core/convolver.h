@@ -40,6 +40,13 @@ public:
     // Impulse-response length is truncated to max_partitions * block_size.
     // Returns the number of partitions used.
     int load_ir(int bank, const float* h, int length);
+    // Piecewise loading (sliding windows, see ZlConvolver::try_load_window):
+    // partition p of bank from n <= B samples, zero-padded (the spectrum
+    // load_ir() makes for the same samples); count partitions copied from
+    // another bank; the bank's partition count. Same rules as load_ir().
+    void load_partition(int bank, int p, const float* x, int n);
+    void copy_partitions(int dst_bank, int dst_p, int src_bank, int src_p, int count);
+    void set_partitions(int bank, int count) { np_[bank] = count < 0 ? 0 : (count > maxP_ ? maxP_ : count); }
     int partitions(int bank) const { return np_[bank]; }
     // True when every input block bank's partitions read is silent, so the
     // output of accumulate + finish would be exactly zero (skip them).

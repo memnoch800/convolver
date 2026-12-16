@@ -51,7 +51,7 @@ void InstantLive::process(LiveIr& live, const float* x, const float* side, float
     while (i < n) {
         int c = B_ - pos_;
         if (c > n - i) c = n - i;
-        if (side) live.push(side + i, c);
+        if (side) live.push(side + i, c, may_poll);
         // The block's first samples are in: from here on its output can
         // only come from responses loaded before the block ends, so poll
         // once per block as soon as it starts (the snapshot then includes

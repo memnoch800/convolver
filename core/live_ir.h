@@ -42,14 +42,15 @@ public:
     enum { kWaiting = 0, kLoaded = 1, kBusy = 2, kSilentHold = 3, kSilentMuted = 4 };
 
     bool init(Arena& a, int max_window);
+    static std::size_t bytes_needed(int max_window);  // arena bytes init takes
 
     // Audio side: append n samples of the second signal.
-    void push(const float* x, int n);
-    void push1(float x) {
-        const unsigned w = write_.load(std::memory_order_relaxed);
-        ring_[w & mask_] = x;
-        write_.store(w + 1, std::memory_order_release);
-    }
+    // owner: the caller also owns polling right now (no poll can run
+    // concurrently); only then is a window-loaded snapshot that is about to
+    // be overwritten copied out of the ring first. Without it a pending
+    // window snapshot may be lost; the next load replaces it anyway.
+    void push(const float* x, int n, bool owner = false);
+    void push1(float x) { push(&x, 1); }
 
     // Writer side. Returns one of the results above.
     int poll(IrTarget& sw, const LiveIrParams& p);
@@ -74,15 +75,41 @@ public:
     // Any thread: samples pushed so far (wraps).
     unsigned position() const { return write_.load(std::memory_order_acquire); }
 
-    // Writer side: the last snapshot loaded, for display.
-    const float* last_ir() const { return buf_; }
+    // Writer side: the last snapshot loaded, for display. After a window
+    // load (see below) the copy is made on first use.
+    const float* last_ir() const {
+        if (!buf_valid_) materialize();
+        return buf_;
+    }
+    // Writer side: the first n samples of the last snapshot into dst, in
+    // one pass (no intermediate copy after a window load).
+    void copy_last(float* dst, int n) const;
+    // Window loads: when the target supports them (ZlConvolver without
+    // async stages, i.e. live instant mode) and rate is 1, a snapshot is
+    // passed by reference: no copy, O(1) normalisation from a running sum
+    // of squares, and the target reuses the previous snapshot's spectra.
+    // On by default; off forces the copy path (tests).
+    void set_window_loads(bool on) { window_loads_ = on; }
+    long window_loads() const { return n_window_loads_; }
     int last_len() const { return last_len_; }
     float last_rms() const { return last_rms_; }
     int max_window() const { return max_window_; }
 
 private:
+    void materialize() const;  // buf_ from the ring after a window load
     float* ring_ = nullptr;
     float* buf_ = nullptr;
+    double* sq_ = nullptr;       // sq_[p & mask_] = sum of squares of samples [0, p)
+    double sq_run_ = 0.0;
+    float* edge_tab_ = nullptr;  // raised-cosine ramp for edge_n_ samples
+    int edge_n_ = -1;
+    bool window_loads_ = true;
+    long n_window_loads_ = 0;
+    // The last snapshot when it was a window load and buf_ is not filled yet.
+    mutable bool buf_valid_ = true;
+    unsigned snap_start_ = 0;
+    int snap_edge_ = 0;
+    float snap_gain_ = 1.0f;
     unsigned mask_ = 0;
     int max_window_ = 0;
     std::atomic<unsigned> write_{0};

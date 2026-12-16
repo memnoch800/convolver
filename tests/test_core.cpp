@@ -843,6 +843,74 @@ static void test_zl_live() {
 }
 
 // Writer, audio and helper threads at once (run under ThreadSanitizer too).
+// Window loads (snapshots by reference, spectra reused from the previous
+// snapshot) against the copy path, on the same input: same output.
+static void test_instant_window_loads() {
+    std::printf("InstantLive window loads (spectra reused) vs full loads: same output\n");
+    for (int W : {2400, 24000}) {
+        const int B = 32;
+        Mem ma(InstantLive::bytes_needed(B, W) + (4 << 20)), mb(InstantLive::bytes_needed(B, W) + (4 << 20));
+        LiveIr la, lb;
+        InstantLive ia, ib;
+        CHECK(la.init(ma.arena, W) && lb.init(mb.arena, W) && ia.init(ma.arena, B, W) && ib.init(mb.arena, B, W), "init");
+        lb.set_window_loads(false);
+        LiveIrParams lp;
+        lp.window = W;
+        lp.edge = 240;
+        lp.gate_rms = 1e-6f;
+        ia.configure(lp, 2);
+        ib.configure(lp, 2);
+        double e = 0.0, pk = 0.0;
+        long n_total = 0;
+        auto run = [&](const std::vector<float>& x, const std::vector<float>& sc, int chunk, unsigned seed) {
+            std::vector<float> ya(x.size()), yb(x.size());
+            std::mt19937 rng(seed);
+            std::uniform_int_distribution<int> d(1, 300);
+            size_t i = 0;
+            while (i < x.size()) {
+                const int n = (int)std::min<size_t>(chunk > 0 ? (size_t)chunk : (size_t)d(rng), x.size() - i);
+                ia.process(la, x.data() + i, sc.data() + i, ya.data() + i, n);
+                ib.process(lb, x.data() + i, sc.data() + i, yb.data() + i, n);
+                i += n;
+            }
+            for (size_t t = 0; t < x.size(); ++t) {
+                e = std::fmax(e, std::fabs((double)ya[t] - yb[t]));
+                pk = std::fmax(pk, std::fabs((double)yb[t]));
+            }
+            n_total += (long)x.size();
+        };
+        run(noise(30000, 11), noise(30000, 12), 64, 0);           // regular host buffers
+        const long reused = ia.convolver().partitions_reused(), fresh = ia.convolver().partitions_transformed();
+        run(noise(20000, 13), noise(20000, 14), 0, 5);            // irregular: misaligned windows fall back
+        lp.window = W / 2 + 37;                                   // new window and edge lengths
+        lp.edge = 100;
+        ia.configure(lp, 2);
+        ib.configure(lp, 2);
+        run(noise(20000, 15), noise(20000, 16), 128, 0);
+        lp.mute_on_silence = true;                                // silence, mute, then sound again
+        ia.configure(lp, 4);
+        ib.configure(lp, 4);
+        std::vector<float> sc = noise(30000, 18);
+        for (int t = 8000; t < 18000; ++t) sc[t] = 0.0f;
+        run(noise(30000, 17), sc, 64, 0);
+        ia.set_freeze(true);                                      // frozen while the ring wraps
+        ib.set_freeze(true);
+        run(noise(4 * W + 5000, 19), noise(4 * W + 5000, 20), 64, 0);
+        bool same_ir = la.last_len() == lb.last_len();
+        double eir = 0.0;
+        for (int t = 0; same_ir && t < la.last_len(); ++t) eir = std::fmax(eir, std::fabs((double)la.last_ir()[t] - lb.last_ir()[t]));
+        std::vector<float> cp(la.last_len());
+        la.copy_last(cp.data(), (int)cp.size());
+        for (int t = 0; t < la.last_len(); ++t) eir = std::fmax(eir, std::fabs((double)cp[t] - lb.last_ir()[t]));
+        std::printf("  W=%5d: %ld window loads; regular buffers: %ld partitions reused, %ld transformed; "
+                    "max output diff %.2e (rel %.2e) over %ld samples; frozen snapshot diff %.2e\n",
+                    W, la.window_loads(), reused, fresh, e, e / pk, n_total, eir);
+        CHECK(la.window_loads() > 0 && lb.window_loads() == 0, "window loads used W=%d", W);
+        CHECK(W < 10000 || reused > 10 * fresh, "spectra reused W=%d", W);
+        CHECK(e / pk < 2e-6 && same_ir && eir < 1e-6, "window loads exact W=%d", W);
+    }
+}
+
 static void test_zl_threads() {
     std::printf("ZlConvolver: writer + audio + helper threads, repeated switches\n");
     const int B = 64, hlen = 20000;
@@ -1220,6 +1288,7 @@ int main() {
     test_zl_silence();
     test_zl_dual();
     test_instant_live();
+    test_instant_window_loads();
     test_zl_threads();
     test_denormals();
     bench();

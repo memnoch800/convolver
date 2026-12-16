@@ -260,7 +260,7 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
             // Live snapshots (up to maxWin) always fit the fast layout.
             const int split = std::min(maxIr, std::max(maxWin, (int)std::ceil(kSplitSeconds * fs_.load())));
             mem_.assign(kc::ZlDual::bytes_needed(kBlock, maxIr, split, kChunk) +
-                            kc::InstantLive::bytes_needed(kBlock, maxWin) + (std::size_t)maxWin * 4 * 5 + (1 << 20),
+                            kc::InstantLive::bytes_needed(kBlock, maxWin) + kc::LiveIr::bytes_needed(maxWin) + (1 << 20),
                         0);
             arena_.reset(mem_.data(), mem_.size());
             const int fade = kcui::canvas_fade_blocks(fs_.load(), kBlock);
@@ -401,7 +401,11 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
             dry_l_[j] = l;
             dry_r_[j] = r;
         }
-        if (live && !inst) live_.push(sbuf_.data(), n);  // normal live mode: the live thread polls
+        if (live && !inst) {  // normal live mode: the live thread polls
+            const bool own = !live_lock_.exchange(true, std::memory_order_acquire);
+            live_.push(sbuf_.data(), n, own);
+            if (own) live_lock_.store(false, std::memory_order_release);
+        }
         sw_.process(xbuf_.data(), ybuf_.data(), n);
         // Instant mode: the audio thread pushes the sidechain block by block
         // and takes the snapshots itself. While fading out of it, the
@@ -433,7 +437,7 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
         disp_clock_ += data.numSamples;
         if (disp_clock_ >= (long)(0.1f * fs_.load()) && disp_state_.load(std::memory_order_acquire) == 0) {
             const int len = std::min((int)disp_.size(), live_.last_len());
-            std::copy(live_.last_ir(), live_.last_ir() + len, disp_.begin());
+            live_.copy_last(disp_.data(), len);
             disp_len_.store(len, std::memory_order_relaxed);
             disp_state_.store(1, std::memory_order_release);
             disp_clock_ = 0;

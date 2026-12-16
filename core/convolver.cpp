@@ -1,5 +1,7 @@
 #include "convolver.h"
 
+#include <cstring>
+
 namespace kc {
 
 bool PartitionedConvolver::init(Arena& a, int block_size, int max_partitions) {
@@ -50,6 +52,21 @@ int PartitionedConvolver::load_ir(int bank, const float* h, int length) {
     }
     np_[bank] = P;
     return P;
+}
+
+void PartitionedConvolver::load_partition(int bank, int p, const float* x, int n) {
+    if (p < 0 || p >= maxP_) return;
+    if (n > B_) n = B_;
+    for (int i = 0; i < N_; ++i) time_load_[i] = 0.0f;
+    for (int i = 0; i < n; ++i) time_load_[i] = x[i];
+    fft_load_.forward(time_load_, h_re_[bank] + (std::size_t)p * K_, h_im_[bank] + (std::size_t)p * K_);
+}
+
+void PartitionedConvolver::copy_partitions(int dst_bank, int dst_p, int src_bank, int src_p, int count) {
+    if (count <= 0) return;
+    const std::size_t n = (std::size_t)count * K_ * sizeof(float);
+    std::memcpy(h_re_[dst_bank] + (std::size_t)dst_p * K_, h_re_[src_bank] + (std::size_t)src_p * K_, n);
+    std::memcpy(h_im_[dst_bank] + (std::size_t)dst_p * K_, h_im_[src_bank] + (std::size_t)src_p * K_, n);
 }
 
 void PartitionedConvolver::push_input(const float* in) {

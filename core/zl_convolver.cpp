@@ -44,8 +44,8 @@ std::size_t ZlConvolver::bytes_needed(int block, int max_len, int max_stage_bloc
         n += PartitionedConvolver::bytes(p.L[k], p.P[k]);
         n += 2 * L * 4 + 4 * K * 4 + 6 * L * 4 + 12 * 64;
     }
-    n += (2 + 2 + 2 + 1 + 2) * (std::size_t)block * 4 + 2 * (std::size_t)(block + 1) * 4 + (kSineN + 1) * 4 +
-         16 * 64;
+    n += (2 + 2 + 2 + 1 + 2 + 1) * (std::size_t)block * 4 + 2 * (std::size_t)(block + 1) * 4 + (kSineN + 1) * 4 +
+         17 * 64;
     return n;
 }
 
@@ -79,6 +79,7 @@ bool ZlConvolver::init(Arena& a, int block, int max_len, int fade_blocks, int ma
         tmp_[b] = a.alloc<float>(B_);
     }
     amix_ = a.alloc<float>(B_);
+    wbuf_ = a.alloc<float>(B_);
     sacc_ = sync_.make_acc(a);
     sine_ = a.alloc<float>(kSineN + 1);
     if (a.failed()) return false;
@@ -89,6 +90,10 @@ bool ZlConvolver::init(Arena& a, int block, int max_len, int fade_blocks, int ma
     active_ = 0;
     switching_ = 0;
     for (long& f : fstart_) f = -1;
+    for (int b = 0; b < 2; ++b) {
+        sgain_[b] = 1.0f;
+        slide_[b] = Slide{};
+    }
     state_.store(kIdle);
     reset_state();
     return true;
@@ -149,6 +154,77 @@ bool ZlConvolver::try_load(const float* h, int length) {
         const int n = part(s.offset, s.end);
         s.conv.load_ir(t, n > 0 ? h + s.offset : h, n);
     }
+    sgain_[t] = 1.0f;
+    slide_[t] = Slide{};
+    fade_len_ = next_fade_blocks_ * B_;
+    shape_ = next_shape_;
+    state_.store(kSwitching, std::memory_order_release);
+    return true;
+}
+
+// Sliding-window load (no async stages only). The sync stage of bank t
+// holds the spectra of the shaped but unscaled window and plays with gain
+// sgain_[t]; the head FIR gets the scaled taps. When the active bank holds
+// the same-shaped window k whole partitions earlier in the stream, every
+// partition that is interior (no edge fade) in both windows has the same
+// samples, so its spectrum is copied instead of recomputed.
+bool ZlConvolver::try_load_window(const WindowRef& w) {
+    if (n_async_ != 0) return false;
+    int expected = kIdle;
+    if (!state_.compare_exchange_strong(expected, kLoading, std::memory_order_acq_rel)) return false;
+    const int t = 1 - active_, a = active_;
+    int len = w.length;
+    if (len > plan_.max_len) len = plan_.max_len;
+    if (len < 0) len = 0;
+    WindowRef wr = w;
+    wr.length = len;
+    if (wr.edge > len / 2) wr.edge = len / 2;
+    for (int j = 0; j < B_; ++j) {
+        const int i = B_ - 1 - j;
+        hrev_[t][j] = i < len ? wr.shaped(i) * wr.gain : 0.0f;
+    }
+    int ns = len - B_;
+    if (ns < 0) ns = 0;
+    if (ns > plan_.sync_end - B_) ns = plan_.sync_end - B_;
+    const int P = (ns + B_ - 1) / B_;
+    // Reuse offset: the active bank's window starts k partitions earlier.
+    int k = -1;
+    const Slide& o = slide_[a];
+    if (o.valid && o.ring == wr.ring && o.length == len && o.edge == wr.edge) {
+        const unsigned d = wr.start - o.start;
+        if (d % (unsigned)B_ == 0 && d / (unsigned)B_ < (unsigned)P) k = (int)(d / (unsigned)B_);
+    }
+    // Sync partition p holds taps [B + pB, B + pB + B).
+    auto interior = [&](int p) {
+        const int t0 = B_ + p * B_;
+        return t0 >= wr.edge && t0 + B_ <= len - wr.edge;
+    };
+    auto reusable = [&](int p) { return k >= 0 && p + k < P && interior(p) && interior(p + k); };
+    int p = 0;
+    while (p < P) {
+        if (reusable(p)) {
+            int q = p + 1;
+            while (q < P && reusable(q)) ++q;
+            sync_.copy_partitions(t, p, a, p + k, q - p);
+            reused_ += q - p;
+            p = q;
+            continue;
+        }
+        const int t0 = B_ + p * B_;
+        int n = len - t0;
+        if (n > B_) n = B_;
+        for (int i = 0; i < n; ++i) wbuf_[i] = wr.shaped(t0 + i);
+        sync_.load_partition(t, p, wbuf_, n);
+        ++transformed_;
+        ++p;
+    }
+    sync_.set_partitions(t, P);
+    sgain_[t] = wr.gain;
+    slide_[t].valid = true;
+    slide_[t].ring = wr.ring;
+    slide_[t].start = wr.start;
+    slide_[t].length = len;
+    slide_[t].edge = wr.edge;
     fade_len_ = next_fade_blocks_ * B_;
     shape_ = next_shape_;
     state_.store(kSwitching, std::memory_order_release);
@@ -342,6 +418,9 @@ void ZlConvolver::boundary() {
             sync_.clear_acc(sacc_);
             sync_.accumulate(bk, 0, sync_.partitions(bk), sacc_);
             sync_.finish(sacc_, sync_out_[bk]);
+            const float g = sgain_[bk];
+            if (g != 1.0f)
+                for (int i = 0; i < B_; ++i) sync_out_[bk][i] *= g;
         } else {
             for (int i = 0; i < B_; ++i) sync_out_[bk][i] = 0.0f;
         }

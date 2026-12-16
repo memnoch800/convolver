@@ -100,7 +100,7 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     // The convolver's block is fixed (64): it sets only CPU cost, never
     // latency; the device period alone sets the latency.
     const int maxWin = (int)std::ceil(c.max_live_window_s * dev_.sampleRate);
-    std::size_t bytes = kc::ZlConvolver::bytes_needed(kConvBlock, c.max_ir_samples, kMaxStage) + (std::size_t)maxWin * 4 * 5 +
+    std::size_t bytes = kc::ZlConvolver::bytes_needed(kConvBlock, c.max_ir_samples, kMaxStage) + kc::LiveIr::bytes_needed(maxWin) +
                         (1 << 20);
     mem_.assign(bytes, 0);
     arena_.reset(mem_.data(), mem_.size());

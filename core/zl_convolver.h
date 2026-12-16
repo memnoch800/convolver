@@ -76,6 +76,11 @@ public:
     void set_fade(int fade_blocks, FadeShape shape) override;
     bool try_load(const float* h, int length) override;
     bool busy() const override { return state_.load(std::memory_order_acquire) != kIdle; }
+    // Stream windows by reference (live instant mode): only for layouts
+    // without async stages. A window that slid by whole blocks along the
+    // stream reuses the previous window's spectra (see try_load_window()).
+    bool supports_window() const override { return n_async_ == 0; }
+    bool try_load_window(const WindowRef& w) override;
 
     // Audio side: any number of samples; out[i] depends on in[0..i] only.
     // in and out may be the same buffer.
@@ -94,6 +99,9 @@ public:
     // Units the audio path ran itself / that helpers ran (statistics).
     long units_audio() const { return units_audio_; }
     long units_helped() const { return units_helped_.load(std::memory_order_relaxed); }
+    // Window loads: partitions copied from the previous window / transformed.
+    long partitions_reused() const { return reused_; }
+    long partitions_transformed() const { return transformed_; }
 
 private:
     enum { kIdle = 0, kLoading = 1, kSwitching = 2, kDraining = 3 };
@@ -131,6 +139,7 @@ private:
     float* blk_ = nullptr;      // current block's input (= hx_ + B)
     float* sync_out_[2] = {nullptr, nullptr};  // sync stage, current block
     float* amix_ = nullptr;     // async stages mixed (with their fades), current block
+    float* wbuf_ = nullptr;     // B samples: one partition of a window load
     float* tmp_[2] = {nullptr, nullptr};       // head output scratch
     Spectrum sacc_;
     int pos_ = 0;               // sample index inside the current block
@@ -149,6 +158,17 @@ private:
     int switching_ = 0;         // audio side: a switch is running (both banks)
     std::atomic<int> state_{kIdle};
     std::atomic<int> target_{1};  // bank being loaded (writer -> audio)
+    // Window loads: sync-stage output gain per bank (1 for try_load) and
+    // the window each bank holds (valid only after try_load_window).
+    struct Slide {
+        bool valid = false;
+        const float* ring = nullptr;
+        unsigned start = 0;
+        int length = 0, edge = 0;
+    };
+    float sgain_[2] = {1.0f, 1.0f};
+    Slide slide_[2];
+    long reused_ = 0, transformed_ = 0;
     long units_audio_ = 0;
     std::atomic<long> units_helped_{0};
 };
