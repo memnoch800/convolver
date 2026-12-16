@@ -45,6 +45,8 @@ KspaceEditor::~KspaceEditor() { plugin_->release(); }
 tresult PLUGIN_API KspaceEditor::isPlatformTypeSupported(FIDString type) {
 #ifdef _WIN32
     return std::string(type) == kPlatformTypeHWND ? kResultTrue : kResultFalse;
+#elif defined(__APPLE__)
+    return std::string(type) == kPlatformTypeNSView ? kResultTrue : kResultFalse;
 #else
     (void)type;
     return kResultFalse;
@@ -218,7 +220,7 @@ void KspaceEditor::render() {
     SwapBuffers((HDC)hdc_);
 }
 
-#else  // not Windows: editor unavailable
+#elif !defined(__APPLE__)  // no editor on other platforms (macOS: kc_editor_mac.mm)
 
 tresult PLUGIN_API KspaceEditor::attached(void*, FIDString) { return kResultFalse; }
 tresult PLUGIN_API KspaceEditor::removed() { return CPluginView::removed(); }
@@ -323,7 +325,7 @@ void KspaceEditor::draw() {
 
 // The host usually keeps keyboard focus and forwards keys here instead of
 // to the child window, so Ctrl+Z / Ctrl+Y are handled at this level too.
-// On Windows kCommandKey is the Ctrl key.
+// kCommandKey is Ctrl on Windows and Cmd on macOS.
 tresult PLUGIN_API KspaceEditor::onKeyDown(char16 key, int16 keyCode, int16 modifiers) {
     (void)keyCode;
     if (!(modifiers & kCommandKey)) return kResultFalse;

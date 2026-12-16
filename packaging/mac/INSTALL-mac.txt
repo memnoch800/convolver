@@ -1,0 +1,32 @@
+K-space Convolver for macOS (VST3 + Audio Unit, Apple silicon and Intel)
+=======================================================================
+
+Which file is which
+  K-space Convolver.component   Audio Unit: GarageBand, Logic, MainStage
+  K-space Convolver.vst3        VST3: Reaper, Ableton Live, Tracktion Waveform,
+                                Bitwig, Cubase, Studio One
+
+Install (Terminal: Cmd+Space, type Terminal, Return). Run these from the
+folder you unzipped (type "cd ", drag the folder into Terminal, Return):
+
+  mkdir -p ~/Library/Audio/Plug-Ins/Components ~/Library/Audio/Plug-Ins/VST3
+  cp -R "K-space Convolver.component" ~/Library/Audio/Plug-Ins/Components/
+  cp -R "K-space Convolver.vst3" ~/Library/Audio/Plug-Ins/VST3/
+
+The plug-in is not notarised by Apple, so macOS blocks files downloaded
+from the internet. Clear that flag, then make macOS re-scan Audio Units:
+
+  xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/"K-space Convolver.component"
+  xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"K-space Convolver.vst3"
+  killall -9 AudioComponentRegistrar
+
+Then restart your DAW.
+
+GarageBand: select a track, open Smart Controls (B), click Plug-ins, then an
+empty slot > Audio Units > K-space > K-space Convolver.
+
+Notes
+  - GarageBand has no sidechain input, so Live sidechain mode needs a DAW
+    that can route one (Logic, Reaper, Ableton Live, ...). The painted
+    canvas works everywhere.
+  - Presets are saved in ~/Library/Application Support/K-space Convolver/Presets.

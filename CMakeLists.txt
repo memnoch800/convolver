@@ -1,7 +1,13 @@
 cmake_minimum_required(VERSION 3.16)
+# macOS: Big Sur or later (Apple's AudioUnitSDK needs 11.0). Ignored elsewhere.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 project(kspace_convolver C CXX)
 if(WIN32)
   enable_language(RC)
+endif()
+if(APPLE)
+  enable_language(OBJCXX)
+  set(CMAKE_OBJCXX_STANDARD 17)
 endif()
 
 # Windows version resource + manifest for one target (see resources/).
@@ -30,7 +36,13 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(KC_BUILD_TESTS "Build the core tests" ON)
-option(KC_BUILD_DESKTOP "Build the desktop painting app (GLFW + ImGui + miniaudio)" ON)
+option(KC_BUILD_DESKTOP "Build the painter libraries (ImGui + miniaudio) used by the app and plugins" ON)
+if(APPLE)
+  # The standalone app is not ported to macOS yet (the plugins are).
+  option(KC_BUILD_APP "Build the standalone desktop app (GLFW)" OFF)
+else()
+  option(KC_BUILD_APP "Build the standalone desktop app (GLFW)" ON)
+endif()
 
 # ---------------------------------------------------------------- core
 # Portable: no allocation after init, no exceptions needed, no OS calls.
@@ -69,19 +81,11 @@ endif()
 
 # ---------------------------------------------------------------- desktop
 if(KC_BUILD_DESKTOP)
-  set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
-  set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-  set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
-  add_subdirectory(third_party/glfw EXCLUDE_FROM_ALL)
-
   set(IMGUI third_party/imgui)
   add_library(imgui_core STATIC
     ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp
     ${IMGUI}/imgui_widgets.cpp ${IMGUI}/backends/imgui_impl_opengl3.cpp)
   target_include_directories(imgui_core PUBLIC ${IMGUI} ${IMGUI}/backends)
-  add_library(imgui STATIC ${IMGUI}/backends/imgui_impl_glfw.cpp)
-  target_link_libraries(imgui PUBLIC imgui_core glfw)
 
   add_library(miniaudio STATIC third_party/miniaudio/miniaudio.c)
   target_include_directories(miniaudio PUBLIC third_party/miniaudio)
@@ -92,6 +96,21 @@ if(KC_BUILD_DESKTOP)
   add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/cfl_io.cpp)
   target_include_directories(kc_painter PUBLIC desktop ${IMGUI})
   target_link_libraries(kc_painter PUBLIC kc_model kc_core miniaudio)
+  if(APPLE)
+    target_compile_definitions(kc_painter PUBLIC GL_SILENCE_DEPRECATION)
+    target_link_libraries(kc_painter PUBLIC "-framework OpenGL" "-framework CoreFoundation"
+                          "-framework CoreAudio" "-framework AudioToolbox")
+  endif()
+endif()
+
+if(KC_BUILD_DESKTOP AND KC_BUILD_APP)
+  set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+  add_subdirectory(third_party/glfw EXCLUDE_FROM_ALL)
+  add_library(imgui STATIC ${IMGUI}/backends/imgui_impl_glfw.cpp)
+  target_link_libraries(imgui PUBLIC imgui_core glfw)
 
   add_executable(kspace_convolver WIN32 desktop/main.cpp desktop/engine.cpp desktop/midi_in.cpp)
   target_link_libraries(kspace_convolver PRIVATE kc_painter kc_core imgui miniaudio glfw)
@@ -110,8 +129,9 @@ if(KC_BUILD_DESKTOP)
 endif()
 
 # ---------------------------------------------------------------- VST3 plugin
-option(KC_BUILD_VST3 "Build the VST3 plugin (Windows editor)" ON)
-if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND WIN32)
+option(KC_BUILD_VST3 "Build the VST3 plugin (Windows, macOS)" ON)
+option(KC_BUILD_AU "Build the Audio Unit (macOS, wraps the VST3)" ON)
+if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND (WIN32 OR APPLE))
   set(SDK third_party/vst3sdk)
   add_library(vst3sdk STATIC
     ${SDK}/base/source/baseiids.cpp ${SDK}/base/source/fbuffer.cpp ${SDK}/base/source/fdebug.cpp
@@ -126,7 +146,12 @@ if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND WIN32)
     ${SDK}/public.sdk/source/common/pluginview.cpp ${SDK}/public.sdk/source/common/commoniids.cpp)
   target_include_directories(vst3sdk PUBLIC ${SDK})
   target_compile_definitions(vst3sdk PUBLIC RELEASE=1 UNICODE _UNICODE)
+  if(APPLE)
+    target_link_libraries(vst3sdk PUBLIC "-framework CoreFoundation" "-framework Foundation")
+  endif()
+endif()
 
+if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND WIN32)
   add_library(kspace_convolver_vst3 SHARED
     plugin/kc_factory.cpp plugin/kc_plugin.cpp plugin/kc_editor.cpp
     ${SDK}/public.sdk/source/main/dllmain.cpp
@@ -143,4 +168,83 @@ if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND WIN32)
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bundle/K-space Convolver.vst3/Contents/x86_64-win"
     COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:kspace_convolver_vst3>"
             "${CMAKE_BINARY_DIR}/bundle/K-space Convolver.vst3/Contents/x86_64-win/K-space Convolver.vst3")
+endif()
+
+# ---------------------------------------------------------------- macOS: VST3 + Audio Unit
+# Universal build: cmake -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" ...
+# Both bundles are ad-hoc signed after the build (Apple silicon needs a
+# signature to load code); see .github/workflows/mac.yml for packaging.
+if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND APPLE)
+  file(STRINGS resources/version.h _kc_ver REGEX "^#define KC_VERSION_(MAJOR|MINOR|PATCH) ")
+  foreach(_l ${_kc_ver})
+    string(REGEX MATCH "KC_VERSION_([A-Z]+) ([0-9]+)" _m "${_l}")
+    set(KC_V_${CMAKE_MATCH_1} ${CMAKE_MATCH_2})
+  endforeach()
+  set(KC_VERSION "${KC_V_MAJOR}.${KC_V_MINOR}.${KC_V_PATCH}")
+  set(KC_AUTHOR "memnoch800")
+  math(EXPR KC_AU_VERSION_INT "(${KC_V_MAJOR} << 16) | (${KC_V_MINOR} << 8) | ${KC_V_PATCH}")
+  math(EXPR KC_AU_VERSION_HEX "${KC_AU_VERSION_INT}" OUTPUT_FORMAT HEXADECIMAL)
+
+  set(KC_VST3_NAME "K-space Convolver")
+  configure_file(resources/mac/vst3-Info.plist.in ${CMAKE_BINARY_DIR}/vst3-Info.plist @ONLY)
+  add_library(kspace_convolver_vst3 MODULE
+    plugin/kc_factory.cpp plugin/kc_plugin.cpp plugin/kc_editor.cpp plugin/kc_editor_mac.mm
+    ${SDK}/public.sdk/source/main/macmain.cpp)
+  set_source_files_properties(plugin/kc_editor_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_include_directories(kspace_convolver_vst3 PRIVATE ${SDK} plugin)
+  target_link_libraries(kspace_convolver_vst3 PRIVATE kc_painter kc_core imgui_core miniaudio vst3sdk
+                        "-framework Cocoa" "-framework OpenGL" "-framework Carbon")
+  target_link_options(kspace_convolver_vst3 PRIVATE
+    "-Wl,-exported_symbols_list,${CMAKE_SOURCE_DIR}/${SDK}/public.sdk/source/main/macexport.exp")
+  set_target_properties(kspace_convolver_vst3 PROPERTIES
+    BUNDLE TRUE BUNDLE_EXTENSION vst3 OUTPUT_NAME "${KC_VST3_NAME}"
+    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_BINARY_DIR}/vst3-Info.plist
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bundle
+    VISIBILITY_INLINES_HIDDEN ON CXX_VISIBILITY_PRESET hidden OBJCXX_VISIBILITY_PRESET hidden)
+  set(KC_VST3_BUNDLE "${CMAKE_BINARY_DIR}/bundle/${KC_VST3_NAME}.vst3")
+  add_custom_command(TARGET kspace_convolver_vst3 POST_BUILD
+    COMMAND /bin/sh -c "printf 'BNDL????' > '${KC_VST3_BUNDLE}/Contents/PkgInfo'"
+    COMMAND codesign --force --sign - "${KC_VST3_BUNDLE}"
+    VERBATIM)
+
+  if(KC_BUILD_AU)
+    set(AUSDK third_party/AudioUnitSDK)
+    configure_file(resources/mac/au-Info.plist.in ${CMAKE_BINARY_DIR}/au-Info.plist @ONLY)
+    file(GLOB KC_AUSDK_SOURCES ${AUSDK}/src/AudioUnitSDK/*.cpp)
+    set(AUW ${SDK}/public.sdk/source/vst/auwrapper)
+    set(HOST ${SDK}/public.sdk/source/vst/hosting)
+    add_library(kspace_convolver_au MODULE
+      ${AUW}/auwrapper.mm ${AUW}/aucocoaview.mm ${AUW}/NSDataIBStream.mm
+      ${HOST}/eventlist.cpp ${HOST}/hostclasses.cpp ${HOST}/parameterchanges.cpp
+      ${HOST}/pluginterfacesupport.cpp ${HOST}/processdata.cpp
+      ${SDK}/base/source/fdynlib.cpp ${SDK}/base/source/timer.cpp
+      ${SDK}/public.sdk/source/vst/vsteditcontroller.cpp
+      ${SDK}/public.sdk/source/vst/utility/stringconvert.cpp
+      ${SDK}/public.sdk/source/common/commonstringconvert.cpp
+      ${KC_AUSDK_SOURCES})
+    target_include_directories(kspace_convolver_au PRIVATE ${SDK} ${AUSDK}/include)
+    # One Cocoa view class name per build, so two versions never clash.
+    target_compile_definitions(kspace_convolver_au PRIVATE
+      SMTG_AUWRAPPER_USES_AUSDK CA_USE_AUDIO_PLUGIN_ONLY=0
+      SMTG_AUCocoaUIBase_CLASS_NAME=SMTG_AUCocoaUIBase_KspaceConvolver_${KC_V_MAJOR}_${KC_V_MINOR}_${KC_V_PATCH})
+    target_compile_options(kspace_convolver_au PRIVATE -Wno-deprecated-declarations)
+    target_link_libraries(kspace_convolver_au PRIVATE vst3sdk
+      "-framework AudioUnit" "-framework CoreMIDI" "-framework AudioToolbox" "-framework CoreFoundation"
+      "-framework Carbon" "-framework Cocoa" "-framework CoreAudio")
+    set_target_properties(kspace_convolver_au PROPERTIES
+      BUNDLE TRUE BUNDLE_EXTENSION component OUTPUT_NAME "${KC_VST3_NAME}"
+      MACOSX_BUNDLE_INFO_PLIST ${CMAKE_BINARY_DIR}/au-Info.plist
+      LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bundle
+      CXX_STANDARD 23 OBJCXX_STANDARD 23)  # AudioUnitSDK 1.4 uses std::expected
+    add_dependencies(kspace_convolver_au kspace_convolver_vst3)
+    # The wrapper loads the VST3 from Contents/Resources/plugin.vst3.
+    set(KC_AU_BUNDLE "${CMAKE_BINARY_DIR}/bundle/${KC_VST3_NAME}.component")
+    add_custom_command(TARGET kspace_convolver_au POST_BUILD
+      COMMAND /bin/sh -c "printf 'BNDL????' > '${KC_AU_BUNDLE}/Contents/PkgInfo'"
+      COMMAND ${CMAKE_COMMAND} -E rm -rf "${KC_AU_BUNDLE}/Contents/Resources/plugin.vst3"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${KC_AU_BUNDLE}/Contents/Resources"
+      COMMAND /bin/cp -R "${KC_VST3_BUNDLE}" "${KC_AU_BUNDLE}/Contents/Resources/plugin.vst3"
+      COMMAND codesign --force --sign - "${KC_AU_BUNDLE}"
+      VERBATIM)
+  endif()
 endif()

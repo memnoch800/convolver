@@ -1,0 +1,106 @@
+# macOS plugins: universal (Apple silicon + Intel) VST3 and Audio Unit.
+# Builds, runs the core tests and Apple's auval check, and uploads a zip.
+name: macOS plugins
+
+on:
+  push:
+    branches: [main, mac-build]
+  workflow_dispatch:
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Helpers
+        run: |
+          mkdir -p logs
+          cat > logs/annot.sh <<'SH'
+          # annot LEVEL TITLE FILE [grep-pattern]: one annotation with the file's
+          # matching lines (or its tail), readable from the checks API.
+          annot() {
+            [ -f "$3" ] || return 0
+            if [ -n "$4" ]; then body=$(grep -E "$4" "$3" | head -n 60); fi
+            if [ -z "$body" ]; then
+              [ "$1" = error ] && return 0
+              body=$(tail -n 60 "$3")
+            fi
+            body=$(printf '%s\n' "$body" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk 'BEGIN{ORS="%0A"}{print}')
+            echo "::$1 title=$2::$body"
+          }
+          SH
+          xcodebuild -version
+          cmake --version
+
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" 2>&1 | tee logs/configure.log
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build build -j 4 2>&1 | tee logs/build.log
+
+      - name: Core tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          (./build/test_core && ./build/test_model) 2>&1 | tee logs/tests.log
+
+      - name: Bundle info
+        run: |
+          set -o pipefail
+          {
+            for b in "build/bundle/K-space Convolver.vst3" "build/bundle/K-space Convolver.component"; do
+              echo "== $b"; find "$b" -maxdepth 4 | sed 's|build/bundle/||'
+            done
+            lipo -info "build/bundle/K-space Convolver.vst3/Contents/MacOS/K-space Convolver"
+            lipo -info "build/bundle/K-space Convolver.component/Contents/MacOS/K-space Convolver"
+            nm -gU "build/bundle/K-space Convolver.vst3/Contents/MacOS/K-space Convolver" | head
+            nm -gU "build/bundle/K-space Convolver.component/Contents/MacOS/K-space Convolver" | grep -i factory
+            codesign -dv "build/bundle/K-space Convolver.component" 2>&1
+          } 2>&1 | tee logs/bundle.log
+
+      - name: auval (Audio Unit validation)
+        run: |
+          set -o pipefail
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/bundle/K-space Convolver.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -a 2>&1 | grep -i kspc | tee logs/auval.log || true
+          auval -strict -v aufx kcv1 Kspc 2>&1 | tee -a logs/auval.log
+
+      - name: auval on Intel (Rosetta)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          arch -x86_64 auval -v aufx kcv1 Kspc 2>&1 | tee logs/auval_x64.log
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          ditto "build/bundle/K-space Convolver.vst3" "dist/K-space Convolver.vst3"
+          ditto "build/bundle/K-space Convolver.component" "dist/K-space Convolver.component"
+          cp packaging/mac/INSTALL-mac.txt dist/ 2>/dev/null || true
+          cd dist && ditto -c -k --sequesterRsrc . ../K-space-Convolver-mac.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: K-space-Convolver-mac
+          path: K-space-Convolver-mac.zip
+
+      - name: Report
+        if: always()
+        run: |
+          . logs/annot.sh
+          annot error "configure" logs/configure.log "CMake Error|error"
+          annot error "build errors" logs/build.log "error:|Error [0-9]|ld: |Undefined symbols|undefined symbol|\\*\\*\\*"
+          annot notice "tests" logs/tests.log "FAIL|PASS|passed|failed|FAILURE"
+          annot notice "bundle" logs/bundle.log
+          annot notice "auval" logs/auval.log "PASS|FAIL|ERROR|WARNING|Kspc|AU VALIDATION|error"
+          annot notice "auval x86_64" logs/auval_x64.log "PASS|FAIL|ERROR|WARNING|AU VALIDATION|error"

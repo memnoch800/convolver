@@ -297,6 +297,10 @@ std::string preset_folder() {
 #ifdef _WIN32
     const char* base = std::getenv("APPDATA");
     if (base && *base) return (fs::path(base) / "K-space Convolver" / "Presets").string();
+#elif defined(__APPLE__)
+    const char* home = std::getenv("HOME");
+    if (home && *home)
+        return (fs::path(home) / "Library" / "Application Support" / "K-space Convolver" / "Presets").string();
 #else
     const char* xdg = std::getenv("XDG_CONFIG_HOME");
     if (xdg && *xdg) return (fs::path(xdg) / "kspace-convolver" / "presets").string();

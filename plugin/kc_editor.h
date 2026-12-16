@@ -1,5 +1,6 @@
-// kc_editor.h - plugin editor: a Win32 child window with its own OpenGL
-// context and Dear ImGui context, drawing the shared painter UI.
+// kc_editor.h - plugin editor: a child window (Win32 HWND or macOS NSView)
+// with its own OpenGL context and Dear ImGui context, drawing the shared
+// painter UI. Platform code: kc_editor.cpp (Windows), kc_editor_mac.mm.
 #pragma once
 #include "public.sdk/source/common/pluginview.h"
 
@@ -29,12 +30,19 @@ public:
     void render();
     long long handle_message(void* hwnd, unsigned msg, unsigned long long wp, long long lp, bool& handled);
 
+    // macOS view callbacks (kc_editor_mac.mm).
+    void gl_attached();
+    void gl_detached();
+    void render_frame(int fb_w, int fb_h);
+    void undo_key(bool redo);
+    void drop_file(const char* path);
+
     static constexpr int kWidth = 1180, kHeight = 760;
 
 private:
     void draw();
     KspacePlugin* plugin_;
-    void* hwnd_ = nullptr;
+    void* hwnd_ = nullptr;  // HWND, or the NSView on macOS
     void* hdc_ = nullptr;
     void* hglrc_ = nullptr;
     ImGuiContext* imgui_ = nullptr;

@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>English</string>
+	<key>CFBundleExecutable</key>
+	<string>K-space Convolver</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.memnoch800.kspace-convolver.audiounit</string>
+	<key>CFBundleName</key>
+	<string>K-space Convolver</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundlePackageType</key>
+	<string>BNDL</string>
+	<key>CFBundleSignature</key>
+	<string>????</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@KC_VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@KC_VERSION@</string>
+	<key>AudioUnit Version</key>
+	<string>@KC_AU_VERSION_HEX@</string>
+	<key>AudioComponents</key>
+	<array>
+		<dict>
+			<key>factoryFunction</key>
+			<string>AUWrapperFactory</string>
+			<key>description</key>
+			<string>K-space Convolver</string>
+			<key>manufacturer</key>
+			<string>Kspc</string>
+			<key>name</key>
+			<string>K-space: K-space Convolver</string>
+			<key>subtype</key>
+			<string>kcv1</string>
+			<key>type</key>
+			<string>aufx</string>
+			<key>version</key>
+			<integer>@KC_AU_VERSION_INT@</integer>
+			<key>sandboxSafe</key>
+			<true/>
+			<key>tags</key>
+			<array>
+				<string>Effects</string>
+				<string>Reverb</string>
+			</array>
+		</dict>
+	</array>
+	<key>AudioUnit SupportedNumChannels</key>
+	<array>
+		<dict>
+			<key>Inputs</key>
+			<string>2</string>
+			<key>Outputs</key>
+			<string>2</string>
+		</dict>
+		<dict>
+			<key>Inputs</key>
+			<string>1</string>
+			<key>Outputs</key>
+			<string>1</string>
+		</dict>
+	</array>
+</dict>
+</plist>
