@@ -73,14 +73,17 @@ public:
 
     // Once per frame, before drawing: refresh textures, post edits.
     void update(float fs);
-    // The whole window: views on the left, panels on the right. extra_panel
-    // draws host-specific controls (audio devices, plugin parameters) at the
-    // top of the right panel.
-    void draw_main(float fs, const std::function<void()>& extra_panel);
-    // Canvas + image + impulse-response plot, sized to the region given.
-    void draw_views(float fs, float width, float height);
-    // Mapping, brush and canvas/file panels.
+    // The whole window: a top bar (presets, Paint / Live, undo, MIDI,
+    // Advanced), the screen of the current mode, and at the bottom the
+    // host's strip (strip: the plugin's mix knobs and meters). extra_panel:
+    // host settings (the app's audio devices), shown in a side panel; with
+    // Advanced on, that panel also holds every detailed setting.
+    void draw_main(float fs, const std::function<void()>& extra_panel,
+                   const std::function<void()>& strip = std::function<void()>());
+    // Every setting in detail (the Advanced panel).
     void draw_panels(float fs);
+    // Height draw_main gives the host strip.
+    static float strip_height();
     void handle_shortcuts();
     void handle_drop(const std::string& path);
 
@@ -104,6 +107,9 @@ public:
     // Hosts that run instant live mode (the plugin) give their block size.
     void set_instant_block(int block) { instant_block_ = block; }
     CanvasModel& model() { return m_; }
+    // The Advanced side panel (every setting in detail).
+    bool advanced() const { return advanced_; }
+    void set_advanced(bool on) { advanced_ = on; }
 
     // MIDI control. Hosts push every raw MIDI message into midi_queue() from
     // one thread (lock-free) and say how to set wet / dry. update() applies
@@ -125,6 +131,17 @@ public:
 
 private:
     bool load_cfl_path(const std::string& path);
+    // The simplified screens (widgets.h controls).
+    void draw_topbar(float fs);
+    void draw_paint_screen(float fs);
+    void draw_paint_column(float fs);
+    void draw_live_screen(float fs);
+    void draw_response(float fs, float height, bool live);
+    void draw_preset_menu();
+    void midi_host(struct MidiHost& h);
+    void new_random_scan();
+    void draw_user_presets();
+    void draw_share_text();
     // what: 0 background k-space, 1 spectrogram background, 2 stamp, 3 save .cfl
     bool load_image_as(const std::string& path, int what);
     bool key_gate();
@@ -162,6 +179,10 @@ private:
     bool force_post_ = true, view_dirty_ = true, auto_apply_ = true;
     std::chrono::steady_clock::time_point last_post_, last_key_;
 
+    bool advanced_ = false;      // Advanced panel shown
+    bool show_picture_ = true;   // decoded picture beside the canvas
+    std::string shown_msg_;      // message shown as a toast since msg_time_
+    std::chrono::steady_clock::time_point msg_time_;
     int brush_mode_ = 0;  // 0 paint, 1 erase
     int tool_ = 0;        // 0 brush, 1 pencil
     // View: zoom 1..16 about the cursor; (u0, v0) = top-left visible cell.

@@ -149,5 +149,9 @@ private:
 
 // Shepp-Logan phantom k-space (fully synthetic, no external data).
 void shepp_logan_kspace(KGrid& g, Arena& scratch);
+// A random phantom in the same style: a head outline with a skull and a few
+// to a dozen ellipses inside, some as mirrored pairs. The same seed always
+// gives the same k-space.
+void random_phantom_kspace(KGrid& g, unsigned seed);
 
 }  // namespace kc

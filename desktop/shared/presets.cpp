@@ -497,6 +497,11 @@ bool preset_from_text(CanvasModel& m, const std::string& text, bool settings_onl
             ph.load_phantom();
             c.bg = ph.cv.bg;
             c.bg_tag = 1;
+        } else if (kind <= Canvas::kBgTagRandom) {
+            CanvasModel f;
+            f.load_random_phantom((unsigned)(Canvas::kBgTagRandom - kind));
+            c.bg = f.cv.bg;
+            c.bg_tag = kind;
         } else if (kind >= 100) {
             CanvasModel f;
             load_factory_preset(f, kind - 100);

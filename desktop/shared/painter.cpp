@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <random>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -17,6 +19,7 @@
 #include "image_io.h"
 #include "presets.h"
 #include "style.h"
+#include "widgets.h"
 #include "imgui.h"
 
 #ifndef GL_CLAMP_TO_EDGE
@@ -192,6 +195,16 @@ Painter::Painter(IrWorker::Sink sink) : worker_(std::move(sink)) {
     last_post_ = std::chrono::steady_clock::now() - std::chrono::seconds(1);
     last_key_ = last_post_;
     last_midi_ = std::chrono::steady_clock::now();
+    // A different scan to start from every time (a loaded state or preset
+    // replaces it). KC_STARTUP_SEED fixes it (tests, screenshots).
+    unsigned seed = 0;
+    if (const char* e = std::getenv("KC_STARTUP_SEED")) {
+        seed = (unsigned)std::strtoul(e, nullptr, 10);
+    } else {
+        std::random_device rd;
+        seed = rd() ^ (unsigned)std::chrono::steady_clock::now().time_since_epoch().count();
+    }
+    m_.load_random_phantom(seed);
 }
 
 Painter::~Painter() {}
@@ -408,88 +421,228 @@ void Painter::post_now(float fs) {
     last_post_ = std::chrono::steady_clock::now();
 }
 
-void Painter::draw_main(float fs, const std::function<void()>& extra_panel) {
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(vp->WorkPos);
-    ImGui::SetNextWindowSize(vp->WorkSize);
-    ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                      ImGuiWindowFlags_NoBringToFrontOnFocus);
-    const float panel_w = panel_width(vp->WorkSize.x);
-    ImGui::BeginChild("views", ImVec2(-panel_w, 0));
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    draw_views(fs, avail.x, avail.y);
-    ImGui::EndChild();
-    ImGui::SameLine();
-    ImGui::BeginChild("panel", ImVec2(0, 0), ImGuiChildFlags_Borders);
-    ImGui::PushItemWidth(-std::min(150.0f, 0.42f * panel_w));
-    if (extra_panel) extra_panel();
-    draw_panels(fs);
-    ImGui::PopItemWidth();
-    ImGui::EndChild();
-    ImGui::End();
-    if (show_midi_window) draw_midi_window();
-}
-
 static const char* note_name(int midi) {
     static const char* n[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     return n[((midi % 12) + 12) % 12];
 }
 
-void Painter::draw_views(float fs, float width, float height) {
-    const ImGuiStyle& st = ImGui::GetStyle();
-    const float line = ImGui::GetTextLineHeightWithSpacing();
-    const float bar = ImGui::GetFrameHeightWithSpacing();
-    const float min_plot = 80.0f;
-    // Toolbar, view labels, the two squares, IR label, IR plot.
-    const float fixed = bar + line + line + st.ItemSpacing.y;
-    float side = std::min((width - st.ItemSpacing.x) / 2.0f, height - fixed - min_plot);
-    side = std::max(side, 100.0f);
-    const float plot_h = std::max(min_plot, height - fixed - side);
+// ---------------------------------------------------------------- simplified screens
+// Layout: top bar, the current mode's screen (Paint or Live), the host's
+// strip at the bottom; with Advanced on (or a host panel), a side panel.
 
-    // ---- toolbar
+namespace {
+constexpr float kKnobW = 76.0f;
+
+// Places knobs (or other fixed-width items) in rows that wrap.
+struct Row {
+    int per = 1, i = 0;
+    explicit Row(float item_w = kKnobW) {
+        const float sp = ImGui::GetStyle().ItemSpacing.x;
+        per = std::max(1, (int)((ImGui::GetContentRegionAvail().x + sp) / (item_w + sp)));
+    }
+    void next() {
+        if (i++ % per) ImGui::SameLine();
+    }
+};
+
+KnobOpt kopt(float def, bool lg = false, ImU32 c = col::kAccent) {
+    KnobOpt o;
+    o.def = def;
+    o.log = lg;
+    o.accent = c;
+    o.width = kKnobW;
+    return o;
+}
+
+const char* const kMapNames[4] = {"Echoes", "Echoes, loud first", "Tones", "Texture"};
+const char* const kMapHelp[4] = {
+    "Each painted dot is one echo. The canvas is read like a page, row by row from the top: "
+    "left-to-right and top-to-bottom is earlier-to-later.",
+    "Like Echoes, but rows are read from the middle outwards, so the bright centre of the canvas "
+    "sounds first: a loud start that thins out.",
+    "The canvas is a picture of sound, like a piano roll: left to right is time, bottom to top is "
+    "pitch, brightness is loudness. Horizontal strokes ring as notes.",
+    "The raw scan data made audible as a texture: evened out, slowed down and moved up in pitch."};
+}  // namespace
+
+float Painter::strip_height() { return knob_cell_height() + 2.0f * ImGui::GetStyle().WindowPadding.y + 2.0f; }
+
+void Painter::midi_host(MidiHost& h) {
+    h.set_mix = mix_;
+    h.live = live_;
+}
+
+void Painter::new_random_scan() {
+    std::random_device rd;
+    const unsigned seed = (rd() ^ (unsigned)std::chrono::steady_clock::now().time_since_epoch().count()) & 0x3fffffffu;
+    m_.push_undo();
+    m_.load_random_phantom(seed);
+    message = "New random scan #" + std::to_string(seed) + " (Undo goes back)";
+}
+
+void Painter::draw_main(float fs, const std::function<void()>& extra_panel, const std::function<void()>& strip) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                      ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
+    const ImGuiStyle& st = ImGui::GetStyle();
+    draw_topbar(fs);
+    const float sh = strip ? strip_height() : 0.0f;
+    const float below = strip ? -(sh + st.ItemSpacing.y) : 0.0f;
+    const bool side = advanced_ || (extra_panel && !strip);
+    const float side_w = side ? panel_width(vp->WorkSize.x) : 0.0f;
+    const bool live_mode = live_ && m_.prm.live_on;
+
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("stage", ImVec2(side ? -(side_w + st.ItemSpacing.x) : 0.0f, below), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor();
+    const ImVec2 s0 = ImGui::GetWindowPos(), ssz = ImGui::GetWindowSize();
+    if (live_mode) draw_live_screen(fs);
+    else draw_paint_screen(fs);
+    // Messages ("loaded ...", errors) as a toast at the bottom left for a few seconds.
+    if (message != shown_msg_) {
+        shown_msg_ = message;
+        msg_time_ = std::chrono::steady_clock::now();
+    }
+    const float age = std::chrono::duration<float>(std::chrono::steady_clock::now() - msg_time_).count();
+    if (!shown_msg_.empty() && age < 6.0f) {
+        ImDrawList* dl = ImGui::GetForegroundDrawList();
+        const float a = std::min(1.0f, 6.0f - age);
+        const ImVec2 ts = ImGui::CalcTextSize(shown_msg_.c_str(), nullptr, false, ssz.x - 40.0f);
+        const ImVec2 b0(s0.x + 8.0f, s0.y + ssz.y - ts.y - 22.0f);
+        const ImVec2 b1(b0.x + ts.x + 20.0f, b0.y + ts.y + 14.0f);
+        dl->AddRectFilled(b0, b1, IM_COL32(30, 34, 40, (int)(235 * a)), 6.0f);
+        dl->AddRect(b0, b1, IM_COL32(56, 209, 224, (int)(160 * a)), 6.0f);
+        dl->AddText(nullptr, 0.0f, ImVec2(b0.x + 10.0f, b0.y + 7.0f), IM_COL32(225, 228, 232, (int)(255 * a)),
+                    shown_msg_.c_str(), nullptr, ssz.x - 40.0f);
+    }
+    ImGui::EndChild();
+
+    if (side) {
+        ImGui::SameLine();
+        ImGui::BeginChild("panel", ImVec2(0, below), ImGuiChildFlags_Borders);
+        ImGui::PushItemWidth(-std::min(150.0f, 0.42f * side_w));
+        if (extra_panel) extra_panel();
+        if (advanced_) draw_panels(fs);
+        ImGui::PopItemWidth();
+        ImGui::EndChild();
+    }
+    if (strip) {
+        ImGui::BeginChild("strip", ImVec2(0, 0), ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        strip();
+        ImGui::EndChild();
+    }
+    ImGui::End();
+    if (show_midi_window) draw_midi_window();
+}
+
+void Painter::draw_preset_menu() {
+    const auto& lib = factory_presets();
+    const int n = (int)lib.size();
+    factory_sel_ = std::clamp(factory_sel_, 0, n - 1);
+    auto load = [&](int i) {
+        factory_sel_ = (i % n + n) % n;
+        load_factory_preset(m_, factory_sel_, m_.fs);
+        message = std::string("Loaded ") + lib[factory_sel_].name + " (Undo goes back)";
+    };
+    // The box names what the background is: a library preset, or a random scan.
+    const int tag = m_.cv.bg_tag;
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, ImGui::GetStyle().ItemSpacing.y));
+    if (ImGui::ArrowButton("##prev", ImGuiDir_Left)) load(factory_sel_ - 1);
+    tip("Previous preset (loads straight away; Undo goes back).");
+    ImGui::SameLine();
+    char cur[96];
+    if (tag <= Canvas::kBgTagRandom)
+        std::snprintf(cur, sizeof cur, "Random scan #%d", Canvas::kBgTagRandom - tag);
+    else
+        std::snprintf(cur, sizeof cur, "%s  \xc2\xb7  %s", lib[factory_sel_].category, lib[factory_sel_].name);
+    ImGui::SetNextItemWidth(250.0f);
+    if (ImGui::BeginCombo("##preset", cur, ImGuiComboFlags_HeightLarge)) {
+        const char* cat = "";
+        for (int i = 0; i < n; ++i) {
+            if (std::strcmp(cat, lib[i].category) != 0) {
+                cat = lib[i].category;
+                ImGui::SeparatorText(cat);
+            }
+            if (ImGui::Selectable(lib[i].name, factory_sel_ == i)) load(i);
+            tip("%s", lib[i].description);
+        }
+        ImGui::EndCombo();
+    }
+    tip("%s\n\nPick a ready-made sound; it loads straight away. Undo goes back.", lib[factory_sel_].description);
+    ImGui::SameLine();
+    if (ImGui::ArrowButton("##next", ImGuiDir_Right)) load(factory_sel_ + 1);
+    tip("Next preset (loads straight away; Undo goes back).");
+    ImGui::PopStyleVar();
+    ImGui::SameLine();
+    if (ImGui::Button("My presets")) ImGui::OpenPopup("mypresets");
+    tip("Save your own presets, load them again, or share a preset as a line of text.");
+    if (ImGui::BeginPopup("mypresets")) {
+        ImGui::PushItemWidth(240.0f);
+        section("MY PRESETS");
+        draw_user_presets();
+        section("SHARE AS TEXT");
+        draw_share_text();
+        ImGui::PopItemWidth();
+        ImGui::EndPopup();
+    }
+}
+
+void Painter::draw_topbar(float fs) {
+    (void)fs;
+    draw_preset_menu();
+    // Narrow windows: drop the caption and shorten the mode names so the
+    // right-hand buttons still fit.
+    const bool narrow = ImGui::GetWindowWidth() < 1040.0f;
+    if (live_) {
+        ImGui::SameLine(0.0f, narrow ? 16.0f : 28.0f);
+        if (!narrow) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("Sound from");
+            ImGui::SameLine();
+        }
+        int mode = m_.prm.live_on ? 1 : 0;
+        const char* names[2] = {narrow ? "Canvas" : "Painted canvas", narrow ? "Sidechain" : "Live sidechain"};
+        if (segmented("mode", &mode, names, 2, 0.0f, mode ? col::kLive : col::kAccent)) m_.prm.live_on = mode == 1;
+        tip("Where the effect's 'room' comes from.\n\nPainted canvas: the picture you paint is turned "
+            "into an echo / reverb pattern.\n\nLive sidechain: a second sound (e.g. a drum track sent "
+            "to this plug-in's sidechain input) is used as the room, live, so your guitar or bass "
+            "takes on its rhythm and tone.");
+    }
+    // Right-aligned: undo, redo, MIDI, Advanced.
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const char* labels[4] = {"Undo", "Redo", "MIDI", "Advanced"};
+    float w = 0.0f;
+    for (const char* l : labels) w += ImGui::CalcTextSize(l).x + 2.0f * st.FramePadding.x + st.ItemSpacing.x;
+    const float x = ImGui::GetWindowContentRegionMax().x - w + st.ItemSpacing.x;
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(std::max(x, ImGui::GetCursorPosX() + 16.0f));
     ImGui::BeginDisabled(!m_.can_undo());
     if (ImGui::Button("Undo")) m_.undo();
     ImGui::EndDisabled();
-    tip("Step back through changes to the canvas: brush and pencil strokes, erasing, clearing, and "
-        "loading a background. Shortcut: Ctrl+Z.");
+    tip("Step back through changes: painting, clearing, loading presets and backgrounds. Ctrl+Z.");
     ImGui::SameLine();
     ImGui::BeginDisabled(!m_.can_redo());
     if (ImGui::Button("Redo")) m_.redo();
     ImGui::EndDisabled();
-    tip("Put back what Undo just took away. Shortcut: Ctrl+Y. Any new edit clears the redo history.");
-    ImGui::SameLine(0, 18);
-    ImGui::RadioButton("Brush", &tool_, 0);
-    tip("Paint freely with the settings in the Brush panel (shape, size, strength, level). Good for "
-        "textures, washes and gestures rather than exact notes.");
+    tip("Put back what Undo took away. Ctrl+Y.");
     ImGui::SameLine();
-    ImGui::RadioButton("Pencil", &tool_, 1);
-    tip("Places exactly one cell at the Paint level, like entering a single note in a piano roll. "
-        "In the raster mappings one cell is one echo at one exact time. Click a painted cell again to "
-        "remove it; dragging keeps placing (or removing).");
-    ImGui::SameLine(0, 18);
-    if (ImGui::Button("Fit")) fit_view();
-    tip("Zoom out so the whole canvas fits. Mouse wheel zooms in on the pointer; middle-drag or "
-        "hold Space and drag to pan.");
+    toggle_button("MIDI", &show_midi_window);
+    tip("Play and tweak the effect from a MIDI keyboard or controller: choose a mapping, teach it "
+        "your knobs with Learn, and watch incoming MIDI.");
     ImGui::SameLine();
-    ImGui::Text("%.1fx", zoom_);
-    ImGui::SameLine(0, 18);
-    ImGui::TextDisabled("wheel: zoom  middle/space-drag: pan  Ctrl+Z/Y");
+    toggle_button("Advanced", &advanced_);
+    tip("Show every setting in a side panel: file loading and export, detailed brush and mapping "
+        "settings, the list of painted echoes and MIDI details. Nothing here is needed for "
+        "everyday use.");
+    ImGui::Dummy(ImVec2(0.0f, 2.0f));
+}
 
-    // ---- k-space canvas (the pair is centred when the window is wider than it)
-    const float spare = width - (2.0f * side + st.ItemSpacing.x);
-    if (spare > 1.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 0.5f * spare);
-    ImGui::BeginGroup();
-    ImGui::TextUnformatted(m_.prm.painted_only ? "k-space (paint layer only)" : "k-space");
-    draw_canvas(fs, side);
-    ImGui::EndGroup();
-    ImGui::SameLine();
-    // ---- reconstructed image
-    ImGui::BeginGroup();
-    ImGui::TextUnformatted("image  (inverse 2-D FFT of the canvas)");
-    ImGui::Image((ImTextureID)(intptr_t)tex_i_, ImVec2(side, side));
-    ImGui::EndGroup();
-    // ---- impulse response
-    const bool live = live_ && live_->enabled();
+void Painter::draw_response(float fs, float height, bool live) {
+    (void)fs;
     int irfs = 48000;
     std::vector<float> ir;
     if (live) {
@@ -498,25 +651,478 @@ void Painter::draw_views(float fs, float width, float height) {
         ir = worker_.last_ir();
         irfs = worker_.last_fs();
     }
-    if (live && ir.empty())
-        ImGui::TextUnformatted("live impulse response: waiting for the sidechain (audio must be running)");
-    else if (live)
-        ImGui::Text("live impulse response (sidechain snapshot): %d samples, %.3f s, %d loaded",
-                    (int)ir.size(), ir.size() / (double)std::max(1, irfs), live_->loads());
-    else
-        ImGui::Text("impulse response: %d samples, %.3f s at %d Hz", (int)ir.size(),
-                    ir.size() / (double)std::max(1, irfs), irfs);
-    const int W = 1200;
-    std::vector<float> env(W, 0.0f);
-    for (size_t n = 0; n < ir.size(); ++n) {
-        int b = (int)(n * W / std::max<size_t>(1, ir.size()));
-        if (b >= W) b = W - 1;
-        env[b] = std::max(env[b], std::fabs(ir[n]));
+    const float secs = ir.size() / (float)std::max(1, irfs);
+    {
+        FontScope f(true, 0.85f);
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(live ? col::kLive : col::kAccent), "WHAT YOU HEAR");
     }
-    float emax = 1e-9f;
-    for (float v : env) emax = std::max(emax, v);
-    ImGui::PlotLines("##ir", env.data(), W, 0, nullptr, 0.0f, emax,
-                     ImVec2(ImGui::GetContentRegionAvail().x, plot_h));
+    ImGui::SameLine();
+    if (!ir.empty()) ImGui::TextDisabled("%.2f s long", secs);
+    else ImGui::TextDisabled("(nothing yet)");
+    tip("The effect's response: how one short click on your input would come out. Tall at the start "
+        "means a strong, early effect; a long low tail means a long reverb or echo trail.");
+    envelope_plot(ir.data(), (int)ir.size(), ImVec2(ImGui::GetContentRegionAvail().x, height),
+                  live ? col::kLive : col::kAccent,
+                  live ? "Waiting for sidechain audio" : "Paint on the canvas to make a sound");
+}
+
+void Painter::draw_paint_screen(float fs) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    // With Advanced on, the side panel has every setting: no knob column.
+    const float col_w = advanced_ ? 0.0f : std::clamp(avail.x * 0.36f, 290.0f, 400.0f);
+    const float resp_h = std::clamp(avail.y * 0.15f, 56.0f, 110.0f);
+
+    ImGui::BeginChild("paintleft", ImVec2(advanced_ ? 0.0f : avail.x - col_w - st.ItemSpacing.x, 0.0f),
+                      ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    // ---- tools
+    int tool = tool_ == 1 ? 1 : (brush_mode_ == 1 ? 2 : 0);
+    const char* tn[3] = {"Brush", "Pencil", "Eraser"};
+    if (segmented("tool", &tool, tn, 3)) {
+        tool_ = tool == 1 ? 1 : 0;
+        brush_mode_ = tool == 2 ? 1 : 0;
+    }
+    tip("Brush: paint freely (right-drag erases). Pencil: place exactly one cell, like entering a "
+        "single note; click a painted cell again to remove it. Eraser: the brush removes paint.");
+    if (tool != 1) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(112.0f);
+        BrushSettings& br = m_.brush;
+        if (ImGui::BeginCombo("##brushtype", brush_name(br.type))) {
+            for (int t = 0; t < kBrushTypes; ++t)
+                if (ImGui::Selectable(brush_name(t), br.type == t)) br.type = t;
+            ImGui::EndCombo();
+        }
+        tip("Brush shape. Round: a soft or hard dot. Spatter: random dots. Fading line: an echo train "
+            "that gets quieter. Harmonic and Chord: notes with overtones or several pitches at once "
+            "(Tones only). Comb: parallel copies. Image stamp: paints a picture.");
+    }
+    ImGui::SameLine(0.0f, 16.0f);
+    if (ImGui::Button("Fit")) fit_view();
+    tip("Show the whole canvas. Mouse wheel zooms in on the pointer; middle-drag or Space + drag pans.");
+    ImGui::SameLine();
+    toggle_button("Picture", &show_picture_);
+    tip("Show the picture the canvas decodes to, next to it. The canvas is the raw 'scan' (MRI "
+        "k-space); the picture is what that scan shows.");
+    ImGui::SameLine();
+    if (ImGui::Button("New scan")) new_random_scan();
+    tip("Replace the background with a new randomly generated scan: a different texture to hear and "
+        "paint over every time. Undo goes back.");
+    ImGui::SameLine();
+    if (ImGui::Button("Clear paint")) {
+        m_.push_undo();
+        m_.clear_paint();
+        message = "Cleared your paint (Undo brings it back)";
+    }
+    tip("Remove everything you painted; the background stays. Undo brings it back.");
+
+    // ---- canvas (and picture)
+    const float lh = ImGui::GetTextLineHeightWithSpacing();
+    const ImVec2 rest = ImGui::GetContentRegionAvail();
+    const float h_avail = rest.y - resp_h - 2.0f * lh - 2.0f * st.ItemSpacing.y;
+    float side = show_picture_ ? std::min((rest.x - st.ItemSpacing.x) * 0.5f, h_avail) : std::min(rest.x, h_avail);
+    side = std::max(side, 80.0f);
+    const float used = show_picture_ ? 2.0f * side + st.ItemSpacing.x : side;
+    if (rest.x > used) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 0.5f * (rest.x - used));
+    ImGui::BeginGroup();
+    draw_canvas(fs, side);
+    ImGui::EndGroup();
+    if (show_picture_) {
+        ImGui::SameLine();
+        ImGui::Image((ImTextureID)(intptr_t)tex_i_, ImVec2(side, side));
+        tip("The picture this canvas decodes to (inverse 2-D Fourier transform).");
+    }
+    ImGui::TextDisabled("Drag to paint  \xc2\xb7  right-drag erases  \xc2\xb7  wheel zooms  \xc2\xb7  "
+                        "middle-drag pans  \xc2\xb7  hover a spot to see when it sounds");
+    // ---- response
+    draw_response(fs, std::max(40.0f, ImGui::GetContentRegionAvail().y - lh), false);
+    ImGui::EndChild();
+    if (advanced_) return;
+
+    ImGui::SameLine();
+    ImGui::BeginChild("paintcol", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
+    draw_paint_column(fs);
+    ImGui::EndChild();
+}
+
+void Painter::draw_paint_column(float fs) {
+    Params& prm = m_.prm;
+    BrushSettings& br = m_.brush;
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float host = worker_.host_bpm();
+
+    // ---- how the canvas becomes sound
+    section("CANVAS PLAYS AS");
+    {
+        const float bw = 0.5f * (ImGui::GetContentRegionAvail().x - st.ItemSpacing.x);
+        for (int i = 0; i < 4; ++i) {
+            if (i % 2) ImGui::SameLine();
+            bool on = prm.mapping == i;
+            if (toggle_button(kMapNames[i], &on, ImVec2(bw, 30.0f))) prm.mapping = i;
+            tip("%s", kMapHelp[i]);
+        }
+        hint(kMapHelp[std::clamp(prm.mapping, 0, 3)]);
+    }
+
+    // ---- timing
+    auto tempo_row = [&] {
+        static const int divs[4] = {4, 8, 16, 32};
+        const char* dn[4] = {"1/4", "1/8", "1/16", "1/32"};
+        int di = 2;
+        for (int k = 0; k < 4; ++k)
+            if (divs[k] == prm.note_div) di = k;
+        if (segmented("note", &di, dn, 4, 200.0f)) prm.note_div = divs[di];
+        tip("Note value of one step at the tempo: 1/4 = one beat, 1/8 = half a beat, 1/16 = a "
+            "quarter beat.");
+        ImGui::SameLine();
+        toggle_button("Triplet", &prm.triplet);
+        tip("Make the note value a triplet: three in the time of two.");
+        const bool use_host = prm.follow_host && host > 0.0f;
+        if (host > 0.0f) {
+            toggle_button("Follow DAW tempo", &prm.follow_host);
+            tip("Use the DAW project's tempo and follow its changes.");
+        }
+        if (use_host) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%.1f BPM", host);
+        } else {
+            Row r;
+            r.next();
+            knob("Tempo", &prm.bpm, 40.0f, 240.0f, "%.0f BPM", kopt(120.0f));
+            tip("Tempo in beats per minute for the note values. Shift+drag for fine steps.");
+        }
+    };
+    if (prm.mapping == 2) {
+        section("TIME AND PITCH");
+        Row r;
+        r.next();
+        knob("Length", &prm.spec_duration_s, 0.05f, 10.0f, "%.2f s", kopt(2.0f, true));
+        tip("How long the canvas lasts from its left edge to its right edge.");
+        r.next();
+        knob("Lowest", &prm.spec_fmin, 20.0f, 1000.0f, "%.0f Hz", kopt(55.0f, true));
+        tip("Pitch of the bottom row (55 Hz = A1, 110 = A2, 220 = A3).");
+        r.next();
+        knob("Highest", &prm.spec_fmax, 200.0f, 16000.0f, "%.0f Hz", kopt(7040.0f, true));
+        tip("Pitch of the top row. High values add air and sizzle; lower ones keep it darker.");
+        r.next();
+        knob("Clean-up", &prm.spec_threshold, 0.0f, 0.5f, "%.3f", kopt(0.02f));
+        tip("Silences rows much quieter than the loudest one, removing faint haze. 0 plays everything.");
+        toggle_button("Snap to notes", &prm.spec_snap);
+        tip("Tune every row to the nearest note of the 12-note scale, so painted lines play in tune.");
+        ImGui::SameLine();
+        toggle_button("Snap to beat grid", &br.beat_snap);
+        tip("Painted strokes start and stop exactly on the beat grid, like quantising.");
+        tempo_row();
+    } else {
+        section("TIMING");
+        const int cprs[5] = {16, 32, 64, 128, 256};
+        const char* cn[5] = {"16", "32", "64", "128", "256"};
+        int ci = 4;
+        for (int k = 0; k < 5; ++k)
+            if (cprs[k] == prm.cells_per_row) ci = k;
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Steps per row");
+        ImGui::SameLine();
+        if (segmented("cpr", &ci, cn, 5, ImGui::GetContentRegionAvail().x)) prm.cells_per_row = cprs[ci];
+        tip("How finely each row is cut into time steps. 16 makes the canvas a 16-step sequencer (with "
+            "Tempo on, each row is one bar of 1/16 notes); 256 makes every pixel its own echo.");
+        int mode = prm.tempo_sync ? 1 : 0;
+        const char* sm[2] = {"Free time", "Tempo"};
+        if (segmented("sync", &mode, sm, 2, ImGui::GetContentRegionAvail().x)) prm.tempo_sync = mode == 1;
+        tip("Free time: set the gap between steps in milliseconds. Tempo: each step is a note value "
+            "at the song's tempo, so echoes land on the beat.");
+        if (prm.tempo_sync) tempo_row();
+        Row r;
+        if (!prm.tempo_sync) {
+            const float lo = 1000.0f / std::max(fs, 1.0f), hi = 100.0f;
+            float ms = prm.cell_samples * 1000.0f / std::max(fs, 1.0f);
+            r.next();
+            if (knob("Step gap", &ms, lo, hi, ms < 1.0f ? "%.2f ms" : "%.1f ms", kopt(lo, true)))
+                prm.cell_samples = std::clamp(ms * fs / 1000.0f, 1.0f, std::max(1.0f, 0.1f * fs));
+            tip("Time between steps. At the minimum the whole canvas plays as one dense burst (heard as "
+                "a tone or a noisy reverb); larger gaps spread it into separate echoes and rhythms.");
+        }
+        r.next();
+        knob("Max length", &prm.max_len_s, 0.05f, kMaxIrSamples / std::max(fs, 1.0f), "%.2f s", kopt(10.0f, true));
+        tip("Cuts the sound off after this long, so wide step gaps don't make it last minutes.");
+        if (prm.mapping == 3) {
+            r.next();
+            knob("Squash", &prm.son_gamma, 0.05f, 1.0f, "%.2f", kopt(0.35f));
+            tip("Evens out loud and quiet parts, like heavy compression. Lower = more even.");
+            r.next();
+            knob_int("Stretch", &prm.son_stretch, 1, 8, "%dx", kopt(4.0f));
+            tip("Slows the read-out down: longer and lower, like a sample played slower.");
+            r.next();
+            knob("Shift", &prm.son_carrier, 0.0f, 16000.0f, "%.0f Hz", kopt(5600.0f));
+            tip("Moves the whole texture up in frequency (ring-modulator style).");
+        }
+        const IrSpan sp = ir_span(prm, fs, host);
+        if (sp.kept + 0.5 < sp.full)
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "The canvas lasts %.2f s; the last %.2f s are cut.",
+                               sp.full / fs, (sp.full - sp.kept) / fs);
+        else
+            ImGui::TextDisabled("The canvas lasts %.2f s.", sp.full / fs);
+    }
+
+    // ---- overall shape
+    section("SHAPE");
+    {
+        Row r;
+        r.next();
+        knob("Decay", &prm.decay_s, 0.0f, 3.0f, prm.decay_s <= 0.0f ? "off" : "%.2f s", kopt(0.0f));
+        tip("Fades the sound out over time, like a more absorbent room. Off: late echoes stay as loud "
+            "as you painted them.");
+        r.next();
+        knob("Pre-delay", &prm.predelay_ms, 0.0f, 250.0f, "%.0f ms", kopt(0.0f));
+        tip("A gap before the effect starts, separating your dry note from the effect.");
+        r.next();
+        ImGui::BeginDisabled(prm.painted_only);
+        knob("Background", &prm.bg_level, 0.0f, 1.0f, "%.2f", kopt(1.0f));
+        ImGui::EndDisabled();
+        tip("Level of the background scan under your paint. 0: hear only what you painted.");
+    }
+    toggle_button("Paint only", &prm.painted_only);
+    tip("Hear and see only your own paint, as if the background were silent.");
+
+    // ---- brush
+    if (tool_ == 1) {
+        section("PENCIL");
+        Row r;
+        r.next();
+        knob("Level", &br.level_db, -80.0f, 0.0f, "%.0f dB", kopt(-20.0f));
+        tip("How loud each placed cell is, relative to the loudest point (0 dB). -6 dB is about half.");
+        return;
+    }
+    section(brush_mode_ == 1 ? "ERASER" : "BRUSH");
+    Row r;
+    r.next();
+    knob("Size", &br.radius, 0.5f, 40.0f, "%.1f", kopt(6.0f, true));
+    tip("Brush size in canvas cells (the canvas is 256 x 256).");
+    r.next();
+    knob("Strength", &br.strength, 0.01f, 1.0f, "%.2f", kopt(0.35f));
+    tip("How much one stroke lays down. Low values build up gently, like an airbrush.");
+    if (brush_mode_ == 0) {
+        r.next();
+        knob("Level", &br.level_db, -80.0f, 0.0f, "%.0f dB", kopt(-20.0f));
+        tip("How loud painted cells are, relative to the loudest point (0 dB).");
+    }
+    switch (br.type) {
+        case kSpatter:
+            r.next();
+            knob_int("Dots", &br.spatter_density, 1, 50, "%d", kopt(8.0f));
+            tip("Random dots per bit of stroke: more = denser texture.");
+            r.next();
+            knob("Jitter", &br.spatter_jitter_db, 0.0f, 30.0f, "%.0f dB", kopt(6.0f));
+            tip("Random loudness per dot, for a more natural, uneven texture.");
+            break;
+        case kFadeLine:
+            r.next();
+            knob("Fade/step", &br.fade_db, 0.0f, 12.0f, "%.1f dB", kopt(3.0f));
+            tip("Each step quieter by this much: drawn along a row, a classic echo train.");
+            break;
+        case kHarmonic:
+            r.next();
+            knob("Roll-off", &br.harm_rolloff, 0.0f, 3.0f, "%.2f", kopt(1.0f));
+            tip("How fast the overtones fade: 0 bright and buzzy, 1 like a sawtooth, 3 nearly pure.");
+            break;
+        case kComb:
+            r.next();
+            knob_int("Lines", &br.comb_count, 2, 16, "%d", kopt(4.0f));
+            tip("Parallel copies of the stroke.");
+            r.next();
+            knob("Spacing", &br.comb_spacing, 1.0f, 64.0f, "%.0f", kopt(8.0f, true));
+            tip("Distance between the copies, in cells.");
+            break;
+        default:
+            break;
+    }
+    toggle_button("Hard edge", &br.hard);
+    tip("Full level right to the edge of the brush. Off: a soft, feathered edge.");
+    ImGui::SameLine();
+    toggle_button("Diffuse", &br.random_phase);
+    tip("On: painted areas sound smooth and noisy, like a dense reverb. Off: clicky, buzzy or tonal.");
+    if (br.type == kHarmonic) {
+        ImGui::SameLine();
+        toggle_button("Odd only", &br.harm_odd);
+        tip("Only odd overtones: hollow, clarinet-like.");
+    }
+    if (br.type == kComb) {
+        ImGui::SameLine();
+        toggle_button("Side by side", &br.comb_columns);
+        tip("Copies side by side (later in time) instead of stacked.");
+    }
+    if (br.type == kChord) {
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::BeginCombo("##chord", chord_name(br.chord))) {
+            for (int c = 0; c < kChordPresets; ++c)
+                if (ImGui::Selectable(chord_name(c), br.chord == c)) br.chord = c;
+            ImGui::EndCombo();
+        }
+        tip("Which notes the brush paints together; the row you click is the root.");
+    }
+    if ((br.type == kHarmonic || br.type == kChord) && prm.mapping != 2)
+        hint("Harmonic and Chord brushes work with Tones; here they paint like Round.");
+    if (br.type == kStamp && !m_.has_stamp()) hint("No stamp picture yet: load one under Advanced > Layers and files.");
+}
+
+void Painter::draw_live_screen(float fs) {
+    Params& p = m_.prm;
+    const ImGuiStyle& st = ImGui::GetStyle();
+    MidiHost h;
+    midi_host(h);
+    const bool instant_ok = instant_block_ > 0;
+    const bool instant = instant_ok && p.live_instant;
+
+    // ---- status
+    int irfs = 48000;
+    const std::vector<float> snap = live_->snapshot(&irfs);
+    const int s = live_->status();
+    ImU32 sc = col::kDim;
+    const char* text = "Waiting for sidechain audio. Send a track to this plug-in's sidechain input and press play.";
+    if (mapper_.frozen()) {
+        sc = col::kAccent;
+        text = "Frozen: holding this sound. Press Freeze again to follow the sidechain.";
+    } else if (s == kc::LiveIr::kLoaded || s == kc::LiveIr::kBusy) {
+        sc = col::kGood;
+        text = "Following the sidechain";
+    } else if (s == kc::LiveIr::kSilentHold) {
+        sc = col::kWarn;
+        text = "Sidechain is quiet: keeping the last sound";
+    } else if (s == kc::LiveIr::kSilentMuted) {
+        sc = col::kWarn;
+        text = "Sidechain is quiet: effect muted";
+    } else if (!snap.empty()) {
+        sc = col::kGood;
+        text = "Following the sidechain";
+    }
+    {
+        const ImVec2 c = ImGui::GetCursorScreenPos();
+        const float lh = ImGui::GetTextLineHeight();
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(c.x + 6.0f, c.y + 0.5f * lh + 1.0f), 5.0f, sc);
+        ImGui::SetCursorScreenPos(ImVec2(c.x + 18.0f, c.y));
+        FontScope f(true);
+        ImGui::PushStyleColor(ImGuiCol_Text, sc);
+        ImGui::TextUnformatted(text);
+        ImGui::PopStyleColor();
+    }
+
+    // ---- display + sidechain meter
+    const float controls_h = ImGui::GetTextLineHeightWithSpacing() + 34.0f + knob_cell_height() +
+                             3.0f * st.ItemSpacing.y + 4.0f;
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float disp_h = std::max(90.0f, avail.y - controls_h);
+    const float meter_w = 18.0f;
+    const float plot_h = disp_h - ImGui::GetTextLineHeightWithSpacing();
+    ImGui::BeginGroup();
+    {
+        FontScope f(true, 0.85f);
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col::kLive), "THE SOUND USED AS THE ROOM");
+    }
+    if (!snap.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%.0f ms", 1000.0f * snap.size() / std::max(1, irfs));
+    }
+    envelope_plot(snap.data(), (int)snap.size(), ImVec2(avail.x - meter_w - st.ItemSpacing.x, plot_h), col::kLive,
+                  "Waiting for sidechain audio");
+    ImGui::EndGroup();
+    tip("The latest slice of the sidechain sound. Your main input is played through it, so it takes on "
+        "this sound's rhythm and tone. The newest sound is at the right.");
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    ImGui::TextDisabled("SC");
+    meter("sc", live_meter_ ? live_meter_() : 0.0f, ImVec2(meter_w, plot_h));
+    ImGui::EndGroup();
+    tip("Sidechain level. If this stays empty, no audio reaches the sidechain input.");
+
+    // ---- buttons
+    const ImVec2 bs(112.0f, 34.0f);
+    ImGui::BeginGroup();
+    ImGui::Dummy(ImVec2(0.0f, ImGui::GetTextLineHeight()));
+    if (instant_ok) {
+        FontScope f(true);
+        toggle_button("INSTANT", &p.live_instant, bs, col::kLive);
+        tip("Follows the sidechain within about 1 ms, so every hit is heard straight away: tight, "
+            "rhythmic cross-synthesis. Uses more CPU, growing with Length.");
+        ImGui::SameLine();
+    }
+    {
+        FontScope f(true);
+        bool fr = mapper_.frozen();
+        if (toggle_button("FREEZE", &fr, bs, col::kAccent)) mapper_.set_latch(fr, h);
+        tip("Hold the current sound as the room and stop following the sidechain. Press again to follow "
+            "it again.");
+        ImGui::SameLine();
+        if (ImGui::Button("GRAB", bs)) mapper_.grab_now(h);
+        tip("Take a fresh slice of the sidechain right now. While frozen, the new slice replaces the "
+            "frozen one.");
+    }
+    ImGui::EndGroup();
+    ImGui::SameLine(0.0f, 24.0f);
+    ImGui::BeginGroup();
+    ImGui::TextDisabled("When the sidechain is quiet");
+    int mute = p.live_mute ? 1 : 0;
+    const char* mn[2] = {"Keep last sound", "Mute effect"};
+    if (segmented("mute", &mute, mn, 2, 260.0f, col::kLive)) p.live_mute = mute == 1;
+    tip("Keep last sound: the effect keeps ringing with the last slice. Mute effect: the effect only "
+        "sounds while the sidechain plays, like a gate.");
+    ImGui::EndGroup();
+    if (live_sources_.size() > 1) {
+        ImGui::SameLine(0.0f, 24.0f);
+        ImGui::BeginGroup();
+        ImGui::TextDisabled("Sidechain from");
+        std::vector<const char*> names;
+        for (const std::string& n : live_sources_) names.push_back(n.c_str());
+        ImGui::SetNextItemWidth(220.0f);
+        ImGui::Combo("##source", &p.live_source, names.data(), (int)names.size());
+        tip("Where the second sound comes from: the plug-in's sidechain input, or the right channel of "
+            "the main input (main sound on the left).");
+        ImGui::EndGroup();
+    }
+
+    // ---- knobs
+    Row r;
+    r.next();
+    knob("Length", &p.live_window_ms, 10.0f, 1000.0f * kLiveMaxWindowS, "%.0f ms", kopt(500.0f, true, col::kLive));
+    tip("How long a slice of the sidechain is used, which is also how long the effect rings. Short "
+        "(10-50 ms): your sound takes on the sidechain's tone and stays tight. Long (0.5-2 s): "
+        "smeared, reverb-like washes.");
+    r.next();
+    knob("Smooth edges", &p.live_edge_ms, 0.0f, 50.0f, "%.1f ms", kopt(5.0f, false, col::kLive));
+    tip("Fades each slice in and out so it doesn't click. 0 = hard cut: punchier, may tick.");
+    r.next();
+    knob("Quiet below", &p.live_gate_db, -100.0f, -10.0f, "%.0f dB", kopt(-60.0f, false, col::kLive));
+    tip("Sidechain quieter than this counts as silence (see 'When the sidechain is quiet'). Raise it "
+        "to ignore hiss, hum or bleed.");
+    if (instant) {
+        static const int kEvery[4] = {2, 4, 8, 16};
+        int sel = 0;
+        for (int i = 0; i < 4; ++i)
+            if (p.live_instant_blocks >= kEvery[i]) sel = i;
+        ImGui::SameLine(0.0f, 16.0f);
+        const float ms_per = 1000.0f * instant_block_ / std::max(fs, 1.0f);
+        char lbl[4][24];
+        const char* ln[4];
+        for (int i = 0; i < 4; ++i) {
+            std::snprintf(lbl[i], sizeof lbl[i], "%.1f", kEvery[i] * ms_per);
+            ln[i] = lbl[i];
+        }
+        ImGui::BeginGroup();
+        ImGui::Dummy(ImVec2(0.0f, 6.0f));
+        ImGui::TextDisabled("New slice every (ms)");
+        if (segmented("every", &sel, ln, 4, 220.0f, col::kLive)) p.live_instant_blocks = kEvery[sel];
+        ImGui::EndGroup();
+        tip("How often Instant takes a new slice. Faster follows more tightly; slower is smoother and "
+            "uses about half the CPU at the third setting. Slow it down if you hear a buzz or 'zipper'.");
+    } else {
+        r.next();
+        knob("Update", &p.live_update_ms, 10.0f, 2000.0f, "%.0f ms", kopt(30.0f, true, col::kLive));
+        tip("How often a new slice is taken. Short: follows closely. Long: changes in steps, holding "
+            "each sound for a while.");
+        r.next();
+        knob("Crossfade", &p.live_fade_ms, 3.0f, 1000.0f, "%.0f ms", kopt(15.0f, true, col::kLive));
+        tip("How long the change from one slice to the next takes. Long: smooth morphing.");
+    }
 }
 
 void Painter::draw_canvas(float fs, float side) {
@@ -1342,8 +1948,13 @@ void Painter::draw_presets_panel() {
     ImGui::TextWrapped("%s", lib[factory_sel_].description);
     ImGui::PopStyleColor();
 
-    // ---- user presets (files)
     ImGui::SeparatorText("My presets");
+    draw_user_presets();
+    ImGui::SeparatorText("Share as text");
+    draw_share_text();
+}
+
+void Painter::draw_user_presets() {
     if (!presets_listed_) {
         preset_folder_ = preset_folder();
         user_presets_ = list_presets(preset_folder_);
@@ -1403,9 +2014,10 @@ void Painter::draw_presets_panel() {
     if (ImGui::SmallButton("Refresh")) presets_listed_ = false;
     tip("Read the preset folder again, e.g. after copying preset files into it by hand.");
     ImGui::TextDisabled("Folder: %s", preset_folder_.c_str());
+}
 
-    // ---- text (share by pasting)
-    ImGui::SeparatorText("Share as text");
+void Painter::draw_share_text() {
+    std::string err;
     if (ImGui::Button("Copy preset as text")) {
         const std::string t = preset_to_text(m_, text_include_bg_, &last_text_info_);
         ImGui::SetClipboardText(t.c_str());

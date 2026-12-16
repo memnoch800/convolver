@@ -1,12 +1,15 @@
 #include "kc_editor.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <string>
 
 #include "kc_plugin.h"
 #include "pluginterfaces/base/keycodes.h"
 #include "imgui.h"
 #include "../desktop/shared/style.h"
+#include "../desktop/shared/widgets.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -111,6 +114,7 @@ tresult PLUGIN_API KspaceEditor::attached(void* parent, FIDString type) {
     imgui_ = ImGui::CreateContext();
     ImGui::SetCurrentContext(imgui_);
     ImGui::GetIO().IniFilename = nullptr;
+    kcui::load_fonts();
     kcui::apply_style();
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplOpenGL3_Init("#version 130");
@@ -228,42 +232,92 @@ void KspaceEditor::draw() {
     kcui::Painter& painter = plugin_->painter();
     const float fs = plugin_->sample_rate();
     painter.handle_shortcuts();
-    painter.draw_main(fs, [&] {
-        if (!ImGui::CollapsingHeader("Output", ImGuiTreeNodeFlags_DefaultOpen)) return;
-        const float lw = ImGui::CalcItemWidth();
-        ImGui::Text("%.0f Hz, latency 0 samples (zero-latency convolver)", fs);
-        ImGui::ProgressBar(std::min(1.0f, plugin_->meter_in()), ImVec2(lw, 0), "");
+    painter.draw_main(fs, nullptr, [&] {
+        using namespace kcui;
+        const float kh = knob_cell_height();
+        const float lh = ImGui::GetTextLineHeightWithSpacing();
+        const float row_y = ImGui::GetCursorPosY();
+        // ---- meters
+        auto vmeter = [&](const char* name, float v) {
+            ImGui::BeginGroup();
+            ImGui::TextDisabled("%s", name);
+            meter(name, v, ImVec2(14.0f, kh - lh));
+            ImGui::EndGroup();
+        };
+        vmeter("IN", plugin_->meter_in());
+        kcui::tip("Input level (your guitar, bass or track). Green is healthy; red means it is very hot.");
         ImGui::SameLine();
-        ImGui::TextUnformatted("in");
-        ImGui::ProgressBar(std::min(1.0f, plugin_->meter_out()), ImVec2(lw, 0), "");
-        ImGui::SameLine();
-        ImGui::TextUnformatted("out");
-        // Each slider is a host parameter: begin/perform/endEdit for automation.
-        struct P { ParamID id; const char* label; float lo, hi; const char* help; };
-        const P ps[] = {
-            {kWet, "Wet", 0.0f, 2.0f,
-             "Level of the processed sound (the effect). 1 = normal, up to 2 for extra level. Can be "
-             "automated from the DAW."},
-            {kDry, "Dry", 0.0f, 1.0f,
-             "Level of the original, unprocessed sound mixed in. 0 = effect only, the usual choice on a "
-             "send / aux track; raise it on an insert to blend, like a reverb's mix knob."},
-            {kOut, "Output gain", 0.0f, 2.0f,
-             "Final volume after wet and dry are mixed. Watch the 'out' meter."}};
-        for (const P& p : ps) {
-            float v = (float)plugin_->param_plain(p.id);
-            const bool changed = ImGui::SliderFloat(p.label, &v, p.lo, p.hi, "%.2f");
-            if (ImGui::IsItemActivated()) plugin_->edit_param(p.id, v, 0);
-            if (changed) plugin_->edit_param(p.id, v, 1);
-            if (ImGui::IsItemDeactivated()) plugin_->edit_param(p.id, v, 2);
-            kcui::tip("%s", p.help);
-        }
+        vmeter("OUT", plugin_->meter_out());
+        kcui::tip("Output level after the effect. Keep it out of the red; turn Output down if needed.");
+        ImGui::SameLine(0.0f, 22.0f);
+        // ---- mix knobs: each is a host parameter (begin / perform / end edits for automation).
+        auto host_knob = [&](ParamID id, const char* label, float shown, float lo, float hi, const char* fmt,
+                             float def, auto to_plain, const char* help) {
+            KnobOpt o;
+            o.def = def;
+            o.width = 80.0f;
+            float v = shown;
+            const bool changed = knob(label, &v, lo, hi, fmt, o);
+            if (ImGui::IsItemActivated()) plugin_->edit_param(id, to_plain(v), 0);
+            if (changed) {
+                if (!ImGui::IsItemActive()) plugin_->edit_param(id, to_plain(v), 0);  // wheel / reset
+                plugin_->edit_param(id, to_plain(v), 1);
+                if (!ImGui::IsItemActive()) plugin_->edit_param(id, to_plain(v), 2);
+            }
+            if (ImGui::IsItemDeactivated()) plugin_->edit_param(id, to_plain(v), 2);
+            kcui::tip("%s", help);
+            ImGui::SameLine();
+        };
+        const auto pct = [](float x) { return (double)x / 100.0; };
+        host_knob(kDry, "Dry", 100.0f * (float)plugin_->param_plain(kDry), 0.0f, 100.0f, "%.0f%%", 0.0f, pct,
+                  "Your original, unprocessed sound mixed in. 0% = effect only (the usual choice on a send / "
+                  "aux track); raise it on an insert to blend, like a reverb's mix knob.");
+        host_knob(kWet, "Effect", 100.0f * (float)plugin_->param_plain(kWet), 0.0f, 200.0f, "%.0f%%", 100.0f, pct,
+                  "Level of the effect. 100% is normal, up to 200% for extra level.");
+        const float out = (float)plugin_->param_plain(kOut);
+        const float out_db = out > 0.001f ? 20.0f * std::log10(out) : -60.0f;
+        host_knob(kOut, "Output", std::max(-60.0f, out_db), -60.0f, 6.0f, out_db <= -59.9f ? "off" : "%.1f dB",
+                  20.0f * std::log10(0.7f),
+                  [](float db) { return db <= -59.9f ? 0.0 : std::min(2.0, std::pow(10.0, db / 20.0)); },
+                  "Final volume after the dry sound and the effect are mixed. Watch the OUT meter.");
+        // ---- bypass
+        ImGui::SameLine(0.0f, 14.0f);
+        ImGui::BeginGroup();
+        ImGui::Dummy(ImVec2(0.0f, 0.5f * (kh - 34.0f) - 2.0f));
         bool byp = plugin_->param_plain(kBypass) >= 0.5;
-        if (ImGui::Checkbox("Bypass", &byp)) {
-            plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 0);
-            plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 1);
-            plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 2);
+        {
+            FontScope f(true);
+            if (toggle_button("BYPASS", &byp, ImVec2(100.0f, 34.0f), col::kHot)) {
+                plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 0);
+                plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 1);
+                plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 2);
+            }
         }
-        kcui::tip("Pass the input straight through, unprocessed, for a quick before/after comparison.");
+        kcui::tip("Pass your sound straight through, unprocessed, for a quick before / after comparison.");
+        ImGui::EndGroup();
+        // ---- name and engine info, right-aligned
+        const char* title = "K-SPACE CONVOLVER";
+        char info[96];
+        std::snprintf(info, sizeof info, "%.1f kHz  \xc2\xb7  zero latency", fs / 1000.0f);
+        float tw;
+        {
+            FontScope f(true, 1.15f);
+            tw = ImGui::CalcTextSize(title).x;
+        }
+        const float iw = ImGui::CalcTextSize(info).x;
+        const float right = ImGui::GetWindowContentRegionMax().x;
+        ImGui::SameLine();
+        const float x = std::max(ImGui::GetCursorPosX() + 20.0f, right - std::max(tw, iw));
+        ImGui::SetCursorPos(ImVec2(x, row_y + 0.5f * kh - lh));
+        ImGui::BeginGroup();
+        {
+            FontScope f(true, 1.15f);
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col::kAccent), "%s", title);
+        }
+        ImGui::TextDisabled("%s", info);
+        ImGui::EndGroup();
+        kcui::tip("No added delay: the effect is computed so that nothing you play is late, which "
+                  "matters when you monitor through it live.");
     });
 }
 

@@ -77,6 +77,8 @@ struct Canvas {
     // carrying it: -1 other (file, image), 0 empty, 1 phantom, 100 + k
     // factory preset k. Not saved in the state blob.
     int bg_tag = -1;
+    // Random phantom: kBgTagRandom - seed (seed < 2^30).
+    static constexpr int kBgTagRandom = -1000;
 };
 
 // Combined grid S = b * background + paint.
@@ -191,6 +193,8 @@ public:
     float fs = 48000.0f, host_bpm = 0.0f;
 
     void load_phantom();                         // into the background
+    // A random phantom (kc::random_phantom_kspace) into the background.
+    void load_random_phantom(unsigned seed);
     void set_background(const std::vector<float>& re, const std::vector<float>& im);
     void clear_paint();
     void clear_background();

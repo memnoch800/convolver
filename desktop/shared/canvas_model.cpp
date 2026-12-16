@@ -193,6 +193,20 @@ void CanvasModel::load_phantom() {
     touch();
 }
 
+void CanvasModel::load_random_phantom(unsigned seed) {
+    seed &= 0x3fffffffu;
+    cv.bg.zero();
+    kc::KGrid g;
+    g.nx = NX;
+    g.ny = NY;
+    g.re = cv.bg.re.data();
+    g.im = cv.bg.im.data();
+    kc::random_phantom_kspace(g, seed);
+    cv.set_peak();
+    cv.bg_tag = Canvas::kBgTagRandom - (int)seed;
+    touch();
+}
+
 void CanvasModel::set_background(const std::vector<float>& re, const std::vector<float>& im) {
     cv.bg.re = re;
     cv.bg.im = im;

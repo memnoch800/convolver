@@ -109,7 +109,10 @@ The ready-built Windows binaries are in the repository under
 
 ### Presets and the library
 
-The **Presets** section (top of the right panel) has three parts:
+The preset bar at the top left of the window loads library presets
+directly (arrows step through them; *My presets* holds your own). With
+*Advanced* on, the **Presets** section at the top of the side panel has
+three parts:
 
 - **Library**: ready-made canvases that behave like familiar effects. Pick
   one and press *Load from library* (one undo step; live and MIDI
@@ -276,7 +279,10 @@ Normal mode keeps the cheap staged convolver and the crossfade settings.
 
 Real scanner data: `python tools/fetch_knee.py` downloads a fully sampled
 knee scan (mridata.org, via mikgroup/espirit-python) into `data/`. The app
-starts with a synthetic Shepp-Logan phantom, which needs no download.
+and plug-in start with a randomly generated phantom ("Random scan #N", a
+head outline with 5-12 random features; *New scan* rolls another), which
+needs no download. The seed is saved with presets and projects, so a
+random scan you like comes back exactly.
 
 ## VST3 plugin (Windows)
 
@@ -284,10 +290,15 @@ starts with a synthetic Shepp-Logan phantom, which needs no download.
    `C:\Program Files\Common Files\VST3\`.
 2. In Reaper: Options → Preferences → Plug-ins → VST → **Re-scan**, then add
    *K-space Convolver* to a track's FX chain.
-3. The window is the same painter as the app and can be resized freely:
-   the two views stay square, the impulse-response plot takes the rest of
-   the height and the right panel scales between 300 and 420 px. **Wet**,
-   **Dry**, **Output** and **Bypass** are host parameters, so they
+3. The window has two screens, picked at the top: **Painted canvas**
+   (paint the picture that becomes the echo or reverb, with the main
+   settings as knobs beside it) and **Live sidechain** (another track
+   becomes the room: Instant, Freeze and Grab buttons, plus a few knobs).
+   **Advanced** opens a side panel with every technical setting. Knobs
+   drag up and down (Shift for fine steps), take the mouse wheel and reset
+   on double-click. The window resizes freely down to 900 x 600. The
+   bottom strip holds the in/out meters and **Dry**, **Effect** (wet),
+   **Output** and **Bypass**, which are host parameters, so they
    automate; the canvas (both layers) and mapping settings are saved with
    the project (state version 6; projects saved since v0.2 still load).
 4. Ctrl+Z / Ctrl+Y work even when the host keeps the keyboard (the plugin

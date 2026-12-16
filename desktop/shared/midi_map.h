@@ -191,6 +191,16 @@ public:
     int preset_index = -1;  // last library preset loaded by MIDI
     bool frozen() const { return freeze_on_; }
     bool tie() const { return tie_holds_ > 0; }
+    // On-screen Freeze / Grab buttons: the same latch as a "Grab + latch
+    // freeze" control (held MIDI grabs keep the freeze on as well).
+    void set_latch(bool on, const MidiHost& h) {
+        latch = on;
+        update_freeze(h);
+    }
+    void grab_now(const MidiHost& h) {
+        cur_ = MidiMsg();
+        grab(h);
+    }
 
 private:
     // Grab the live sound, at the current message's stamp if it has one.

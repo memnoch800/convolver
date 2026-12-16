@@ -1,5 +1,7 @@
+#include <cstdint>
 #include "kspace_ir.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace kc {
@@ -498,14 +500,10 @@ void KspaceImage::forward(const float* img, KGrid& g) {
 // Shepp-Logan: sum of ellipses. The analytic Fourier transform of a
 // uniform ellipse is used, so the k-space is exact (no image-domain
 // aliasing from an FFT of a rasterised phantom).
-void shepp_logan_kspace(KGrid& g, Arena&) {
-    // intensity, a, b, x0, y0, phi(deg) -- modified Shepp-Logan (Toft)
-    static const double E[10][6] = {
-        {1.0, 0.69, 0.92, 0.0, 0.0, 0},       {-0.8, 0.6624, 0.874, 0.0, -0.0184, 0},
-        {-0.2, 0.11, 0.31, 0.22, 0.0, -18},   {-0.2, 0.16, 0.41, -0.22, 0.0, 18},
-        {0.1, 0.21, 0.25, 0.0, 0.35, 0},      {0.1, 0.046, 0.046, 0.0, 0.1, 0},
-        {0.1, 0.046, 0.046, 0.0, -0.1, 0},    {0.1, 0.046, 0.023, -0.08, -0.605, 0},
-        {0.1, 0.023, 0.023, 0.0, -0.606, 0},  {0.1, 0.023, 0.046, 0.06, -0.605, 0}};
+namespace {
+
+// Sum of ellipses e[k] = {intensity, a, b, x0, y0, phi (deg)}: analytic k-space.
+void ellipses_kspace(KGrid& g, const double (*E)[6], int count) {
     const int nx = g.nx, ny = g.ny;
     // Field of view spans [-1, 1] in x and y; k in cycles per unit length.
     for (int ky = 0; ky < ny; ++ky) {
@@ -513,7 +511,8 @@ void shepp_logan_kspace(KGrid& g, Arena&) {
             const double u = (kx - nx / 2) / 2.0;  // cycles per unit (FOV = 2)
             const double v = (ky - ny / 2) / 2.0;
             double sr = 0.0, si = 0.0;
-            for (const auto& e : E) {
+            for (int k = 0; k < count; ++k) {
+                const double* e = E[k];
                 const double A = e[0], a = e[1], b = e[2], x0 = e[3], y0 = e[4];
                 const double ph = e[5] * kPi / 180.0;
                 const double ur = u * std::cos(ph) + v * std::sin(ph);
@@ -538,6 +537,67 @@ void shepp_logan_kspace(KGrid& g, Arena&) {
             g.i(kx, ky) = (float)(si * scale);
         }
     }
+}
+
+}  // namespace
+
+void shepp_logan_kspace(KGrid& g, Arena&) {
+    // intensity, a, b, x0, y0, phi(deg) -- modified Shepp-Logan (Toft)
+    static const double E[10][6] = {
+        {1.0, 0.69, 0.92, 0.0, 0.0, 0},       {-0.8, 0.6624, 0.874, 0.0, -0.0184, 0},
+        {-0.2, 0.11, 0.31, 0.22, 0.0, -18},   {-0.2, 0.16, 0.41, -0.22, 0.0, 18},
+        {0.1, 0.21, 0.25, 0.0, 0.35, 0},      {0.1, 0.046, 0.046, 0.0, 0.1, 0},
+        {0.1, 0.046, 0.046, 0.0, -0.1, 0},    {0.1, 0.046, 0.023, -0.08, -0.605, 0},
+        {0.1, 0.023, 0.023, 0.0, -0.606, 0},  {0.1, 0.023, 0.046, 0.06, -0.605, 0}};
+    ellipses_kspace(g, E, 10);
+}
+
+void random_phantom_kspace(KGrid& g, unsigned seed) {
+    // Small portable generator (same numbers on every platform and compiler).
+    std::uint64_t st = 0x9E3779B97F4A7C15ull ^ seed;
+    auto next = [&]() {
+        st += 0x9E3779B97F4A7C15ull;
+        std::uint64_t z = st;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return (double)((z ^ (z >> 31)) >> 11) * (1.0 / 9007199254740992.0);  // [0, 1)
+    };
+    auto uni = [&](double lo, double hi) { return lo + (hi - lo) * next(); };
+    double E[32][6];
+    int n = 0;
+    // Head and skull.
+    const double ha = uni(0.55, 0.76), hb = uni(0.74, 0.93), hphi = uni(-12.0, 12.0);
+    const double hx = uni(-0.04, 0.04), hy = uni(-0.04, 0.04), skull = uni(0.03, 0.07);
+    const double e0[6] = {1.0, ha, hb, hx, hy, hphi};
+    const double e1[6] = {-uni(0.7, 0.85), ha - skull, hb - skull * 1.3, hx, hy - 0.5 * skull, hphi};
+    for (int k = 0; k < 6; ++k) {
+        E[n][k] = e0[k];
+        E[n + 1][k] = e1[k];
+    }
+    n += 2;
+    // Features inside: small ones more often; some mirrored left / right.
+    const int features = 5 + (int)(next() * 8.0);
+    for (int f = 0; f < features && n < 31; ++f) {
+        const double s = next();
+        const double a = 0.02 + 0.30 * s * s, b = a * uni(0.4, 2.2);
+        double x0, y0;
+        do {  // centre well inside the skull
+            x0 = uni(-1.0, 1.0);
+            y0 = uni(-1.0, 1.0);
+        } while ((x0 * x0) / (ha * ha * 0.55) + (y0 * y0) / (hb * hb * 0.55) > 1.0);
+        double A = uni(-0.3, 0.35);
+        if (std::fabs(A) < 0.06) A = A < 0 ? -0.06 : 0.06;
+        const double phi = uni(-90.0, 90.0);
+        const double e[6] = {A, a, std::min(b, 0.5), hx + x0, hy + y0, hphi + phi};
+        for (int k = 0; k < 6; ++k) E[n][k] = e[k];
+        ++n;
+        if (next() < 0.45 && std::fabs(x0) > 0.05) {  // a mirrored twin
+            const double m[6] = {A, a, std::min(b, 0.5), hx - x0, hy + y0, hphi - phi};
+            for (int k = 0; k < 6; ++k) E[n][k] = m[k];
+            ++n;
+        }
+    }
+    ellipses_kspace(g, E, n);
 }
 
 }  // namespace kc
