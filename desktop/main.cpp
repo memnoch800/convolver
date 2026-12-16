@@ -160,8 +160,11 @@ int main() {
             if (ImGui::CollapsingHeader("Audio", ImGuiTreeNodeFlags_DefaultOpen)) {
                 int src = ecfg.use_file ? 1 : 0;
                 ImGui::RadioButton("Interface input", &src, 0);
+                kcui::tip("Process live sound from your audio interface: a mic, an instrument, or another program "
+                          "routed in.");
                 ImGui::SameLine();
                 ImGui::RadioButton("File input", &src, 1);
+                kcui::tip("Process an audio file instead of live input; handy for trying settings on a mix or a loop.");
                 ecfg.use_file = src == 1;
                 auto combo = [](const char* label, int& idx, const std::vector<DeviceEntry>& v) {
                     const char* cur = idx < 0 || idx >= (int)v.size() ? "System default" : v[idx].name.c_str();
@@ -174,39 +177,52 @@ int main() {
                 };
                 if (!ecfg.use_file) {
                     combo("Input device", ecfg.capture_index, eng.capture_devices());
+                    kcui::tip("The audio interface or device to record from.");
                     const char* chs[] = {"Average all", "1", "2", "3", "4", "5", "6", "7", "8"};
                     int ch = ecfg.input_channel + 1;
                     ImGui::Combo("Input channel", &ch, chs, 9);
+                    kcui::tip("Which input of the interface to process. 'Average all' mixes every input to mono.");
                     ecfg.input_channel = ch - 1;
                 } else {
                 }
                 if (ecfg.use_file || (ecfg.live && ecfg.side_source == 1)) {
                     ImGui::InputText("Audio file", file_in, sizeof file_in);
+                    kcui::tip("Path to a .wav, .mp3 or .flac file: the main input in File mode, or the second sound "
+                              "for live mode. You can also drop a file onto the window.");
                     ImGui::TextDisabled(ecfg.use_file ? "(or drop a .wav / .mp3 / .flac on the window)"
                                                       : "(sidechain for live mode; or drop a file)");
                 }
                 if (ecfg.live && ecfg.side_source == 0) {
                     const char* chs[] = {"1", "2", "3", "4", "5", "6", "7", "8"};
                     ImGui::Combo("Sidechain channel", &ecfg.side_channel, chs, 8);
-                    ImGui::SetItemTooltip("Capture channel used as the live impulse response.");
+                    kcui::tip("Which input of the interface carries the second sound for live mode, e.g. plug a mic "
+                              "into input 2 and choose 2.");
                 }
                 combo("Output device", ecfg.playback_index, eng.playback_devices());
+                kcui::tip("Where the processed sound plays: speakers, headphones or interface outputs.");
                 const char* bs[] = {"64", "128", "256", "512"};
                 ImGui::Combo("Device period", &block_idx, bs, 4);
-                ImGui::SetItemTooltip("Samples per audio callback: the only latency (the convolver adds none). "
-                                      "Smaller = lower latency, more risk of dropouts.");
+                kcui::tip("How many samples the audio device handles at a time. This is the only delay the app "
+                          "adds (the convolver adds none): 64 = 1.3 ms, 128 = 2.7 ms, 256 = 5.3 ms at 48 kHz. Smaller "
+                          "feels more immediate when playing live, but crackles and dropouts are more likely on a busy "
+                          "computer.");
                 ImGui::Checkbox("WASAPI exclusive mode (lower latency)", &ecfg.exclusive);
+                kcui::tip("Take over the audio device and bypass the Windows mixer: lower, steadier delay, but other "
+                          "programs can't play through that device while this runs.");
                 if (ImGui::Button(eng.running() ? "Restart audio" : "Start audio")) restart_audio();
+                kcui::tip("Start audio with the settings above; Restart applies changed devices or period.");
                 ImGui::SameLine();
                 if (ImGui::Button("Stop")) {
                     std::lock_guard<std::mutex> l(eng_mu);
                     eng.stop();
                 }
+                kcui::tip("Stop audio processing.");
                 ImGui::SameLine();
                 if (ImGui::Button("Rescan devices")) {
                     eng.refresh_devices();
                     midi_devs = MidiIn::devices();
                 }
+                kcui::tip("Look again for audio and MIDI devices, e.g. after plugging something in.");
                 if (MidiIn::supported()) {
                     const char* cur = midi_idx < 0 ? "None" : midi_devs[midi_idx].c_str();
                     if (ImGui::BeginCombo("MIDI input", cur)) {
@@ -215,7 +231,8 @@ int main() {
                             if (ImGui::Selectable(midi_devs[i].c_str(), midi_idx == i)) open_midi(i);
                         ImGui::EndCombo();
                     }
-                    ImGui::SetItemTooltip("For MIDI control (any instrument). Transport: MIDI Start / Stop.");
+                    kcui::tip("The MIDI keyboard or controller that drives MIDI control (see the MIDI control panel). "
+                              "Its Start / Stop messages act as the transport.");
                 } else {
                     ImGui::TextDisabled("MIDI input: Windows only in this build");
                 }
@@ -226,10 +243,10 @@ int main() {
                     ImGui::BeginDisabled(!can);
                     if (ImGui::Button("Measure latency (loopback)")) eng.start_measure();
                     ImGui::EndDisabled();
-                    ImGui::SetItemTooltip("Sends 8 clicks to the output and listens on the input. Connect an output "
-                                          "to the input with a cable (or hold a mic to the speaker), turn monitoring "
-                                          "and speakers down first. Gives the full round trip: converters, driver "
-                                          "buffers and this app. Needs interface input, not file input.");
+                    kcui::tip("Sends 8 clicks to the output and listens on the input. Connect an output "
+                              "to the input with a cable (or hold a mic to the speaker), turn monitoring "
+                              "and speakers down first. Gives the full round trip: converters, driver "
+                              "buffers and this app. Needs interface input, not file input.");
                     const std::string mt = eng.measure_text();
                     if (!mt.empty()) {
                         ImGui::SameLine();
@@ -245,14 +262,21 @@ int main() {
                 ImGui::TextUnformatted("out");
                 float v = eng.in_gain.load();
                 if (ImGui::SliderFloat("Input gain", &v, 0.0f, 8.0f, "%.2f")) eng.in_gain = v;
+                kcui::tip("Level going into the effect. 1 = unchanged, 2 = twice as loud. Watch the 'in' meter "
+                          "and keep it out of the very end.");
                 v = eng.wet.load();
                 if (ImGui::SliderFloat("Wet", &v, 0.0f, 2.0f, "%.2f")) eng.wet = v;
+                kcui::tip("Level of the processed sound (the effect). 1 = normal, up to 2 for extra level.");
                 v = eng.dry.load();
                 if (ImGui::SliderFloat("Dry", &v, 0.0f, 1.0f, "%.2f")) eng.dry = v;
+                kcui::tip("Level of the original, unprocessed sound mixed in. 0 = effect only; raise it to blend, "
+                          "like the mix knob on a reverb.");
                 v = eng.out_gain.load();
                 if (ImGui::SliderFloat("Output gain", &v, 0.0f, 2.0f, "%.2f")) eng.out_gain = v;
+                kcui::tip("Final volume after wet and dry are mixed. Watch the 'out' meter.");
                 bool b = eng.bypass.load();
                 if (ImGui::Checkbox("Bypass", &b)) eng.bypass = b;
+                kcui::tip("Pass the input straight through, unprocessed, for a quick before/after comparison.");
             }
         });
 

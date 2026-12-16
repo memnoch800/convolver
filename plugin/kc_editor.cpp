@@ -239,14 +239,23 @@ void KspaceEditor::draw() {
         ImGui::SameLine();
         ImGui::TextUnformatted("out");
         // Each slider is a host parameter: begin/perform/endEdit for automation.
-        struct P { ParamID id; const char* label; float lo, hi; };
-        const P ps[] = {{kWet, "Wet", 0.0f, 2.0f}, {kDry, "Dry", 0.0f, 1.0f}, {kOut, "Output gain", 0.0f, 2.0f}};
+        struct P { ParamID id; const char* label; float lo, hi; const char* help; };
+        const P ps[] = {
+            {kWet, "Wet", 0.0f, 2.0f,
+             "Level of the processed sound (the effect). 1 = normal, up to 2 for extra level. Can be "
+             "automated from the DAW."},
+            {kDry, "Dry", 0.0f, 1.0f,
+             "Level of the original, unprocessed sound mixed in. 0 = effect only, the usual choice on a "
+             "send / aux track; raise it on an insert to blend, like a reverb's mix knob."},
+            {kOut, "Output gain", 0.0f, 2.0f,
+             "Final volume after wet and dry are mixed. Watch the 'out' meter."}};
         for (const P& p : ps) {
             float v = (float)plugin_->param_plain(p.id);
             const bool changed = ImGui::SliderFloat(p.label, &v, p.lo, p.hi, "%.2f");
             if (ImGui::IsItemActivated()) plugin_->edit_param(p.id, v, 0);
             if (changed) plugin_->edit_param(p.id, v, 1);
             if (ImGui::IsItemDeactivated()) plugin_->edit_param(p.id, v, 2);
+            kcui::tip("%s", p.help);
         }
         bool byp = plugin_->param_plain(kBypass) >= 0.5;
         if (ImGui::Checkbox("Bypass", &byp)) {
@@ -254,6 +263,7 @@ void KspaceEditor::draw() {
             plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 1);
             plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 2);
         }
+        kcui::tip("Pass the input straight through, unprocessed, for a quick before/after comparison.");
     });
 }
 
