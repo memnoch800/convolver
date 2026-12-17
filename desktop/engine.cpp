@@ -100,8 +100,12 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     // The convolver's block is fixed (64): it sets only CPU cost, never
     // latency; the device period alone sets the latency.
     const int maxWin = (int)std::ceil(c.max_live_window_s * dev_.sampleRate);
+    kc::FxRack::Config rc;
+    rc.fs = (float)dev_.sampleRate;
+    rc.block = kConvBlock;
+    rc.max_frame = rack_max_frame_ = (int)std::ceil(2.0 * dev_.sampleRate);
     std::size_t bytes = kc::ZlConvolver::bytes_needed(kConvBlock, c.max_ir_samples, kMaxStage) + kc::LiveIr::bytes_needed(maxWin) +
-                        (1 << 20);
+                        kc::FxRack::bytes_needed(rc) + (1 << 20);
     mem_.assign(bytes, 0);
     arena_.reset(mem_.data(), mem_.size());
     const int fade_blocks = (int)std::lround(0.05 * dev_.sampleRate / kConvBlock);
@@ -115,6 +119,11 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
         stop();
         return false;
     }
+    if (!rack_.init(arena_, rc, &Engine::rack_main, this)) {
+        error_ = "out of memory for the effects rack";
+        stop();
+        return false;
+    }
     if (!initial_ir.empty()) {
         sw_.try_load(initial_ir.data(), (int)initial_ir.size());
         // Complete the first fade now (no audio is running yet).
@@ -124,6 +133,10 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     }
     xbuf_.assign(kChunk, 0.0f);
     ybuf_.assign(kChunk, 0.0f);
+    sbuf_.assign(kChunk, 0.0f);
+    ddl_.assign(8192, 0.0f);
+    self_.assign(1024, 0.0f);
+    dd_w_ = self_w_ = 0;
     dec_buf_.assign(8192, 0.0f);
     xruns.store(0);
 
@@ -246,6 +259,10 @@ void Engine::callback(ma_device* d, void* out, const void* in, ma_uint32 frames)
 
 // In chunks of up to kChunk frames: gather the mono input, convolve it with
 // no added latency, mix and write the output.
+void Engine::rack_main(void* ctx, const float* in, float* out, int n, int) {
+    static_cast<Engine*>(ctx)->sw_.process(in, out, n);
+}
+
 void Engine::process(float* out, const float* in, ma_uint32 frames) {
     kc::ScopedFlushDenormals ftz;  // no denormal slowdowns in reverb tails
     const float ig = in_gain.load(std::memory_order_relaxed);
@@ -277,18 +294,23 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
     const bool side_cap = cfg_.side_source == 0 && in && cfg_.side_channel >= 0 &&
                           cfg_.side_channel < cap_channels_;
     const bool side_file = cfg_.side_source == 1 && file;
+    const bool side_self = cfg_.side_source == 2;
     float spk = 0.0f;
+    const int smask = (int)self_.size() - 1, dmask = (int)ddl_.size() - 1;
 
     for (ma_uint32 f0 = 0; f0 < frames; f0 += kChunk) {
         const int n = (int)(frames - f0 < (ma_uint32)kChunk ? frames - f0 : (ma_uint32)kChunk);
         for (int j = 0; j < n; ++j) {
             const ma_uint32 f = f0 + (ma_uint32)j;
-            if (side_cap || side_file) {
-                const float sx = side_file ? (f < dec_buf_.size() ? file[f] : 0.0f)
-                                           : in[(std::size_t)f * cap_channels_ + cfg_.side_channel];
+            float sx = 0.0f;
+            if (side_cap || side_file || side_self) {
+                sx = side_self   ? self_[(std::size_t)((self_w_ + j - kChunk) & smask)]
+                     : side_file ? (f < dec_buf_.size() ? file[f] : 0.0f)
+                                 : in[(std::size_t)f * cap_channels_ + cfg_.side_channel];
                 spk = std::fmax(spk, std::fabs(sx));
                 live_.push1(sx);
             }
+            sbuf_[j] = sx;
             float x = 0.0f;
             if (file && cfg_.use_file) {
                 x = f < dec_buf_.size() ? file[f] : 0.0f;
@@ -305,16 +327,24 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
             ipk = std::fmax(ipk, std::fabs(x));
             xbuf_[j] = x;
         }
-        sw_.process(xbuf_.data(), ybuf_.data(), n);
+        rack_.process(xbuf_.data(), (side_cap || side_file || side_self) ? sbuf_.data() : nullptr, ybuf_.data(), n);
+        const int lat = std::min(rack_.latency(), dmask);
+        for (int j = 0; j < n; ++j) {
+            self_[(std::size_t)((self_w_ + j) & smask)] = ybuf_[j];
+            ddl_[(std::size_t)((dd_w_ + j) & dmask)] = xbuf_[j];
+        }
         const bool meas = meas_state_.load(std::memory_order_acquire) == 1 && in && cap_channels_ > 0 && !cfg_.use_file;
         for (int j = 0; j < n; ++j) {
-            float y = og * (byp ? xbuf_[j] : (wg * ybuf_[j] + dg * xbuf_[j]));
+            const float dry_x = ddl_[(std::size_t)((dd_w_ + j - lat) & dmask)];  // matches the rack's latency
+            float y = og * (byp ? xbuf_[j] : (wg * ybuf_[j] + dg * dry_x));
             if (meas) measure_frame(xbuf_[j], y);
             if (y > 1.0f) y = 1.0f;
             if (y < -1.0f) y = -1.0f;
             opk = std::fmax(opk, std::fabs(y));
             for (int c = 0; c < play_channels_; ++c) out[(std::size_t)(f0 + j) * play_channels_ + c] = y;
         }
+        self_w_ = (self_w_ + n) & smask;
+        dd_w_ = (dd_w_ + n) & dmask;
     }
     // Meters: decay toward the new peak.
     in_peak.store(std::fmax(ipk, in_peak.load(std::memory_order_relaxed) * 0.9f),

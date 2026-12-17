@@ -8,9 +8,11 @@
 #include <thread>
 #include <vector>
 
+#include "../core/fx.h"
 #include "../core/instant_live.h"
 #include "../core/zl_dual.h"
 #include "../core/live_ir.h"
+#include "../desktop/shared/fx_model.h"
 #include "../desktop/shared/painter.h"
 #include "public.sdk/source/vst/vstsinglecomponenteffect.h"
 
@@ -48,7 +50,8 @@ public:
                                           SpeakerArrangement* outputs, int32 numOuts) SMTG_OVERRIDE;
     tresult PLUGIN_API canProcessSampleSize(int32 size) SMTG_OVERRIDE;
     tresult PLUGIN_API process(ProcessData& data) SMTG_OVERRIDE;
-    uint32 PLUGIN_API getLatencySamples() SMTG_OVERRIDE { return 0; }  // zero-latency convolver
+    // The convolver adds none; spectral stages in the effects rack do.
+    uint32 PLUGIN_API getLatencySamples() SMTG_OVERRIDE { return (uint32)reported_lat_.load(); }
     // Tail: the response loaded (a canvas response or a live snapshot).
     uint32 PLUGIN_API getTailSamples() SMTG_OVERRIDE { return (uint32)ir_len_.load(); }
     tresult PLUGIN_API setState(IBStream* state) SMTG_OVERRIDE;
@@ -96,6 +99,11 @@ private:
     void control_loop();
     void push_midi(ProcessData& data);
     void apply_param(ParamID id, double normalized);
+    // The rack's writer side: settings and frames from the painter.
+    void feed_rack(bool ui_thread);
+    // Response path inside the rack (Response stage): convolver plus the
+    // instant live crossfade. off: position in the chunk.
+    static void rack_main(void* ctx, const float* in, float* out, int n, int off);
 
     std::unique_ptr<kcui::Painter> painter_;
     std::unique_ptr<kcui::LiveRunner> runner_;
@@ -127,6 +135,20 @@ private:
     std::vector<float> disp_;
     std::atomic<int> disp_state_{0}, disp_len_{0};
     long disp_clock_ = 0;
+
+    // Effects rack around the response.
+    kc::FxRack rack_;
+    kcui::FxFeeder feeder_;
+    int rack_max_frame_ = 0;
+    std::atomic<int> reported_lat_{0};
+    std::vector<float> rdl_, rdr_;  // dry delay lines (rack latency)
+    int rd_w_ = 0;
+    std::vector<float> self_;       // own output, for live source 2
+    int self_w_ = 0;
+    // Audio thread, for rack_main.
+    bool run_inst_ = false, inst_now_ = false, polling_ = false;
+    float mstep_ = 0.0f;
+    bool side_live_ = false;
 
     std::atomic<float> wet_{1.0f}, dry_{0.0f}, out_{0.7f};
     std::atomic<bool> bypass_{false};

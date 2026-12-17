@@ -132,6 +132,13 @@ public:
     // closed).
     MidiQueue& midi_queue() { return midi_q_; }
     void set_mix_handler(std::function<void(int which, float value)> f) { mix_ = std::move(f); }
+    // Effects rack of the host: shown (latency, modulation meters) and fed
+    // through tick, which update() (ui = true) and service() (ui = false)
+    // call with the painter's lock held.
+    void set_rack(kc::FxRack* rack, std::function<void(bool ui)> tick) {
+        rack_ = rack;
+        rack_tick_ = std::move(tick);
+    }
     void service(float fs);
     const MidiMapper& midi_mapper() const { return mapper_; }
     // The floating mapping window (drawn by draw_main).
@@ -185,6 +192,8 @@ private:
     MidiMapper mapper_;
     MidiQueue midi_q_;
     std::function<void(int, float)> mix_;
+    kc::FxRack* rack_ = nullptr;
+    std::function<void(bool)> rack_tick_;
     bool midi_was_on_ = false;
     std::vector<MidiBinding> midi_shape_;  // to notice a changed mapping
     std::chrono::steady_clock::time_point last_midi_;

@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "../core/fx.h"
 #include "../core/zl_convolver.h"
 #include "../core/live_ir.h"
 #include "miniaudio.h"
@@ -34,7 +35,8 @@ public:
         std::string file_path;
         int input_channel = -1;   // -1 = average all capture channels
         int max_ir_samples = 1 << 19;  // 10.9 s at 48 kHz
-        // Live mode's second sound: 0 = a capture channel, 1 = the audio file.
+        // Live mode's second sound (also the rack's sidechain): 0 = a capture
+        // channel, 1 = the audio file, 2 = the app's own output.
         bool live = false;
         int side_source = 0;
         int side_channel = 1;     // capture channel for side_source 0
@@ -61,6 +63,10 @@ public:
     // Live mode, writer side (one thread, with the same lock as try_load_ir).
     kc::ZlConvolver& switcher() { return sw_; }
     kc::LiveIr& live_ir() { return live_; }
+    // Effects rack around the response (writer side: the UI thread, with
+    // the same lock as try_load_ir).
+    kc::FxRack& rack() { return rack_; }
+    int rack_max_frame() const { return rack_max_frame_; }
 
     std::atomic<float> wet{1.0f}, dry{0.0f}, out_gain{0.7f}, in_gain{1.0f};
     std::atomic<bool> bypass{false};
@@ -92,6 +98,11 @@ private:
     kc::Arena arena_;
     kc::ZlConvolver sw_;
     kc::LiveIr live_;
+    kc::FxRack rack_;
+    int rack_max_frame_ = 0;
+    static void rack_main(void* ctx, const float* in, float* out, int n, int off);
+    std::vector<float> sbuf_, ddl_, self_;  // sidechain chunk, dry delay, own output
+    int dd_w_ = 0, self_w_ = 0;
     int B_ = 128;
     static constexpr int kChunk = 256;
     // Largest FFT stage of the convolver. 512 (stages 512 and up stay at

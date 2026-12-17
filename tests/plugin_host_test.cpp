@@ -244,7 +244,42 @@ int main(){
            (int)loaded, ir.size(), tl, fe/std::fmax(fpk,1e-30), (int)(after<1e-6));
     file_ok = loaded && ir.size()==12000 && tl==12000 && fe/fpk<1e-5 && after<1e-6;
     std::remove(wav.c_str()); }
+  // Effects rack: a spectral stage after the response adds its latency,
+  // reported to the host, and the output is the response delayed by it.
+  bool rack_ok=false;
+  { auto& m = p->painter().model();
+    const std::vector<float> ir = p->painter().worker().last_ir();
+    const int lat0=(int)p->getLatencySamples();
+    kcui::fx_rack_preset(0, m.fx);
+    const int sp = kcui::fx_add_stage(m.fx.s, kc::kFxSpectral);
+    kcui::fx_set(m.fx.s.slot[sp], 0, 2.0f);   // 1024
+    kcui::fx_set(m.fx.s.slot[sp], 1, 0.0f);   // map held
+    std::vector<float> yl(256), yr(256);
+    auto block=[&](float first, std::vector<float>* rec){
+      std::vector<float> il(256,0.0f); il[0]=first; float* in[2]={il.data(),il.data()}; float* out[2]={yl.data(),yr.data()};
+      AudioBusBuffers ib{}; ib.numChannels=2; ib.channelBuffers32=in; AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
+      ProcessData pd; pd.numSamples=256; pd.numInputs=1; pd.inputs=&ib; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32;
+      p->process(pd); if(rec) rec->insert(rec->end(), yl.begin(), yl.end()); };
+    p->painter().update(48000.0f); block(0.0f,nullptr); p->painter().update(48000.0f);
+    const int lat=(int)p->getLatencySamples();
+    for(int k=0;k<20;k++) block(0.0f,nullptr);
+    std::vector<float> rec; block(1.0f,&rec); for(int k=0;k<60;k++) block(0.0f,&rec);
+    const double gain = p->param_plain(kcvst::kWet) * p->param_plain(kcvst::kOut);
+    double e=0, pk=0, before=0;
+    for(int n=0;n<lat && n<(int)rec.size();n++) before=std::fmax(before,std::fabs(rec[n]));
+    for(size_t n=0;n<ir.size() && n+lat<rec.size();n++){ double ref=gain*ir[n]; pk=std::fmax(pk,std::fabs(ref)); e=std::fmax(e,std::fabs(rec[n+lat]-ref)); }
+    // A feedback loop above 1 stays bounded (the loop's drive).
+    kcui::fx_rack_preset(11, m.fx);
+    p->painter().update(48000.0f);
+    double mx=0; bool finite=true;
+    for(int k=0;k<400;k++){ block(k==0?1.0f:0.0f,nullptr); for(float v:yl){ finite=finite&&std::isfinite(v); mx=std::fmax(mx,std::fabs(v)); } }
+    kcui::fx_rack_preset(0, m.fx);
+    p->painter().update(48000.0f); block(0.0f,nullptr); p->painter().update(48000.0f);
+    const int lat_back=(int)p->getLatencySamples();
+    printf("rack: latency %d -> %d with a 1024 spectral stage -> %d without; response delayed by it, rel err %.2e, silent before %d; feedback 1.03 peak %.2f finite %d\n",
+           lat0, lat, lat_back, e/std::fmax(pk,1e-30), (int)(before<1e-6), mx, (int)finite);
+    rack_ok = lat0==0 && lat==1024 && lat_back==0 && e/pk<1e-4 && before<1e-6 && finite && mx<20.0 && mx>0.01; }
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
-  printf("flags: conv %d silence %d state %d tempo %d live %d instant %d midi %d file %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)inst_ok, (int)ks_ok, (int)file_ok);
-  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok && file_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
+  printf("flags: conv %d silence %d state %d tempo %d live %d instant %d midi %d file %d rack %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)inst_ok, (int)ks_ok, (int)file_ok, (int)rack_ok);
+  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok && file_ok && rack_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
 }

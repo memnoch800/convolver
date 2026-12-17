@@ -387,11 +387,13 @@ void Painter::service(float fs) {
     apply_midi();
     sync_live();
     post_if_changed(fs);
+    if (rack_tick_) rack_tick_(false);
 }
 
 void Painter::update(float fs) {
     apply_midi();
     sync_live();
+    if (rack_tick_) rack_tick_(true);
     m_.fs = fs;
     m_.host_bpm = worker_.host_bpm();
     if ((view_dirty_ || view_rev_ != m_.revision() || m_.prm.bg_level != posted_prm_.bg_level ||

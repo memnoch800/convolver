@@ -10,6 +10,7 @@
 #include <GLFW/glfw3.h>
 
 #include "engine.h"
+#include "shared/fx_model.h"
 #include "midi_in.h"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
@@ -95,8 +96,20 @@ int main() {
         std::lock_guard<std::mutex> l(eng_mu);
         live = runner.get();
     }
-    painter.set_live(runner.get(), {"Interface channel (see Audio)", "Audio file (see Audio)"},
+    painter.set_live(runner.get(),
+                     {"Interface channel (see Audio)", "Audio file (see Audio)", "Own output (self-convolution)"},
                      [&] { return eng.side_peak.load(); });
+    // Effects rack: settings and frames from the UI thread.
+    kcui::FxFeeder feeder;
+    painter.set_rack(&eng.rack(), [&](bool) {
+        std::lock_guard<std::mutex> l(eng_mu);
+        if (!eng.running()) {
+            feeder.invalidate();
+            return;
+        }
+        const kcui::CanvasModel& m = painter.model();
+        feeder.feed(m.fx, kcui::effective_bpm(m.prm, 0.0f), eng.rack(), (float)eng.sample_rate(), eng.rack_max_frame());
+    });
     painter.set_mix_handler([&](int which, float v) { (which == 0 ? eng.wet : eng.dry) = v; });
     painter.init_gl();
 
@@ -145,6 +158,7 @@ int main() {
         ecfg.block_size = block_sizes[block_idx];
         ecfg.file_path = file_in;
         const bool ok = eng.start(ecfg, painter.worker().last_ir());
+        feeder.invalidate();  // a new rack: send everything again
         audio_msg = ok ? (eng.last_error().empty() ? "audio running" : eng.last_error()) : eng.last_error();
         painter.request_rebuild();  // rebuild at the device's sample rate
     };
@@ -327,6 +341,7 @@ int main() {
 
     midi.close();
     painter.set_live(nullptr, {}, nullptr);
+    painter.set_rack(nullptr, nullptr);
     {
         std::lock_guard<std::mutex> l(eng_mu);
         live = nullptr;
