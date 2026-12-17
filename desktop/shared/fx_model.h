@@ -38,6 +38,8 @@ int fx_add_stage(kc::FxSettings& s, int type);
 void fx_remove_stage(kc::FxSettings& s, int index);
 // Moves a stage; modulation slots that point at stages follow them.
 void fx_move_stage(kc::FxSettings& s, int from, int to);
+// Latency the chain adds (its spectral stages), in samples.
+int fx_latency(const kc::FxSettings& s);
 // How many more stages of this type the chain can take.
 int fx_free_of_type(const kc::FxSettings& s, int type);
 

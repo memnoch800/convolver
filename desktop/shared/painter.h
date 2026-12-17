@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "canvas_model.h"
+#include "fx_model.h"
 #include "live_runner.h"
 #include "midi_map.h"
 
@@ -143,6 +144,8 @@ public:
     const MidiMapper& midi_mapper() const { return mapper_; }
     // The floating mapping window (drawn by draw_main).
     bool show_midi_window = false;
+    // The floating effects rack window (drawn by draw_main).
+    bool show_rack_window = false;
 
     // Plugin state: parameters + canvas.
     void serialize(std::vector<std::uint8_t>& out) const { m_.serialize(out); }
@@ -180,6 +183,33 @@ private:
     void post_if_changed(float fs);
     void sync_live();
     void fit_view() { zoom_ = 1.0f; u0_ = v0_ = 0.0f; }
+    // Effects rack window (rack_ui.cpp).
+    void draw_rack_window();
+    void draw_rack_chain();
+    void draw_rack_stage(int i);
+    void draw_rack_params(kc::FxSlot& s, int slot_index);
+    void draw_rack_mod();
+    void draw_rack_frames();
+    void draw_rack_capture();
+    void draw_rack_kernel();
+    void draw_artefacts();
+    bool draw_curve_editor(float* curve);
+    bool draw_map_editor(float* map);
+    bool rack_drop(const std::string& path);
+    int rack_sel_ = 0;          // selected stage; kc::kFxSlots = the feedback loop
+    int pending_drop_ = 0;      // the next chosen audio file: 1..8 into that frame, 100 capture
+    SweepSpec sweep_;
+    char sweep_path_[512] = "";
+    char drop_path_[512] = "";
+    bool cap_align_ = false;
+    int cap_first_ = 1;
+    std::string cap_msg_;
+    int strip_mode_ = 0;
+    int kernel_shape_ = 1;
+    int kernel_seed_ = 1;
+    float map_brush_db_ = -40.0f;
+    int curve_preset_ = 1;
+    float curve_last_x_ = -2.0f, curve_last_y_ = 0.0f;
 
     CanvasModel m_;
     Params posted_prm_;

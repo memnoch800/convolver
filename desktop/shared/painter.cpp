@@ -286,6 +286,7 @@ bool Painter::load_image_as(const std::string& path, int what) {
 }
 
 void Painter::handle_drop(const std::string& p) {
+    if (pending_drop_ && rack_drop(p)) return;  // a file the rack window asked for
     if (is_audio_file(p)) {
         load_audio_path(p);
     } else if (ends_with(p, ".cfl") || ends_with(p, ".hdr")) {
@@ -550,6 +551,7 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel, cons
     }
     ImGui::End();
     if (show_midi_window) draw_midi_window();
+    if (show_rack_window) draw_rack_window();
 }
 
 void Painter::draw_preset_menu() {
@@ -634,7 +636,7 @@ void Painter::draw_topbar(float fs) {
     }
     // Right-aligned: undo, redo, MIDI, Advanced.
     const ImGuiStyle& st = ImGui::GetStyle();
-    const char* labels[4] = {"Undo", "Redo", "MIDI", "Advanced"};
+    const char* labels[5] = {"Undo", "Redo", "Rack", "MIDI", "Advanced"};
     float w = 0.0f;
     for (const char* l : labels) w += ImGui::CalcTextSize(l).x + 2.0f * st.FramePadding.x + st.ItemSpacing.x;
     const float x = ImGui::GetWindowContentRegionMax().x - w + st.ItemSpacing.x;
@@ -649,6 +651,21 @@ void Painter::draw_topbar(float fs) {
     if (ImGui::Button("Redo")) m_.redo();
     ImGui::EndDisabled();
     tip("Put back what Undo took away. Ctrl+Y.");
+    ImGui::SameLine();
+    {
+        const kc::FxSettings& fs_ = m_.fx.s;
+        bool busy = fs_.n != 1 || fs_.slot[0].type != kc::kFxResponse || fs_.feedback.on || m_.prm.artefacts_on();
+        bool on = show_rack_window;
+        if (toggle_button("Rack", &on, ImVec2(0, 0), busy ? col::kLive : col::kAccent)) show_rack_window = on;
+        if (busy && !show_rack_window) {
+            const ImVec2 a = ImGui::GetItemRectMax();
+            ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(a.x - 5.0f, ImGui::GetItemRectMin().y + 5.0f), 3.0f, col::kLive);
+        }
+    }
+    tip("The effects rack: put the convolution in a chain with waveshapers, modulated delays, filters, "
+        "spectral painting, morphing responses, captured distortion and Volterra kernels; modulate anything "
+        "with LFOs, envelopes and macros; wrap it all in a feedback loop; or bend the canvas with MRI "
+        "artefacts. An amber dot: the rack is doing something.");
     ImGui::SameLine();
     toggle_button("MIDI", &show_midi_window);
     tip("Play and tweak the effect from a MIDI keyboard or controller: choose a mapping, teach it "

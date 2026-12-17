@@ -94,6 +94,14 @@ float fx_get(const kc::FxSlot& s, int param) {
     return kc::fx_to_plain(p[param], s.p[param]);
 }
 
+int fx_latency(const kc::FxSettings& s) {
+    int lat = 0, spectral = 0;
+    for (int i = 0; i < s.n; ++i)
+        if (s.slot[i].type == kc::kFxSpectral && spectral++ < kc::kFxMaxOfType[kc::kFxSpectral])
+            lat += 256 << (int)fx_get(s.slot[i], 0);
+    return lat;
+}
+
 int fx_free_of_type(const kc::FxSettings& s, int type) {
     if (type <= kc::kFxNone || type >= kc::kFxTypes) return 0;
     int used = 0;

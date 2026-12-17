@@ -94,7 +94,7 @@ if(KC_BUILD_DESKTOP)
   target_compile_definitions(miniaudio PUBLIC MA_NO_GENERATION)
 
   # Painting UI + impulse-response worker, shared by the app and the plugin.
-  add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp)
+  add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/shared/rack_ui.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp)
   if(APPLE)
     target_sources(kc_painter PRIVATE desktop/shared/audio_clip_mac.mm)
     set_source_files_properties(desktop/shared/audio_clip_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
