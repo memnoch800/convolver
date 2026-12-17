@@ -634,7 +634,8 @@ static void test_sonified() {
 // Runs x through z in irregular chunks (like host buffers), loading h2 just
 // before the block `switch_at` starts (if h2 is given).
 static std::vector<float> zl_run(ZlConvolver& z, const std::vector<float>& x, unsigned seed,
-                                 const std::vector<float>* h2 = nullptr, long switch_at = -1) {
+                                 const std::vector<float>* h2 = nullptr, long switch_at = -1,
+                                 bool paced = false) {
     std::vector<float> y(x.size());
     std::mt19937 rng(seed);
     std::uniform_int_distribution<int> d(1, 300);
@@ -656,6 +657,9 @@ static std::vector<float> zl_run(ZlConvolver& z, const std::vector<float>& x, un
         if (i + n > x.size()) n = (int)(x.size() - i);
         z.process(&x[i], &y[i], n);
         i += n;
+        // Like a real audio thread, leave time between callbacks, so a helper
+        // thread gets to run even on a busy machine with few cores.
+        if (paced) std::this_thread::sleep_for(std::chrono::microseconds(50));
     }
     return y;
 }
@@ -745,7 +749,7 @@ static void test_zl_switch(bool with_helper) {
         });
     const long t = 211;  // switch before block t
     auto x = noise(40000, 33);
-    auto y = zl_run(z, x, 5, &h2, t);
+    auto y = zl_run(z, x, 5, &h2, t, with_helper);
     if (with_helper) {
         quit = true;
         helper.join();
