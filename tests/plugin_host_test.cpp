@@ -81,6 +81,15 @@ int main(){
     p->process(pd);
     printf("silence: flagged input ignored, output after the tail zero %d, flags %llu; with sound flags %llu\n",(int)zero,(unsigned long long)lastf,(unsigned long long)ob.silenceFlags);
     sil_ok = zero && lastf==3 && ob.silenceFlags==0; }
+  // An inactive sidechain bus (channels counted, buffers null, as some AU
+  // wrappers pass it) must be ignored, not read.
+  { std::vector<float> xl(512,0.1f), yl(512), yr(512); float* in[2]={xl.data(),xl.data()}; float* out[2]={yl.data(),yr.data()};
+    float* sc[2]={nullptr,nullptr};
+    AudioBusBuffers ibs[2]{}; ibs[0].numChannels=2; ibs[0].channelBuffers32=in; ibs[1].numChannels=2; ibs[1].channelBuffers32=sc;
+    AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
+    ProcessData pd; pd.numSamples=512; pd.numInputs=2; pd.inputs=ibs; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32;
+    p->process(pd);
+    printf("inactive sidechain bus (null buffers): processed\n"); }
   // state round trip
   auto* ms = new MemoryStream(); p->getState(ms); int64 sz=0; ms->tell(&sz);
   ms->seek(0, IBStream::kIBSeekSet, nullptr);

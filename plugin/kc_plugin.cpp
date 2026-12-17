@@ -392,9 +392,16 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
     const bool own_side = live && src == 2;
     int nside = 0;
     float** side = nullptr;
+    // Hosts may hand over an inactive sidechain bus (channel count set,
+    // buffers null): only a bus whose channels all have buffers is read.
     if (!right_side && !own_side && data.numInputs > 1 && data.inputs[1].channelBuffers32) {
-        nside = data.inputs[1].numChannels;
-        side = data.inputs[1].channelBuffers32;
+        const int nc = std::min<int>(data.inputs[1].numChannels, 64);
+        bool ok = nc > 0;
+        for (int c = 0; c < nc && ok; ++c) ok = data.inputs[1].channelBuffers32[c] != nullptr;
+        if (ok) {
+            nside = nc;
+            side = data.inputs[1].channelBuffers32;
+        }
     }
     const bool have_side = right_side || own_side || nside > 0;
     // Channels the host marks silent are read as zeros (their buffers need
