@@ -312,6 +312,27 @@ impulse response) works like a room or a cabinet; a longer clip smears the
 input into its rhythm and tone. The audio is stored in the project and in
 saved presets (16-bit; shareable text presets leave it out).
 
+### Effects rack (0.13)
+
+*Rack* (top bar) opens a chain of up to 8 stages around the convolution:
+**Response** (the canvas / file / live response, placed anywhere in the
+chain), **Shaper** (drawn transfer curve, anti-aliased), **Motion**
+(chorus / flanger / vibrato), **Filter** (resonant SVF), **Spectral**
+(paint a time-frequency gain map; freeze, smear, scramble, pitch shift,
+cross-synthesis with the sidechain), **Morph** (8 response frames with a
+moving crossfade), **Harmonic** (Chebyshev Hammerstein model, which can be
+measured from a real device with a swept sine) and **Kernel** (a picture
+used as a 2nd-order Volterra kernel). There are 2 LFOs, 2 envelope
+followers, 4 MIDI-mappable macros and 8 routing slots, plus a feedback loop
+that can go above unity (bounded by saturation). The Paint screen's canvas
+also gains MRI artefacts (motion, N/2 ghost, undersampling, partial
+Fourier, Gibbs, off-resonance, spike). Live source "Own output" convolves
+the input with the plugin's own recent output.
+Only Spectral stages add latency (one FFT frame each), and the plugin
+reports it to the host. With the default chain the rack costs nothing.
+**[docs/EFFECTS.md](docs/EFFECTS.md) explains the maths of every stage,
+the artefacts and the swept-sine capture.**
+
 ## VST3 plugin (Windows)
 
 1. Copy the whole `K-space Convolver.vst3` folder (from the zip) into

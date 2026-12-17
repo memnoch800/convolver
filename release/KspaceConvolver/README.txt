@@ -25,7 +25,31 @@ VST3 plugin
 2. Rescan plug-ins in your DAW (Reaper: Options > Preferences > Plug-ins >
    VST > Re-scan) and add "K-space Convolver" to a track.
 Wet, Dry, Output and Bypass are automatable; the canvas and settings are
-saved with the project. Latency: none (reported to the host as 0).
+saved with the project. Latency: none, unless the effects rack holds Spectral stages (then one
+FFT frame per stage, reported to the host).
+
+New in 0.13: effects rack
+-------------------------
+- "Rack" button (top bar): a chain of up to 8 stages around the
+  convolution, in any order: Response, Shaper (draw a distortion curve),
+  Motion (chorus / flanger / vibrato), Filter, Spectral (paint a
+  spectrogram gain map; freeze, smear, scramble, pitch shift,
+  cross-synthesis with the sidechain), Morph (8 responses with a moving
+  crossfade), Harmonic (measured distortion) and Kernel (a picture as a
+  2nd-order distortion kernel). 18 presets to start from.
+- Modulation: 2 LFOs (free or tempo-synced), 2 envelope followers, 4
+  macros (MIDI mapping preset "Effects rack: macros and feedback",
+  CC 20-24), 8 routing slots.
+- Feedback loop with delay, damping, drive and low cut; amounts above 1
+  self-oscillate and are held back by saturation. Careful with levels.
+- Capture: save a sine sweep, play it through a pedal / amp / plugin,
+  load the recording, and the device becomes a Harmonic stage.
+- MRI artefacts on the canvas (Rack > MRI artefacts): motion, ghost,
+  undersampling, partial Fourier, Gibbs ringing, off-resonance, spike.
+- Live source "Own output (self-convolution)".
+- Spectral stages add latency (256-2048 samples each), reported to the
+  DAW; everything else stays at zero latency.
+- docs/EFFECTS.md in the repository explains how every effect works.
 
 New in 0.12: new interface, audio-file responses, Mac build
 -----------------------------------------------------------
