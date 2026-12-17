@@ -20,6 +20,23 @@
 #include "shared/style.h"
 
 static std::vector<std::string> g_dropped;
+
+// Undo / redo straight from GLFW's key events: each press counts once, and
+// Ctrl is read from the event itself (its mods), so a quick tap whose Ctrl
+// release lands in the same frame as the letter is not lost. Letters follow
+// the keyboard layout (GLFW key codes are US positions; on QWERTZ the key
+// labelled Z sends GLFW_KEY_Y). Applied in the main loop: +1 redo, -1 undo.
+static std::vector<int> g_undo_keys;
+static void key_cb(GLFWwindow*, int key, int scancode, int action, int mods) {
+    if (action == GLFW_RELEASE || !(mods & GLFW_MOD_CONTROL) || (mods & GLFW_MOD_ALT)) return;
+    int c = 0;
+    if (key >= GLFW_KEY_A && key <= GLFW_KEY_Z) {
+        const char* name = glfwGetKeyName(key, scancode);
+        c = (name && name[0] && !name[1]) ? (name[0] | 0x20) : 'a' + (key - GLFW_KEY_A);
+    }
+    if (c == 'z') g_undo_keys.push_back((mods & GLFW_MOD_SHIFT) ? 1 : -1);
+    else if (c == 'y') g_undo_keys.push_back(1);
+}
 static void drop_cb(GLFWwindow*, int n, const char** paths) {
     for (int i = 0; i < n; ++i) g_dropped.push_back(paths[i]);
 }
@@ -40,6 +57,7 @@ int main() {
     glfwMakeContextCurrent(win);
     glfwSwapInterval(1);
     glfwSetDropCallback(win, drop_cb);
+    glfwSetKeyCallback(win, key_cb);  // before ImGui's backend, which chains to it
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -133,6 +151,13 @@ int main() {
 
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
+        // Text fields keep Ctrl+Z / Ctrl+Y for their own editing.
+        if (!ImGui::GetIO().WantTextInput)
+            for (int k : g_undo_keys) {
+                if (k > 0) painter.model().redo();
+                else painter.model().undo();
+            }
+        g_undo_keys.clear();
         for (const std::string& p : g_dropped) {
             // Audio in Audio file mode becomes the response; otherwise it is the input file.
             if (is_kspace(p) || kcui::is_image_file(p) ||
@@ -162,7 +187,6 @@ int main() {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
-        painter.handle_shortcuts();
         painter.draw_main(fs, [&] {
             if (ImGui::CollapsingHeader("Audio", ImGuiTreeNodeFlags_DefaultOpen)) {
                 int src = ecfg.use_file ? 1 : 0;
