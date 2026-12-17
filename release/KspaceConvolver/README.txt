@@ -27,6 +27,24 @@ VST3 plugin
 Wet, Dry, Output and Bypass are automatable; the canvas and settings are
 saved with the project. Latency: none (reported to the host as 0).
 
+New in 0.12: new interface, audio-file responses, Mac build
+-----------------------------------------------------------
+- Two screens, Paint and Live, picked from the top bar; technical
+  settings sit behind an Advanced side panel. Hardware-style knobs
+  (drag, wheel, double-click to reset), meters, a bottom strip with
+  In/Out meters, Dry, Effect, Output and Bypass, and a preset bar that
+  loads library presets in one click. Tooltips on every setting.
+- Audio file mode: a wav / mp3 / flac recording becomes the impulse
+  response (Start, Length, Decay, Pre-delay, Reverse); drop a file on the
+  window or use Choose file. Saved with the project.
+- MIDI keys can play the canvas at the key's pitch ("Keyboard: play the
+  canvas as a synth" mapping preset); a Smoothing knob sets the glide
+  between responses (5-500 ms).
+- Instant live mode is cheaper (2 s window: about 150 us per 64-sample
+  buffer, was 500) and the convolution uses AVX2 + FMA when the CPU has
+  it.
+- Mac: VST3 and Audio Unit test build (GitHub pre-release "mac-test").
+
 New in 0.11: instant live mode (plug-in)
 ---------------------------------------
 - Live panel > "Instant (follows within ~1 ms)": the plug-in snapshots
