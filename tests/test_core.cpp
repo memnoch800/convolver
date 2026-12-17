@@ -17,6 +17,7 @@
 #include "../core/zl_convolver.h"
 #include "../core/zl_dual.h"
 #include "../core/instant_live.h"
+#include "../core/fx.h"
 #include "../core/denormals.h"
 #include "../core/spectral_mac.h"
 #include <atomic>
@@ -1357,6 +1358,8 @@ static void test_live_force_at() {
     CHECK(wait_ahead && loaded && end_ok && loaded2 && newest_ok, "live force_at");
 }
 
+#include "fx_tests.inc"
+
 int main() {
     test_fft();
     test_fft_simd();
@@ -1385,6 +1388,7 @@ int main() {
     test_spectral_kernels();
     test_zl_threads();
     test_denormals();
+    test_fx();
     bench();
     bench_zl();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", g_fail);

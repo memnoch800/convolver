@@ -1,0 +1,347 @@
+// fx.h - the effects rack: a chain of processing stages around the main
+// convolution, with modulation and a feedback loop.
+//
+// Every stage is one of the module types below; the chain order is free and
+// any stage can be bypassed or mixed with its own input. The main
+// convolution (the canvas, file or live response the host runs) is the
+// "Response" stage, so the rack can put distortion before or after it,
+// a filter in front of it, a modulated delay behind it, and so on.
+//
+//   Response   the host's convolver (canvas / file / live response)
+//   Shaper     drawn transfer curve with anti-aliasing (ADAA)
+//   Motion     modulated delay voices: chorus, flanger, vibrato, Doppler
+//   Filter     resonant state-variable filter (low / band / high / notch / peak)
+//   Spectral   STFT painter: time-frequency gain map, freeze, smear,
+//              phase scramble, pitch shift, cross-synthesis with the sidechain
+//   Morph      up to 8 responses ("frames"); a position blends between them,
+//              so the response changes over time (linear time-varying)
+//   Harmonic   Chebyshev Hammerstein model: order n of the input convolved
+//              with its own response (captured with a swept sine)
+//   Kernel     2nd-order Volterra kernel (a picture as K(i, j)), run as a few
+//              squared FIR filters (its eigenvectors)
+//
+// Modulation: 2 LFOs, 2 envelope followers and 4 macros (set by the host,
+// e.g. from MIDI) drive any stage parameter through 8 matrix slots.
+// Feedback: the chain's output, delayed, damped and saturated, is added to
+// its input.
+//
+// Rules as in the rest of core/: memory only in init(), no locks, threads,
+// exceptions or OS calls. Settings travel from the UI to the audio thread
+// through a lock-free mailbox (three copies, newest wins).
+#pragma once
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+
+#include "arena.h"
+#include "fft.h"
+#include "zl_convolver.h"
+
+namespace kc {
+
+enum FxType {
+    kFxNone = 0,
+    kFxResponse,
+    kFxShaper,
+    kFxMotion,
+    kFxFilter,
+    kFxSpectral,
+    kFxMorph,
+    kFxHarmonic,
+    kFxKernel,
+    kFxTypes,
+    kFxFeedback = 100  // the feedback loop's own parameter set (not a chain stage)
+};
+
+constexpr int kFxSlots = 8;     // stages in the chain
+constexpr int kFxParams = 10;   // parameters per stage (normalized 0..1)
+constexpr int kFxLfos = 2, kFxEnvs = 2, kFxMacros = 4, kFxModSlots = 8;
+constexpr int kFxCurveN = 257;  // shaper curve: x = -1 .. 1
+constexpr int kFxMapT = 32, kFxMapF = 48;  // spectral map: time columns x log-frequency bands
+constexpr int kFxKernelN = 64, kFxKernelRank = 16;
+constexpr int kFxFrames = 8;    // morph / harmonic response bank
+constexpr int kFxHarmonics = 4;
+// How many stages of each type a chain may hold (pools in the rack).
+constexpr int kFxMaxOfType[kFxTypes] = {kFxSlots, 1, 3, 2, 3, 2, 1, 1, 1};
+constexpr int kFxSub = 32;      // sub-block: modulation rate and minimum feedback delay
+
+struct FxParamInfo {
+    const char* name;
+    float lo, hi, def;  // plain units
+    int scale;          // 0 linear, 1 logarithmic, 2 integer, 3 switch, 4 choice
+    const char* unit;
+    const char* choices;  // scale 4: '|' separated
+};
+// Parameter table of a type (kFxFeedback included); count via fx_param_count.
+const FxParamInfo* fx_params(int type);
+int fx_param_count(int type);
+const char* fx_type_name(int type);
+float fx_to_plain(const FxParamInfo& p, float norm);
+float fx_to_norm(const FxParamInfo& p, float plain);
+
+struct FxSlot {
+    int type = kFxNone;
+    bool on = true;
+    float mix = 1.0f;  // 0 = only this stage's input, 1 = only its output
+    float p[kFxParams] = {};
+};
+
+enum FxLfoShape { kLfoSine = 0, kLfoTriangle, kLfoSawUp, kLfoSawDown, kLfoSquare, kLfoHold, kLfoDrift, kLfoShapes };
+struct FxLfo {
+    int shape = kLfoSine;
+    float rate_hz = 0.5f;
+    bool sync = false;      // rate from the tempo: one cycle every `beats`
+    float beats = 4.0f;
+};
+enum FxEnvSource { kEnvInput = 0, kEnvSidechain, kEnvOutput };
+struct FxEnv {
+    int source = kEnvInput;
+    float attack_ms = 5.0f, release_ms = 150.0f;
+    float gain_db = 0.0f;  // sensitivity: the envelope reaches 1 at -gain_db dBFS
+};
+enum FxModSource {
+    kModNone = 0,
+    kModLfo1,
+    kModLfo2,
+    kModEnv1,
+    kModEnv2,
+    kModMacro1,
+    kModMacro2,
+    kModMacro3,
+    kModMacro4,
+    kModSources
+};
+struct FxMod {
+    int src = kModNone;
+    int slot = 0;   // 0..kFxSlots-1, or kFxSlots for the feedback loop
+    int param = 0;  // -1 = the stage's mix
+    float amount = 0.0f;  // -1..1 of the parameter's range
+};
+
+struct FxSettings {
+    int n = 1;  // stages in use
+    FxSlot slot[kFxSlots];
+    FxSlot feedback;  // type kFxFeedback; on = loop active
+    FxLfo lfo[kFxLfos];
+    FxEnv env[kFxEnvs];
+    float macro[kFxMacros] = {};
+    FxMod mod[kFxModSlots];
+    // Tables of the k-th stage of a type in the chain.
+    float curve[3][kFxCurveN];             // shaper k: y at x = -1 + 2 i / (N-1)
+    float map[2][kFxMapT * kFxMapF];       // spectral k: gain in dB, [t * kFxMapF + band]
+    // Kernel: K ~ sum_r lambda_r v_r v_r^T (computed by the host).
+    int kernel_n = 0, kernel_rank = 0;
+    float kernel_lambda[kFxKernelRank] = {};
+    float kernel_v[kFxKernelRank][kFxKernelN] = {};
+    float bpm = 120.0f;
+    FxSettings();
+    // Defaults for a stage of this type (parameters, mix).
+    static void defaults(FxSlot& s, int type);
+};
+
+// One writer, one reader; the reader always gets the newest complete copy
+// (a triple buffer: the writer fills its own copy and swaps it with the
+// middle one; the reader swaps the middle one in when it is newer).
+class FxMailbox {
+public:
+    // Writer: copies s and publishes it.
+    void publish(const FxSettings& s);
+    // Reader: the newest copy, or nullptr if nothing new since the last call.
+    // The copy stays valid until the next fetch() that returns non-null.
+    const FxSettings* fetch();
+
+private:
+    static constexpr int kDirty = 4;
+    FxSettings buf_[3];
+    int w_ = 0, r_ = 2;
+    std::atomic<int> mid_{1};
+};
+
+// ------------------------------------------------------------------ stages
+class FxShaper {
+public:
+    void reset();
+    // u = drive * x + bias through the curve (first-order ADAA), DC removed.
+    void process(const float* curve, float drive, float bias, float out_gain, float* x, int n, float fs);
+
+private:
+    float prev_u_ = 0.0f, dc_x_ = 0.0f, dc_y_ = 0.0f;
+    float integ_[kFxCurveN] = {};
+    float curve_copy_[kFxCurveN] = {};
+    bool have_ = false;
+};
+
+class FxMotion {
+public:
+    bool init(Arena& a, int max_samples);
+    void reset();
+    void process(float rate_hz, float depth_ms, float delay_ms, int voices, float fb, float spread, float* x,
+                 int n, float fs);
+
+private:
+    float* buf_ = nullptr;
+    int size_ = 0, w_ = 0;
+    double phase_ = 0.0;
+    float cur_delay_ = -1.0f, cur_depth_ = 0.0f, fb_state_ = 0.0f;
+};
+
+class FxFilter {
+public:
+    void reset() { ic1_ = ic2_ = 0.0f; g_prev_ = -1.0f; }
+    void process(int mode, float cutoff_hz, float reso, float gain_db, float* x, int n, float fs);
+
+private:
+    float ic1_ = 0.0f, ic2_ = 0.0f, g_prev_ = -1.0f, k_prev_ = 1.0f;
+};
+
+class FxSpectral {
+public:
+    static constexpr int kMaxN = 2048;
+    static std::size_t bytes_needed();
+    bool init(Arena& a);
+    void reset(int n);
+    // Output = input delayed by one frame (N samples) when nothing changes.
+    int latency() const { return N_; }
+    int size() const { return N_; }
+    struct Ctl {
+        const float* map = nullptr;  // kFxMapT x kFxMapF dB
+        float position = 0.0f;       // 0..1 in the map
+        float depth = 1.0f;
+        float freeze = 0.0f, smear = 0.0f, scramble = 0.0f, cross = 0.0f;
+        float shift_semi = 0.0f;
+        float fs = 48000.0f;
+    };
+    void process(const Ctl& c, float* x, const float* side, int n);
+
+private:
+    void frame(const Ctl& c, bool have_side);
+    RealFft fft_[4];  // 256, 512, 1024, 2048
+    RealFft* f_ = nullptr;
+    int N_ = 1024, hop_ = 256, rover_ = 0;
+    float *in_ = nullptr, *side_in_ = nullptr, *out_ = nullptr, *acc_ = nullptr, *win_ = nullptr, *tmp_ = nullptr;
+    float *re_ = nullptr, *im_ = nullptr, *sre_ = nullptr, *sim_ = nullptr;
+    float *mag_ = nullptr, *frq_ = nullptr, *last_ph_ = nullptr, *sum_ph_ = nullptr, *smag_ = nullptr;
+    float *frozen_ = nullptr, *ffrq_ = nullptr, *smooth_ = nullptr, *omag_ = nullptr, *ofrq_ = nullptr;
+    float *env_a_ = nullptr, *env_b_ = nullptr;
+    bool frozen_valid_ = false;
+    std::uint32_t rng_ = 22222;
+};
+
+class FxKernel {
+public:
+    bool init(Arena& a);
+    void reset();
+    void process(const FxSettings& s, float drive, int spacing, int rank, float out_gain, float* x, int n, float fs);
+
+private:
+    static constexpr int kHist = 8192;  // >= kFxKernelN * max spacing
+    float* hist_ = nullptr;
+    int w_ = 0;
+    float dc_x_ = 0.0f, dc_y_ = 0.0f;
+};
+
+// A bank of convolvers whose responses are loaded from the host's frames.
+class FxConvBank {
+public:
+    static std::size_t bytes_needed(int count, int block, int max_len);
+    bool init(Arena& a, int count, int block, int max_len, int fade_blocks);
+    // Writer side: load response k (n == 0: empty). False while busy (retry).
+    bool try_load(int k, const float* h, int n);
+    int length(int k) const { return len_[k].load(std::memory_order_acquire); }
+    int count() const { return count_; }
+    ZlConvolver& conv(int k) { return cv_[k]; }
+    void reset_state();
+
+private:
+    ZlConvolver cv_[kFxFrames];
+    std::atomic<int> len_[kFxFrames];
+    int count_ = 0;
+    float zero_[1] = {0.0f};
+};
+
+// ------------------------------------------------------------------ rack
+class FxRack {
+public:
+    // The Response stage: the host's convolver. offset is the position of
+    // `in` in the current process() call.
+    using MainFn = void (*)(void* ctx, const float* in, float* out, int n, int offset);
+
+    struct Config {
+        float fs = 48000.0f;
+        int block = 32;            // convolver block of the frame banks
+        int max_frame = 96000;     // longest morph / harmonic response
+        float max_feedback_s = 2.0f;
+        float max_motion_s = 0.25f;
+    };
+    static std::size_t bytes_needed(const Config& c);
+    bool init(Arena& a, const Config& c, MainFn main, void* ctx);
+    // Audio thread. side may be nullptr (no sidechain). Picks up new
+    // settings from mailbox() first. y may equal x.
+    void process(const float* x, const float* side, float* y, int n);
+    void reset_state();
+    // Latency of the chain in samples (spectral stages), for the host.
+    int latency() const { return latency_.load(std::memory_order_relaxed); }
+    FxMailbox& mailbox() { return mail_; }
+    // Writer side (same thread as publish): frame banks.
+    FxConvBank& morph_bank() { return morph_; }
+    FxConvBank& harmonic_bank() { return harm_; }
+    // Audio side: current modulation values (for the UI meters).
+    float mod_value(int src) const { return modv_[src].load(std::memory_order_relaxed); }
+    // True when the settings hold only an enabled Response stage at mix 1
+    // with no feedback (the rack then costs nothing extra).
+    bool trivial() const { return trivial_; }
+
+private:
+    void apply(const FxSettings& s);
+    void update_mods(const float* x, const float* side, int n);
+    float eff(int slot, int param, float norm) const;  // modulated normalized value
+    void run_stage(int i, float* buf, const float* side, int n, int offset);
+
+    Config cfg_;
+    MainFn main_ = nullptr;
+    void* ctx_ = nullptr;
+    FxMailbox mail_;
+    const FxSettings* s_ = nullptr;
+    bool trivial_ = true;
+    std::atomic<int> latency_{0};
+    int inst_[kFxSlots] = {};   // pool index of each stage
+    int types_[kFxSlots] = {};  // types the pools were reset for
+    int lat_[kFxSlots] = {};
+
+    FxShaper shaper_[3];
+    FxMotion motion_[2];
+    FxFilter filter_[3];
+    FxSpectral spectral_[2];
+    FxKernel kernel_;
+    FxConvBank morph_, harm_;
+    float* mtmp_ = nullptr;  // kFxSub scratch for the banks
+    float* macc_ = nullptr;
+    float* hbuf_ = nullptr;
+    float morph_pos_ = -1.0f;
+    float harm_dc_x_ = 0.0f, harm_dc_y_ = 0.0f;
+    double spec_clock_[2] = {};
+    float off_[kFxSlots + 1][kFxParams + 1] = {};  // modulation offsets [slot][param + 1]
+    float morph_w_[kFxFrames] = {};
+    float* dry_[kFxSlots] = {};   // per-stage dry delay lines (latency compensation)
+    int dry_size_ = 0, dry_w_[kFxSlots] = {};
+    float* fb_ = nullptr;
+    int fb_size_ = 0, fb_w_ = 0;
+    float fb_lp_ = 0.0f, fb_dc_x_ = 0.0f, fb_dc_y_ = 0.0f;
+    float *a_ = nullptr, *b_ = nullptr, *xin_ = nullptr;
+
+    // Modulation.
+    double lfo_ph_[kFxLfos] = {};
+    float lfo_hold_[kFxLfos] = {}, lfo_prev_[kFxLfos] = {}, lfo_next_[kFxLfos] = {};
+    float env_[kFxEnvs] = {};
+    float mods_[kModSources] = {};
+    std::atomic<float> modv_[kModSources];
+    std::uint32_t rng_ = 12345;
+    float last_out_[kFxSub] = {};
+};
+
+// Kernel helper for hosts: eigen-decompose a symmetric n x n kernel
+// (row-major, n <= kFxKernelN) into s.kernel_* (the `rank` largest by
+// magnitude, normalized so sum |lambda| = 1). Uses scratch of 2 n^2 floats.
+void fx_kernel_from_matrix(const float* K, int n, int rank, FxSettings& s, float* scratch);
+
+}  // namespace kc

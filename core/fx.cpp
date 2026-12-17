@@ -1,0 +1,1017 @@
+#include "fx.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace kc {
+
+namespace {
+
+constexpr float kPi = 3.14159265358979f;
+constexpr float kTwoPi = 6.28318530717959f;
+
+inline float db_to_lin(float db) { return std::pow(10.0f, db * 0.05f); }
+
+inline std::uint32_t xorshift(std::uint32_t& s) {
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    return s;
+}
+inline float rand_bi(std::uint32_t& s) { return (float)(xorshift(s) >> 8) * (2.0f / 16777216.0f) - 1.0f; }
+
+// Parameter tables. Plain units; see fx.h for the scales.
+const FxParamInfo kResponseP[] = {
+    {"Gain", -24.0f, 24.0f, 0.0f, 0, "dB", nullptr},
+};
+const FxParamInfo kShaperP[] = {
+    {"Drive", -24.0f, 36.0f, 0.0f, 0, "dB", nullptr},
+    {"Bias", -1.0f, 1.0f, 0.0f, 0, "", nullptr},
+    {"Output", -36.0f, 12.0f, 0.0f, 0, "dB", nullptr},
+};
+const FxParamInfo kMotionP[] = {
+    {"Rate", 0.01f, 12.0f, 0.5f, 1, "Hz", nullptr},
+    {"Depth", 0.0f, 20.0f, 2.0f, 0, "ms", nullptr},
+    {"Delay", 0.1f, 60.0f, 7.0f, 1, "ms", nullptr},
+    {"Voices", 1.0f, 4.0f, 2.0f, 2, "", nullptr},
+    {"Feedback", -0.95f, 0.95f, 0.0f, 0, "", nullptr},
+    {"Spread", 0.0f, 1.0f, 0.5f, 0, "", nullptr},
+};
+const FxParamInfo kFilterP[] = {
+    {"Type", 0.0f, 4.0f, 0.0f, 4, "", "Low-pass|Band-pass|High-pass|Notch|Peak"},
+    {"Cutoff", 20.0f, 20000.0f, 1000.0f, 1, "Hz", nullptr},
+    {"Resonance", 0.0f, 1.0f, 0.3f, 0, "", nullptr},
+    {"Peak gain", -24.0f, 24.0f, 6.0f, 0, "dB", nullptr},
+};
+const FxParamInfo kSpectralP[] = {
+    {"FFT size", 0.0f, 3.0f, 2.0f, 4, "", "256|512|1024|2048"},
+    {"Map length", 0.0f, 32.0f, 4.0f, 0, "beats", nullptr},
+    {"Map position", 0.0f, 1.0f, 0.0f, 0, "", nullptr},
+    {"Map depth", 0.0f, 1.0f, 1.0f, 0, "", nullptr},
+    {"Freeze", 0.0f, 1.0f, 0.0f, 0, "", nullptr},
+    {"Smear", 0.0f, 0.99f, 0.0f, 0, "", nullptr},
+    {"Scramble", 0.0f, 1.0f, 0.0f, 0, "", nullptr},
+    {"Shift", -24.0f, 24.0f, 0.0f, 0, "st", nullptr},
+    {"Cross", 0.0f, 1.0f, 0.0f, 0, "", nullptr},
+};
+const FxParamInfo kMorphP[] = {
+    {"Position", 0.0f, 1.0f, 0.0f, 0, "", nullptr},
+    {"Gain", -24.0f, 24.0f, 0.0f, 0, "dB", nullptr},
+    {"Glide", 0.0f, 500.0f, 20.0f, 0, "ms", nullptr},
+};
+const FxParamInfo kHarmonicP[] = {
+    {"Drive", -24.0f, 24.0f, 0.0f, 0, "dB", nullptr},
+    {"1st", 0.0f, 2.0f, 1.0f, 0, "", nullptr},
+    {"2nd", 0.0f, 2.0f, 0.3f, 0, "", nullptr},
+    {"3rd", 0.0f, 2.0f, 0.2f, 0, "", nullptr},
+    {"4th", 0.0f, 2.0f, 0.1f, 0, "", nullptr},
+    {"First frame", 1.0f, 8.0f, 1.0f, 2, "", nullptr},
+    {"Output", -24.0f, 12.0f, 0.0f, 0, "dB", nullptr},
+};
+const FxParamInfo kKernelP[] = {
+    {"Drive", -24.0f, 24.0f, 0.0f, 0, "dB", nullptr},
+    {"Spacing", 1.0f, 64.0f, 4.0f, 2, "smp", nullptr},
+    {"Rank", 1.0f, 16.0f, 6.0f, 2, "", nullptr},
+    {"Output", -36.0f, 24.0f, 0.0f, 0, "dB", nullptr},
+};
+const FxParamInfo kFeedbackP[] = {
+    {"Amount", 0.0f, 1.1f, 0.5f, 0, "", nullptr},
+    {"Delay", 1.0f, 2000.0f, 250.0f, 1, "ms", nullptr},
+    {"Damping", 200.0f, 20000.0f, 6000.0f, 1, "Hz", nullptr},
+    {"Drive", 0.0f, 1.0f, 0.2f, 0, "", nullptr},
+    {"Low cut", 10.0f, 1000.0f, 40.0f, 1, "Hz", nullptr},
+};
+
+template <int N>
+constexpr int count_of(const FxParamInfo (&)[N]) {
+    return N;
+}
+
+}  // namespace
+
+const FxParamInfo* fx_params(int type) {
+    switch (type) {
+        case kFxResponse: return kResponseP;
+        case kFxShaper: return kShaperP;
+        case kFxMotion: return kMotionP;
+        case kFxFilter: return kFilterP;
+        case kFxSpectral: return kSpectralP;
+        case kFxMorph: return kMorphP;
+        case kFxHarmonic: return kHarmonicP;
+        case kFxKernel: return kKernelP;
+        case kFxFeedback: return kFeedbackP;
+        default: return nullptr;
+    }
+}
+
+int fx_param_count(int type) {
+    switch (type) {
+        case kFxResponse: return count_of(kResponseP);
+        case kFxShaper: return count_of(kShaperP);
+        case kFxMotion: return count_of(kMotionP);
+        case kFxFilter: return count_of(kFilterP);
+        case kFxSpectral: return count_of(kSpectralP);
+        case kFxMorph: return count_of(kMorphP);
+        case kFxHarmonic: return count_of(kHarmonicP);
+        case kFxKernel: return count_of(kKernelP);
+        case kFxFeedback: return count_of(kFeedbackP);
+        default: return 0;
+    }
+}
+
+const char* fx_type_name(int type) {
+    switch (type) {
+        case kFxResponse: return "Response";
+        case kFxShaper: return "Shaper";
+        case kFxMotion: return "Motion";
+        case kFxFilter: return "Filter";
+        case kFxSpectral: return "Spectral";
+        case kFxMorph: return "Morph";
+        case kFxHarmonic: return "Harmonic";
+        case kFxKernel: return "Kernel";
+        case kFxFeedback: return "Feedback";
+        default: return "None";
+    }
+}
+
+float fx_to_plain(const FxParamInfo& p, float n) {
+    n = std::clamp(n, 0.0f, 1.0f);
+    switch (p.scale) {
+        case 1: return p.lo * std::pow(p.hi / p.lo, n);
+        case 2:
+        case 4: return std::round(p.lo + n * (p.hi - p.lo));
+        case 3: return n >= 0.5f ? p.hi : p.lo;
+        default: return p.lo + n * (p.hi - p.lo);
+    }
+}
+
+float fx_to_norm(const FxParamInfo& p, float v) {
+    if (p.hi == p.lo) return 0.0f;
+    if (p.scale == 1) return std::clamp(std::log(std::max(v, p.lo) / p.lo) / std::log(p.hi / p.lo), 0.0f, 1.0f);
+    return std::clamp((v - p.lo) / (p.hi - p.lo), 0.0f, 1.0f);
+}
+
+void FxSettings::defaults(FxSlot& s, int type) {
+    s = FxSlot();
+    s.type = type;
+    s.on = true;
+    s.mix = 1.0f;
+    const FxParamInfo* p = fx_params(type);
+    const int n = fx_param_count(type);
+    for (int i = 0; i < n; ++i) s.p[i] = fx_to_norm(p[i], p[i].def);
+    if (type == kFxMotion) s.mix = 0.5f;
+    if (type == kFxFeedback) s.on = false;
+}
+
+FxSettings::FxSettings() {
+    for (int i = 0; i < kFxSlots; ++i) slot[i] = FxSlot();
+    defaults(slot[0], kFxResponse);
+    defaults(feedback, kFxFeedback);
+    lfo[1].shape = kLfoTriangle;
+    lfo[1].sync = true;
+    lfo[1].beats = 4.0f;
+    env[1].source = kEnvSidechain;
+    for (int k = 0; k < 3; ++k)
+        for (int i = 0; i < kFxCurveN; ++i) curve[k][i] = -1.0f + 2.0f * (float)i / (float)(kFxCurveN - 1);
+    for (int k = 0; k < 2; ++k)
+        for (int i = 0; i < kFxMapT * kFxMapF; ++i) map[k][i] = 0.0f;
+}
+
+// ------------------------------------------------------------------ mailbox
+void FxMailbox::publish(const FxSettings& s) {
+    buf_[w_] = s;
+    w_ = mid_.exchange(w_ | kDirty, std::memory_order_acq_rel) & 3;
+}
+
+const FxSettings* FxMailbox::fetch() {
+    if (!(mid_.load(std::memory_order_acquire) & kDirty)) return nullptr;
+    r_ = mid_.exchange(r_, std::memory_order_acq_rel) & 3;
+    return &buf_[r_];
+}
+
+// ------------------------------------------------------------------ shaper
+void FxShaper::reset() {
+    prev_u_ = 0.0f;
+    dc_x_ = dc_y_ = 0.0f;
+}
+
+void FxShaper::process(const float* c, float drive, float bias, float out_gain, float* x, int n, float fs) {
+    constexpr int N = kFxCurveN;
+    const float h = 2.0f / (float)(N - 1);
+    if (!have_ || std::memcmp(c, curve_copy_, sizeof curve_copy_) != 0) {
+        std::memcpy(curve_copy_, c, sizeof curve_copy_);
+        integ_[0] = 0.0f;
+        for (int i = 1; i < N; ++i) integ_[i] = integ_[i - 1] + 0.5f * h * (c[i - 1] + c[i]);
+        have_ = true;
+    }
+    auto C = [&](float u) {
+        if (u <= -1.0f) return c[0];
+        if (u >= 1.0f) return c[N - 1];
+        const float t = (u + 1.0f) / h;
+        const int i = std::min((int)t, N - 2);
+        const float f = t - (float)i;
+        return c[i] + f * (c[i + 1] - c[i]);
+    };
+    auto F = [&](float u) {
+        if (u <= -1.0f) return c[0] * (u + 1.0f);
+        if (u >= 1.0f) return integ_[N - 1] + c[N - 1] * (u - 1.0f);
+        const float t = (u + 1.0f) / h;
+        const int i = std::min((int)t, N - 2);
+        const float f = t - (float)i;
+        return integ_[i] + h * (c[i] * f + 0.5f * (c[i + 1] - c[i]) * f * f);
+    };
+    const float R = 1.0f - kTwoPi * 10.0f / fs;
+    for (int i = 0; i < n; ++i) {
+        const float u = drive * x[i] + bias;
+        const float d = u - prev_u_;
+        float y;
+        if (std::fabs(d) > 1e-4f) y = (F(u) - F(prev_u_)) / d;
+        else y = C(0.5f * (u + prev_u_));
+        prev_u_ = u;
+        // Remove the DC a bias or an asymmetric curve leaves.
+        const float o = y - dc_x_ + R * dc_y_;
+        dc_x_ = y;
+        dc_y_ = o;
+        x[i] = o * out_gain;
+    }
+}
+
+// ------------------------------------------------------------------ motion
+bool FxMotion::init(Arena& a, int max_samples) {
+    size_ = 1;
+    while (size_ < max_samples + 8) size_ <<= 1;
+    buf_ = a.alloc<float>((std::size_t)size_);
+    reset();
+    return buf_ != nullptr;
+}
+
+void FxMotion::reset() {
+    if (buf_) std::memset(buf_, 0, sizeof(float) * (std::size_t)size_);
+    w_ = 0;
+    phase_ = 0.0;
+    cur_delay_ = -1.0f;
+    cur_depth_ = 0.0f;
+    fb_state_ = 0.0f;
+}
+
+void FxMotion::process(float rate, float depth_ms, float delay_ms, int voices, float fb, float spread, float* x,
+                       int n, float fs) {
+    const int mask = size_ - 1;
+    const float D = delay_ms * 0.001f * fs, A = depth_ms * 0.001f * fs;
+    if (cur_delay_ < 0.0f) {
+        cur_delay_ = D;
+        cur_depth_ = A;
+    }
+    const float d0 = cur_delay_, a0 = cur_depth_;
+    voices = std::clamp(voices, 1, 4);
+    const double inc = (double)rate / (double)fs;
+    const float maxd = (float)(size_ - 8);
+    for (int i = 0; i < n; ++i) {
+        const float t = (float)(i + 1) / (float)n;
+        const float d = d0 + (D - d0) * t, a = a0 + (A - a0) * t;
+        buf_[w_] = x[i] + fb * fb_state_;
+        float y = 0.0f;
+        for (int v = 0; v < voices; ++v) {
+            const double ph = phase_ + (double)v * spread / (double)voices;
+            const float m = std::sin(kTwoPi * (float)(ph - std::floor(ph)));
+            const float dl = std::clamp(d + a * (0.5f + 0.5f * m), 2.0f, maxd);
+            const float pos = (float)w_ - dl;
+            const float fl = std::floor(pos);
+            const float f = pos - fl;
+            const int i0 = (int)fl;
+            const float xm1 = buf_[(i0 - 1) & mask], x0 = buf_[i0 & mask], x1 = buf_[(i0 + 1) & mask],
+                        x2 = buf_[(i0 + 2) & mask];
+            // 4-point Hermite.
+            const float c1 = 0.5f * (x1 - xm1), c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2,
+                        c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+            y += ((c3 * f + c2) * f + c1) * f + x0;
+        }
+        y /= (float)voices;
+        fb_state_ = y;
+        x[i] = y;
+        w_ = (w_ + 1) & mask;
+        phase_ += inc;
+        if (phase_ >= 1.0) phase_ -= 1.0;
+    }
+    cur_delay_ = D;
+    cur_depth_ = A;
+}
+
+// ------------------------------------------------------------------ filter
+void FxFilter::process(int mode, float fc, float reso, float gain_db, float* x, int n, float fs) {
+    fc = std::clamp(fc, 10.0f, 0.49f * fs);
+    const float g1 = std::tan(kPi * fc / fs);
+    const float Q = 0.5f * std::pow(40.0f, std::clamp(reso, 0.0f, 1.0f));
+    const float A = mode == 4 ? std::pow(10.0f, gain_db / 40.0f) : 1.0f;
+    const float k1 = mode == 4 ? 1.0f / (Q * A) : 1.0f / Q;
+    if (g_prev_ < 0.0f) {
+        g_prev_ = g1;
+        k_prev_ = k1;
+    }
+    for (int i = 0; i < n; ++i) {
+        const float t = (float)(i + 1) / (float)n;
+        const float g = g_prev_ + (g1 - g_prev_) * t, k = k_prev_ + (k1 - k_prev_) * t;
+        const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+        const float v0 = x[i];
+        const float v3 = v0 - ic2_;
+        const float v1 = a1 * ic1_ + a2 * v3;
+        const float v2 = ic2_ + a2 * ic1_ + a3 * v3;
+        ic1_ = 2.0f * v1 - ic1_;
+        ic2_ = 2.0f * v2 - ic2_;
+        float y;
+        switch (mode) {
+            case 0: y = v2; break;
+            case 1: y = v1; break;
+            case 2: y = v0 - k * v1 - v2; break;
+            case 3: y = v0 - k * v1; break;
+            default: y = v0 + (A * A - 1.0f) * k * v1; break;
+        }
+        x[i] = y;
+    }
+    g_prev_ = g1;
+    k_prev_ = k1;
+}
+
+// ------------------------------------------------------------------ spectral
+std::size_t FxSpectral::bytes_needed() {
+    std::size_t b = 0;
+    for (int n = 256; n <= kMaxN; n *= 2) b += RealFft::bytes(n) + 256;
+    b += (std::size_t)(7 * kMaxN + 16 * (kMaxN / 2 + 1)) * sizeof(float) + 24 * 64;
+    return b + 4096;
+}
+
+bool FxSpectral::init(Arena& a) {
+    int k = 0;
+    for (int n = 256; n <= kMaxN; n *= 2) fft_[k++].init(a, n);
+    const int B = kMaxN / 2 + 1;
+    in_ = a.alloc<float>(kMaxN);
+    side_in_ = a.alloc<float>(kMaxN);
+    out_ = a.alloc<float>(kMaxN);
+    acc_ = a.alloc<float>(2 * kMaxN);
+    win_ = a.alloc<float>(kMaxN);
+    tmp_ = a.alloc<float>(kMaxN);
+    float** arr[] = {&re_, &im_, &sre_, &sim_, &mag_, &frq_, &last_ph_, &sum_ph_,
+                     &smag_, &frozen_, &ffrq_, &smooth_, &omag_, &ofrq_, &env_a_, &env_b_};
+    for (float** p : arr) *p = a.alloc<float>((std::size_t)B);
+    if (a.failed()) return false;
+    reset(1024);
+    return true;
+}
+
+void FxSpectral::reset(int n) {
+    N_ = std::clamp(n, 256, kMaxN);
+    hop_ = N_ / 4;
+    int idx = 0;
+    for (int m = 256; m < N_; m *= 2) ++idx;
+    f_ = &fft_[idx];
+    rover_ = N_ - hop_;
+    const int B = kMaxN / 2 + 1;
+    std::memset(in_, 0, sizeof(float) * kMaxN);
+    std::memset(side_in_, 0, sizeof(float) * kMaxN);
+    std::memset(out_, 0, sizeof(float) * kMaxN);
+    std::memset(acc_, 0, sizeof(float) * 2 * kMaxN);
+    float* arr[] = {last_ph_, sum_ph_, smooth_, frozen_, ffrq_};
+    for (float* p : arr) std::memset(p, 0, sizeof(float) * B);
+    for (int k = 0; k < N_; ++k) win_[k] = 0.5f - 0.5f * std::cos(kTwoPi * (float)k / (float)N_);
+    frozen_valid_ = false;
+}
+
+void FxSpectral::process(const Ctl& c, float* x, const float* side, int n) {
+    const int lat = N_ - hop_;  // input FIFO fill before the first frame
+    for (int i = 0; i < n; ++i) {
+        in_[rover_] = x[i];
+        side_in_[rover_] = side ? side[i] : 0.0f;
+        x[i] = out_[rover_ - lat];
+        if (++rover_ >= N_) {
+            rover_ = lat;
+            frame(c, side != nullptr);
+        }
+    }
+}
+
+void FxSpectral::frame(const Ctl& c, bool have_side) {
+    const int N = N_, B = N / 2 + 1, hop = hop_;
+    const float osamp = (float)(N / hop);
+    const float expct = kTwoPi * (float)hop / (float)N;
+    for (int k = 0; k < N; ++k) tmp_[k] = in_[k] * win_[k];
+    f_->forward(tmp_, re_, im_);
+    const bool vocoder = c.freeze > 0.0f || c.shift_semi != 0.0f || c.scramble > 0.0f;
+    for (int b = 0; b < B; ++b) {
+        const float m = std::sqrt(re_[b] * re_[b] + im_[b] * im_[b]);
+        const float ph = std::atan2(im_[b], re_[b]);
+        float d = ph - last_ph_[b] - (float)b * expct;
+        last_ph_[b] = ph;
+        d -= kTwoPi * std::round(d / kTwoPi);
+        frq_[b] = (float)b + d * osamp / kTwoPi;  // true frequency, in bins
+        mag_[b] = m;
+        omag_[b] = m;
+    }
+    // Gain map: column at the position (wrapping), band by log frequency.
+    if (c.map && c.depth > 0.0f) {
+        const float tpos = c.position * (float)kFxMapT;
+        const int t0 = (int)std::floor(tpos);
+        const float tf = tpos - (float)t0;
+        const int ta = ((t0 % kFxMapT) + kFxMapT) % kFxMapT, tb = (ta + 1) % kFxMapT;
+        const float* ca = c.map + ta * kFxMapF;
+        const float* cb = c.map + tb * kFxMapF;
+        const float binhz = c.fs / (float)N;
+        const float span = std::log2(1000.0f);  // 20 Hz .. 20 kHz
+        for (int b = 1; b < B; ++b) {
+            const float f = (float)b * binhz;
+            float band = std::log2(std::max(f, 20.0f) / 20.0f) / span * (float)kFxMapF - 0.5f;
+            band = std::clamp(band, 0.0f, (float)(kFxMapF - 1));
+            const int i0 = std::min((int)band, kFxMapF - 2);
+            const float bf = band - (float)i0;
+            const float ga = ca[i0] + bf * (ca[i0 + 1] - ca[i0]);
+            const float gb = cb[i0] + bf * (cb[i0 + 1] - cb[i0]);
+            const float g = ga + tf * (gb - ga);
+            if (g != 0.0f) omag_[b] *= db_to_lin(g * c.depth);
+        }
+    }
+    // Cross-synthesis: the sidechain's spectral envelope replaces the main
+    // sound's (both smoothed over about a third of an octave).
+    if (have_side && c.cross > 0.0f) {
+        for (int k = 0; k < N; ++k) tmp_[k] = side_in_[k] * win_[k];
+        f_->forward(tmp_, sre_, sim_);
+        for (int b = 0; b < B; ++b) smag_[b] = std::sqrt(sre_[b] * sre_[b] + sim_[b] * sim_[b]);
+        float sa = 0.0f, sb = 0.0f;
+        int lo = 0, hi = -1;
+        for (int b = 0; b < B; ++b) {
+            const int w = 1 + b / 8;
+            const int nlo = std::max(0, b - w), nhi = std::min(B - 1, b + w);
+            while (hi < nhi) {
+                ++hi;
+                sa += omag_[hi];
+                sb += smag_[hi];
+            }
+            while (lo < nlo) {
+                sa -= omag_[lo];
+                sb -= smag_[lo];
+                ++lo;
+            }
+            const float cnt = (float)(hi - lo + 1);
+            env_a_[b] = std::max(sa / cnt, 1e-9f);
+            env_b_[b] = std::max(sb / cnt, 0.0f);
+        }
+        for (int b = 0; b < B; ++b) omag_[b] *= std::pow(env_b_[b] / env_a_[b], c.cross);
+    }
+    // Smear: each bin's magnitude decays slowly instead of following at once.
+    if (c.smear > 0.0f) {
+        for (int b = 0; b < B; ++b) {
+            smooth_[b] = std::max(omag_[b], c.smear * smooth_[b] + (1.0f - c.smear) * omag_[b]);
+            omag_[b] = smooth_[b];
+        }
+    } else {
+        for (int b = 0; b < B; ++b) smooth_[b] = omag_[b];
+    }
+    // Freeze: hold the spectrum taken when freeze rose above zero.
+    if (c.freeze > 0.0f) {
+        if (!frozen_valid_) {
+            for (int b = 0; b < B; ++b) {
+                frozen_[b] = omag_[b];
+                ffrq_[b] = frq_[b];
+            }
+            frozen_valid_ = true;
+        }
+        for (int b = 0; b < B; ++b) {
+            omag_[b] += c.freeze * (frozen_[b] - omag_[b]);
+            frq_[b] += c.freeze * (ffrq_[b] - frq_[b]);
+        }
+    } else {
+        frozen_valid_ = false;
+    }
+    if (!vocoder) {
+        // Phases untouched: scale each bin (exact when nothing changes).
+        for (int b = 0; b < B; ++b) {
+            const float g = mag_[b] > 1e-20f ? omag_[b] / mag_[b] : 0.0f;
+            re_[b] *= g;
+            im_[b] *= g;
+            sum_ph_[b] = last_ph_[b];
+        }
+    } else {
+        // Phase vocoder: shift by the pitch ratio, then accumulate phase.
+        const float r = std::pow(2.0f, c.shift_semi / 12.0f);
+        for (int b = 0; b < B; ++b) {
+            mag_[b] = 0.0f;
+            env_a_[b] = 0.0f;
+        }
+        for (int b = 0; b < B; ++b) {
+            const int t = (int)std::lround((float)b * r);
+            if (t < 0 || t >= B) continue;
+            mag_[t] += omag_[b];
+            env_a_[t] = frq_[b] * r;
+        }
+        for (int b = 0; b < B; ++b) {
+            sum_ph_[b] += kTwoPi * env_a_[b] / osamp;
+            if (c.scramble > 0.0f) sum_ph_[b] += c.scramble * kPi * rand_bi(rng_);
+            sum_ph_[b] -= kTwoPi * std::floor(sum_ph_[b] / kTwoPi);
+            re_[b] = mag_[b] * std::cos(sum_ph_[b]);
+            im_[b] = mag_[b] * std::sin(sum_ph_[b]);
+        }
+    }
+    f_->inverse(re_, im_, tmp_);
+    // Hann analysis x synthesis at hop N/4 sums to 1.5.
+    const float norm = 1.0f / 1.5f;
+    for (int k = 0; k < N; ++k) acc_[k] += tmp_[k] * win_[k] * norm;
+    for (int k = 0; k < hop; ++k) out_[k] = acc_[k];
+    std::memmove(acc_, acc_ + hop, sizeof(float) * (std::size_t)N);
+    std::memset(acc_ + N, 0, sizeof(float) * (std::size_t)hop);
+    std::memmove(in_, in_ + hop, sizeof(float) * (std::size_t)(N - hop));
+    std::memmove(side_in_, side_in_ + hop, sizeof(float) * (std::size_t)(N - hop));
+}
+
+// ------------------------------------------------------------------ kernel
+bool FxKernel::init(Arena& a) {
+    hist_ = a.alloc<float>(kHist);
+    reset();
+    return hist_ != nullptr;
+}
+
+void FxKernel::reset() {
+    if (hist_) std::memset(hist_, 0, sizeof(float) * kHist);
+    w_ = 0;
+    dc_x_ = dc_y_ = 0.0f;
+}
+
+void FxKernel::process(const FxSettings& s, float drive, int spacing, int rank, float out_gain, float* x, int n,
+                       float fs) {
+    const int N = std::min(s.kernel_n, kFxKernelN);
+    rank = std::min(rank, s.kernel_rank);
+    spacing = std::clamp(spacing, 1, kHist / kFxKernelN);
+    const float R = 1.0f - kTwoPi * 10.0f / fs;
+    for (int i = 0; i < n; ++i) {
+        hist_[w_] = drive * x[i];
+        float y = 0.0f;
+        for (int r = 0; r < rank; ++r) {
+            const float* v = s.kernel_v[r];
+            float acc = 0.0f;
+            int idx = w_;
+            for (int k = 0; k < N; ++k) {
+                acc += v[k] * hist_[idx];
+                idx = (idx - spacing) & (kHist - 1);
+            }
+            y += s.kernel_lambda[r] * acc * acc;
+        }
+        const float o = y - dc_x_ + R * dc_y_;  // squares carry DC
+        dc_x_ = y;
+        dc_y_ = o;
+        x[i] = o * out_gain;
+        w_ = (w_ + 1) & (kHist - 1);
+    }
+}
+
+void fx_kernel_from_matrix(const float* K, int n, int rank, FxSettings& s, float* scratch) {
+    n = std::clamp(n, 0, kFxKernelN);
+    rank = std::clamp(rank, 0, std::min(n, kFxKernelRank));
+    float* A = scratch;
+    float* V = scratch + n * n;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            A[i * n + j] = 0.5f * (K[i * n + j] + K[j * n + i]);
+            V[i * n + j] = i == j ? 1.0f : 0.0f;
+        }
+    // Cyclic Jacobi.
+    for (int sweep = 0; sweep < 60; ++sweep) {
+        double off = 0.0;
+        for (int p = 0; p < n; ++p)
+            for (int q = p + 1; q < n; ++q) off += (double)A[p * n + q] * A[p * n + q];
+        if (off < 1e-18) break;
+        for (int p = 0; p < n; ++p)
+            for (int q = p + 1; q < n; ++q) {
+                const float apq = A[p * n + q];
+                if (std::fabs(apq) < 1e-30f) continue;
+                const float theta = (A[q * n + q] - A[p * n + p]) / (2.0f * apq);
+                const float t = (theta >= 0 ? 1.0f : -1.0f) / (std::fabs(theta) + std::sqrt(theta * theta + 1.0f));
+                const float c = 1.0f / std::sqrt(t * t + 1.0f), sn = t * c;
+                for (int k = 0; k < n; ++k) {
+                    const float akp = A[k * n + p], akq = A[k * n + q];
+                    A[k * n + p] = c * akp - sn * akq;
+                    A[k * n + q] = sn * akp + c * akq;
+                }
+                for (int k = 0; k < n; ++k) {
+                    const float apk = A[p * n + k], aqk = A[q * n + k];
+                    A[p * n + k] = c * apk - sn * aqk;
+                    A[q * n + k] = sn * apk + c * aqk;
+                }
+                for (int k = 0; k < n; ++k) {
+                    const float vkp = V[k * n + p], vkq = V[k * n + q];
+                    V[k * n + p] = c * vkp - sn * vkq;
+                    V[k * n + q] = sn * vkp + c * vkq;
+                }
+            }
+    }
+    // The largest |lambda| first.
+    int order[kFxKernelN];
+    for (int i = 0; i < n; ++i) order[i] = i;
+    std::sort(order, order + n, [&](int a, int b) { return std::fabs(A[a * n + a]) > std::fabs(A[b * n + b]); });
+    float total = 0.0f;
+    for (int r = 0; r < rank; ++r) total += std::fabs(A[order[r] * n + order[r]]);
+    s.kernel_n = n;
+    s.kernel_rank = rank;
+    for (int r = 0; r < kFxKernelRank; ++r) {
+        s.kernel_lambda[r] = 0.0f;
+        for (int k = 0; k < kFxKernelN; ++k) s.kernel_v[r][k] = 0.0f;
+    }
+    for (int r = 0; r < rank; ++r) {
+        const int e = order[r];
+        s.kernel_lambda[r] = total > 0.0f ? A[e * n + e] / total : 0.0f;
+        for (int k = 0; k < n; ++k) s.kernel_v[r][k] = V[k * n + e];
+    }
+}
+
+// ------------------------------------------------------------------ conv bank
+std::size_t FxConvBank::bytes_needed(int count, int block, int max_len) {
+    return (std::size_t)count * (ZlConvolver::bytes_needed(block, max_len, 512) + 4096);
+}
+
+bool FxConvBank::init(Arena& a, int count, int block, int max_len, int fade_blocks) {
+    count_ = std::clamp(count, 0, kFxFrames);
+    for (int k = 0; k < count_; ++k) {
+        if (!cv_[k].init(a, block, max_len, fade_blocks, 512)) return false;
+        len_[k].store(0, std::memory_order_relaxed);
+    }
+    return true;
+}
+
+bool FxConvBank::try_load(int k, const float* h, int n) {
+    if (k < 0 || k >= count_) return true;
+    if (n <= 0) {
+        if (!cv_[k].try_load(zero_, 1)) return false;
+        len_[k].store(0, std::memory_order_release);
+        return true;
+    }
+    n = std::min(n, cv_[k].max_length());
+    if (!cv_[k].try_load(h, n)) return false;
+    len_[k].store(n, std::memory_order_release);
+    return true;
+}
+
+void FxConvBank::reset_state() {
+    for (int k = 0; k < count_; ++k) cv_[k].reset_state();
+}
+
+// ------------------------------------------------------------------ rack
+namespace {
+int pow2_at_least(int n) {
+    int s = 1;
+    while (s < n) s <<= 1;
+    return s;
+}
+constexpr int kDryMax = FxSpectral::kMaxN + kFxSub;
+}  // namespace
+
+std::size_t FxRack::bytes_needed(const Config& c) {
+    std::size_t b = 0;
+    b += 2 * (sizeof(float) * (std::size_t)pow2_at_least((int)(c.max_motion_s * c.fs) + 16) + 128);
+    b += 2 * FxSpectral::bytes_needed();
+    b += sizeof(float) * 8192 + 128;
+    b += FxConvBank::bytes_needed(kFxFrames, c.block, c.max_frame);
+    b += FxConvBank::bytes_needed(kFxHarmonics, c.block, c.max_frame);
+    b += kFxSlots * (sizeof(float) * (std::size_t)pow2_at_least(kDryMax) + 128);
+    b += sizeof(float) * (std::size_t)pow2_at_least((int)(c.max_feedback_s * c.fs) + 2 * kFxSub) + 128;
+    b += 8 * (kFxSub * sizeof(float) + 128);
+    return b + (64 << 10);
+}
+
+bool FxRack::init(Arena& a, const Config& c, MainFn main, void* ctx) {
+    cfg_ = c;
+    main_ = main;
+    ctx_ = ctx;
+    for (auto& m : motion_)
+        if (!m.init(a, (int)(c.max_motion_s * c.fs))) return false;
+    for (auto& s : spectral_)
+        if (!s.init(a)) return false;
+    if (!kernel_.init(a)) return false;
+    const int fade = std::max(1, (int)std::lround(0.015f * c.fs / (float)c.block));
+    if (!morph_.init(a, kFxFrames, c.block, c.max_frame, fade)) return false;
+    if (!harm_.init(a, kFxHarmonics, c.block, c.max_frame, fade)) return false;
+    dry_size_ = pow2_at_least(kDryMax);
+    for (auto& d : dry_) d = a.alloc<float>((std::size_t)dry_size_);
+    fb_size_ = pow2_at_least((int)(c.max_feedback_s * c.fs) + 2 * kFxSub);
+    fb_ = a.alloc<float>((std::size_t)fb_size_);
+    a_ = a.alloc<float>(kFxSub);
+    b_ = a.alloc<float>(kFxSub);
+    xin_ = a.alloc<float>(kFxSub);
+    mtmp_ = a.alloc<float>(kFxSub);
+    macc_ = a.alloc<float>(kFxSub);
+    hbuf_ = a.alloc<float>(kFxSub);
+    for (auto& m : modv_) m.store(0.0f, std::memory_order_relaxed);
+    if (a.failed()) return false;
+    s_ = nullptr;
+    trivial_ = true;
+    reset_state();
+    return true;
+}
+
+void FxRack::reset_state() {
+    for (auto& s : shaper_) s.reset();
+    for (auto& m : motion_) m.reset();
+    for (auto& f : filter_) f.reset();
+    for (auto& s : spectral_) s.reset(s.size());
+    kernel_.reset();
+    morph_.reset_state();
+    harm_.reset_state();
+    for (auto& d : dry_)
+        if (d) std::memset(d, 0, sizeof(float) * (std::size_t)dry_size_);
+    for (int& w : dry_w_) w = 0;
+    if (fb_) std::memset(fb_, 0, sizeof(float) * (std::size_t)fb_size_);
+    fb_w_ = 0;
+    fb_lp_ = fb_dc_x_ = fb_dc_y_ = 0.0f;
+    for (int k = 0; k < kFxLfos; ++k) {
+        lfo_ph_[k] = 0.0;
+        lfo_hold_[k] = lfo_prev_[k] = lfo_next_[k] = 0.0f;
+    }
+    for (float& e : env_) e = 0.0f;
+    for (float& m : mods_) m = 0.0f;
+    std::memset(last_out_, 0, sizeof last_out_);
+    std::memset(off_, 0, sizeof off_);
+    morph_pos_ = -1.0f;
+    for (float& w : morph_w_) w = 0.0f;
+    harm_dc_x_ = harm_dc_y_ = 0.0f;
+    spec_clock_[0] = spec_clock_[1] = 0.0;
+}
+
+void FxRack::apply(const FxSettings& s) {
+    s_ = &s;
+    int count[kFxTypes] = {};
+    int lat = 0;
+    bool has_mod = false;
+    for (const FxMod& m : s.mod)
+        if (m.src != kModNone && m.amount != 0.0f) has_mod = true;
+    for (int i = 0; i < kFxSlots; ++i) {
+        const int t = i < s.n ? s.slot[i].type : kFxNone;
+        int inst = -1;
+        if (t > kFxNone && t < kFxTypes && count[t] < kFxMaxOfType[t]) inst = count[t]++;
+        if (t != types_[i] || inst != inst_[i]) {
+            // A new stage here: start it from silence.
+            switch (t) {
+                case kFxShaper: if (inst >= 0) shaper_[inst].reset(); break;
+                case kFxMotion: if (inst >= 0) motion_[inst].reset(); break;
+                case kFxFilter: if (inst >= 0) filter_[inst].reset(); break;
+                case kFxKernel: kernel_.reset(); break;
+                default: break;
+            }
+            if (dry_[i]) std::memset(dry_[i], 0, sizeof(float) * (std::size_t)dry_size_);
+        }
+        types_[i] = t;
+        inst_[i] = inst;
+        lat_[i] = 0;
+        if (t == kFxSpectral && inst >= 0) {
+            const int N = 256 << (int)fx_to_plain(kSpectralP[0], s.slot[i].p[0]);
+            if (spectral_[inst].size() != N) spectral_[inst].reset(N);
+            lat_[i] = spectral_[inst].latency();
+        }
+        lat += lat_[i];
+    }
+    latency_.store(lat, std::memory_order_relaxed);
+    const FxSlot& s0 = s.slot[0];
+    trivial_ = s.n == 1 && s0.type == kFxResponse && s0.on && s0.mix >= 1.0f &&
+               std::fabs(fx_to_plain(kResponseP[0], s0.p[0])) < 1e-3f && !s.feedback.on && !has_mod;
+}
+
+void FxRack::update_mods(const float* x, const float* side, int n) {
+    const FxSettings& s = *s_;
+    const float fs = cfg_.fs;
+    for (int k = 0; k < kFxLfos; ++k) {
+        const FxLfo& l = s.lfo[k];
+        const float rate = l.sync ? std::max(s.bpm, 1.0f) / 60.0f / std::max(l.beats, 1.0f / 16.0f) : l.rate_hz;
+        const float ph = (float)lfo_ph_[k];
+        float v = 0.0f;
+        switch (l.shape) {
+            case kLfoSine: v = std::sin(kTwoPi * ph); break;
+            case kLfoTriangle: v = ph < 0.5f ? 4.0f * ph - 1.0f : 3.0f - 4.0f * ph; break;
+            case kLfoSawUp: v = 2.0f * ph - 1.0f; break;
+            case kLfoSawDown: v = 1.0f - 2.0f * ph; break;
+            case kLfoSquare: v = ph < 0.5f ? 1.0f : -1.0f; break;
+            case kLfoHold: v = lfo_hold_[k]; break;
+            default: {
+                const float t = 0.5f - 0.5f * std::cos(kPi * ph);
+                v = lfo_prev_[k] + t * (lfo_next_[k] - lfo_prev_[k]);
+                break;
+            }
+        }
+        mods_[kModLfo1 + k] = v;
+        lfo_ph_[k] += (double)rate * n / fs;
+        if (lfo_ph_[k] >= 1.0) {
+            lfo_ph_[k] -= std::floor(lfo_ph_[k]);
+            lfo_hold_[k] = rand_bi(rng_);
+            lfo_prev_[k] = lfo_next_[k];
+            lfo_next_[k] = rand_bi(rng_);
+        }
+    }
+    for (int k = 0; k < kFxEnvs; ++k) {
+        const FxEnv& e = s.env[k];
+        const float* src = e.source == kEnvInput ? x : e.source == kEnvSidechain ? side : last_out_;
+        const float g = db_to_lin(e.gain_db);
+        const float att = 1.0f - std::exp(-1.0f / std::max(1e-4f, e.attack_ms * 0.001f * fs));
+        const float rel = 1.0f - std::exp(-1.0f / std::max(1e-4f, e.release_ms * 0.001f * fs));
+        float v = env_[k];
+        for (int i = 0; i < n; ++i) {
+            const float a = src ? std::fabs(src[i]) * g : 0.0f;
+            v += (a > v ? att : rel) * (a - v);
+        }
+        env_[k] = v;
+        mods_[kModEnv1 + k] = std::min(v, 1.0f);
+    }
+    for (int k = 0; k < kFxMacros; ++k) mods_[kModMacro1 + k] = s.macro[k];
+    for (int k = 0; k < kModSources; ++k) modv_[k].store(mods_[k], std::memory_order_relaxed);
+    std::memset(off_, 0, sizeof off_);
+    for (const FxMod& m : s.mod) {
+        if (m.src <= kModNone || m.src >= kModSources || m.amount == 0.0f) continue;
+        if (m.slot < 0 || m.slot > kFxSlots || m.param < -1 || m.param >= kFxParams) continue;
+        off_[m.slot][m.param + 1] += m.amount * mods_[m.src];
+    }
+}
+
+float FxRack::eff(int slot, int param, float norm) const {
+    return std::clamp(norm + off_[slot][param + 1], 0.0f, 1.0f);
+}
+
+void FxRack::run_stage(int i, float* buf, const float* side, int n, int offset) {
+    const FxSettings& s = *s_;
+    const FxSlot& sl = s.slot[i];
+    const int t = types_[i], inst = inst_[i];
+    float* dry = b_;
+    // Dry copy, delayed by this stage's latency.
+    {
+        const int mask = dry_size_ - 1;
+        float* d = dry_[i];
+        int w = dry_w_[i];
+        for (int k = 0; k < n; ++k) {
+            d[w] = buf[k];
+            dry[k] = d[(w - lat_[i]) & mask];
+            w = (w + 1) & mask;
+        }
+        dry_w_[i] = w;
+    }
+    if (!sl.on || inst < 0 || t <= kFxNone) {
+        std::memcpy(buf, dry, sizeof(float) * (std::size_t)n);
+        return;
+    }
+    const float fs = cfg_.fs;
+    const FxParamInfo* info = fx_params(t);
+    auto P = [&](int k) { return fx_to_plain(info[k], eff(i, k, sl.p[k])); };
+    switch (t) {
+        case kFxResponse: {
+            main_(ctx_, buf, mtmp_, n, offset);
+            const float g = db_to_lin(P(0));
+            for (int k = 0; k < n; ++k) buf[k] = g * mtmp_[k];
+            break;
+        }
+        case kFxShaper:
+            shaper_[inst].process(s.curve[inst], db_to_lin(P(0)), P(1), db_to_lin(P(2)), buf, n, fs);
+            break;
+        case kFxMotion:
+            motion_[inst].process(P(0), P(1), P(2), (int)P(3), P(4), P(5), buf, n, fs);
+            break;
+        case kFxFilter: filter_[inst].process((int)P(0), P(1), P(2), P(3), buf, n, fs); break;
+        case kFxSpectral: {
+            FxSpectral::Ctl c;
+            c.map = s.map[inst];
+            const float beats = P(1);
+            float pos = P(2);
+            if (beats > 0.0f) {
+                // Loop through the map once every `beats` at the tempo.
+                const double len = (double)beats * 60.0 / std::max(s.bpm, 1.0f) * fs;
+                spec_clock_[inst] += n;
+                if (spec_clock_[inst] >= len) spec_clock_[inst] -= len * std::floor(spec_clock_[inst] / len);
+                pos += (float)(spec_clock_[inst] / len);
+            }
+            c.position = pos - std::floor(pos);
+            c.depth = P(3);
+            c.freeze = P(4);
+            c.smear = P(5);
+            c.scramble = P(6);
+            c.shift_semi = P(7);
+            c.cross = P(8);
+            c.fs = fs;
+            spectral_[inst].process(c, buf, side, n);
+            break;
+        }
+        case kFxMorph: {
+            int loaded[kFxFrames], nl = 0;
+            for (int k = 0; k < kFxFrames; ++k)
+                if (morph_.length(k) > 0) loaded[nl++] = k;
+            if (nl == 0) break;  // no frames: passes the input
+            const float target = P(0) * (float)(nl - 1);
+            const float glide = P(2) * 0.001f * fs;
+            const bool first = morph_pos_ < 0.0f;
+            if (first) morph_pos_ = target;
+            else morph_pos_ += (glide > 1.0f ? 1.0f - std::exp(-(float)n / glide) : 1.0f) * (target - morph_pos_);
+            float w1[kFxFrames] = {};
+            const int f0 = std::min((int)morph_pos_, nl - 1);
+            const float fr = morph_pos_ - (float)f0;
+            w1[loaded[f0]] = 1.0f - fr;
+            if (f0 + 1 < nl) w1[loaded[f0 + 1]] = fr;
+            if (first)
+                for (int k = 0; k < kFxFrames; ++k) morph_w_[k] = w1[k];
+            std::memset(macc_, 0, sizeof(float) * (std::size_t)n);
+            for (int j = 0; j < nl; ++j) {
+                const int k = loaded[j];
+                morph_.conv(k).process(buf, mtmp_, n);
+                const float wa = morph_w_[k], wb = w1[k];
+                if (wa == 0.0f && wb == 0.0f) continue;
+                for (int q = 0; q < n; ++q) macc_[q] += (wa + (wb - wa) * (float)(q + 1) / (float)n) * mtmp_[q];
+            }
+            for (int k = 0; k < kFxFrames; ++k) morph_w_[k] = w1[k];
+            const float g = db_to_lin(P(1));
+            for (int q = 0; q < n; ++q) buf[q] = g * macc_[q];
+            break;
+        }
+        case kFxHarmonic: {
+            const float d = db_to_lin(P(0));
+            const float og = db_to_lin(P(6));
+            float* lin = xin_;
+            for (int q = 0; q < n; ++q) lin[q] = std::clamp(d * buf[q], -1.0f, 1.0f);
+            float hsum[kFxSub] = {};
+            std::memset(macc_, 0, sizeof(float) * (std::size_t)n);
+            for (int o = 0; o < kFxHarmonics; ++o) {
+                // T_n(x) - T_n(0): Chebyshev polynomials send a full-scale
+                // sine to its n-th harmonic alone.
+                for (int q = 0; q < n; ++q) {
+                    const float u = lin[q], u2 = u * u;
+                    float v;
+                    switch (o) {
+                        case 0: v = u; break;
+                        case 1: v = 2.0f * u2; break;
+                        case 2: v = (4.0f * u2 - 3.0f) * u; break;
+                        default: v = 8.0f * u2 * u2 - 8.0f * u2; break;
+                    }
+                    mtmp_[q] = v;
+                }
+                // Each order through its own response (none loaded: as is).
+                const float* r = mtmp_;
+                if (harm_.length(o) > 0) {
+                    harm_.conv(o).process(mtmp_, hbuf_, n);
+                    r = hbuf_;
+                }
+                const float g = P(1 + o);
+                if (o == 0)
+                    for (int q = 0; q < n; ++q) macc_[q] += g * r[q];
+                else
+                    for (int q = 0; q < n; ++q) hsum[q] += g * r[q];
+            }
+            const float R = 1.0f - kTwoPi * 10.0f / fs;
+            for (int q = 0; q < n; ++q) {
+                const float h = hsum[q] - harm_dc_x_ + R * harm_dc_y_;  // even orders carry DC
+                harm_dc_x_ = hsum[q];
+                harm_dc_y_ = h;
+                buf[q] = og * (macc_[q] + h);
+            }
+            break;
+        }
+        case kFxKernel:
+            kernel_.process(s, db_to_lin(P(0)), (int)P(1), (int)P(2), db_to_lin(P(3)), buf, n, fs);
+            break;
+        default: break;
+    }
+    const float mix = eff(i, -1, sl.mix);
+    if (mix < 1.0f)
+        for (int k = 0; k < n; ++k) buf[k] = dry[k] + mix * (buf[k] - dry[k]);
+}
+
+void FxRack::process(const float* x, const float* side, float* y, int n) {
+    if (const FxSettings* ns = mail_.fetch()) apply(*ns);
+    if (!s_ || trivial_) {
+        main_(ctx_, x, y, n, 0);
+        return;
+    }
+    const FxSettings& s = *s_;
+    const float fs = cfg_.fs;
+    const FxSlot& fbs = s.feedback;
+    for (int o = 0; o < n; o += kFxSub) {
+        const int m = std::min(kFxSub, n - o);
+        update_mods(x + o, side ? side + o : nullptr, m);
+        // Chain input: the input plus the loop's return.
+        if (fbs.on) {
+            auto FP = [&](int k) { return fx_to_plain(kFeedbackP[k], eff(kFxSlots, k, fbs.p[k])); };
+            const float amt = FP(0);
+            const int D = std::clamp((int)std::lround(FP(1) * 0.001f * fs), kFxSub, fb_size_ - kFxSub);
+            const float lpc = 1.0f - std::exp(-kTwoPi * FP(2) / fs);
+            const float drive = 1.0f + 9.0f * FP(3);
+            const float R = 1.0f - kTwoPi * FP(4) / fs;
+            const int mask = fb_size_ - 1;
+            for (int i = 0; i < m; ++i) {
+                const float v = fb_[(fb_w_ + i - D) & mask];
+                fb_lp_ += lpc * (v - fb_lp_);
+                const float h = fb_lp_ - fb_dc_x_ + R * fb_dc_y_;
+                fb_dc_x_ = fb_lp_;
+                fb_dc_y_ = h;
+                a_[i] = x[o + i] + amt * std::tanh(drive * h) / drive;
+            }
+        } else {
+            std::memcpy(a_, x + o, sizeof(float) * (std::size_t)m);
+        }
+        for (int i = 0; i < s.n && i < kFxSlots; ++i) run_stage(i, a_, side ? side + o : nullptr, m, o);
+        if (fbs.on) {
+            const int mask = fb_size_ - 1;
+            for (int i = 0; i < m; ++i) fb_[(fb_w_ + i) & mask] = a_[i];
+            fb_w_ = (fb_w_ + m) & mask;
+        }
+        std::memcpy(last_out_, a_, sizeof(float) * (std::size_t)m);
+        std::memcpy(y + o, a_, sizeof(float) * (std::size_t)m);
+    }
+}
+
+}  // namespace kc
