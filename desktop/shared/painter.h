@@ -42,6 +42,9 @@ public:
     // Host tempo (plugin audio thread; lock-free). A tempo-synced response
     // is rebuilt by the worker itself when this changes, editor open or not.
     void set_host_bpm(float bpm) { host_bpm_.store(bpm, std::memory_order_relaxed); }
+    // Change smoothing (ms) of the response being handed to the sink, so
+    // the sink can set the crossfade before loading it.
+    float fade_ms() const { return fade_ms_.load(std::memory_order_relaxed); }
     float host_bpm() const { return host_bpm_.load(std::memory_order_relaxed); }
 
 private:
@@ -57,6 +60,7 @@ private:
     std::vector<float> ir_;
     int ir_fs_ = 48000;
     std::atomic<float> host_bpm_{0.0f};
+    std::atomic<float> fade_ms_{15.0f};
 };
 
 // Right-hand panel width for a window of the given width (300..420 px).

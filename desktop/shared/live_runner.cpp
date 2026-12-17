@@ -31,8 +31,8 @@ void LiveRunner::configure(const Params& p) {
     if (wake) cv_.notify_all();
 }
 
-void LiveRunner::canvas_fade(kc::IrTarget& sw, float fs, int block) {
-    sw.set_fade(canvas_fade_blocks(fs, block), kc::FadeShape::Linear);
+void LiveRunner::canvas_fade(kc::IrTarget& sw, float fs, int block, float fade_ms) {
+    sw.set_fade(canvas_fade_blocks(fs, block, fade_ms), kc::FadeShape::Linear);
 }
 
 int LiveRunner::step(kc::LiveIr& live, kc::IrTarget& sw, float fs, int block) {

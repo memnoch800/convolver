@@ -66,6 +66,8 @@ struct Params {
     float file_start_s = 0.0f;    // where in the file the response starts
     float file_len_s = 3.0f;      // how much of it is used
     bool file_reverse = false;    // play that part backwards
+    // v8: how long a new canvas / file response takes to blend in.
+    float canvas_fade_ms = 15.0f;
     bool operator==(const Params& o) const;
     bool operator!=(const Params& o) const { return !(*this == o); }
 };
@@ -134,8 +136,9 @@ MidiMap default_midi_map();
 constexpr float kLiveMaxWindowS = 2.0f;
 kc::LiveIrParams live_params(const Params& p, float fs);
 int live_fade_blocks(const Params& p, float fs, int block);
-// Canvas edits: 15 ms linear crossfade (50 ms before v0.8).
-int canvas_fade_blocks(float fs, int block);
+// Canvas edits: linear crossfade, 15 ms unless changed (50 ms before v0.8).
+constexpr float kCanvasFadeMinMs = 5.0f, kCanvasFadeMaxMs = 500.0f;
+int canvas_fade_blocks(float fs, int block, float fade_ms = 15.0f);
 
 // Effective tempo, spacing and layout for a build.
 float effective_bpm(const Params& p, float host_bpm);
@@ -272,7 +275,7 @@ public:
     unsigned revision() const { return revision_; }
     void touch() { ++revision_; }
 
-    // State blob (plugin state). Writes version 7, reads 1 to 7.
+    // State blob (plugin state). Writes version 8, reads 1 to 8.
     void serialize(std::vector<std::uint8_t>& out) const;
     bool deserialize(const std::uint8_t* data, std::size_t size);
 

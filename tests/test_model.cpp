@@ -164,6 +164,7 @@ static void test_state() {
     b.brush.hard = true;
     b.prm.live_instant = true;
     b.prm.live_instant_blocks = 4;
+    b.prm.canvas_fade_ms = 120.0f;
     b.begin_stroke(30, 40, false);
     b.stroke_to(60, 80);
     b.end_stroke();
@@ -172,14 +173,22 @@ static void test_state() {
     CanvasModel c;
     const bool ok2 = c.deserialize(s1.data(), s1.size());
     c.serialize(s2);
-    std::printf("  v7 blob %zu bytes: loaded %d, re-serialised identical %d, mapping kept %d\n", s1.size(),
+    std::printf("  v8 blob %zu bytes: loaded %d, re-serialised identical %d, mapping kept %d\n", s1.size(),
                 (int)ok2, (int)(s1 == s2), (int)(c.midi == b.midi));
     CHECK(ok2 && s1 == s2 && c.prm == b.prm && c.midi == b.midi && c.cv.paint.re == b.cv.paint.re &&
           c.cv.bg.im == b.cv.bg.im && c.cv.peak == b.cv.peak && c.prm.live_instant &&
-          c.prm.live_instant_blocks == 4, "v7 round trip");
+          c.prm.live_instant_blocks == 4, "v8 round trip");
+    // A v7 blob (v8 without the 4 smoothing bytes) loads with 15 ms.
+    std::vector<std::uint8_t> v7(s1.begin(), s1.end() - 4);
+    v7[4] = 7;
+    {
+        CanvasModel d;
+        const bool ok = d.deserialize(v7.data(), v7.size());
+        CHECK(ok && d.prm.canvas_fade_ms == 15.0f && d.prm.live_instant, "v7 load");
+    }
     // A v6 blob (v7 without the 17 audio-file bytes of a blob with no clip)
     // loads in canvas mode.
-    std::vector<std::uint8_t> v6(s1.begin(), s1.end() - 17);
+    std::vector<std::uint8_t> v6(v7.begin(), v7.end() - 17);
     v6[4] = 6;
     {
         CanvasModel d;
@@ -932,7 +941,7 @@ static void test_midi_generic() {
     {
         CanvasModel m;
         m.prm.midi_on = true;
-        m.midi = midi_preset(5);
+        m.midi = midi_preset(6);
         CHECK(m.midi.b.empty(), "empty preset");
         m.midi.b.push_back(midi_binding_for(kSrcCC, 1, kActLiveWindow));  // 10..2000 ms, exponential
         MidiMapper k;
@@ -1206,6 +1215,40 @@ static void test_audio_file() {
     CHECK(h.size() == 1 && h[0] == 1.0f, "no clip");
 }
 
+// Keys pitch: one canvas row lasts one cycle of the key's note; the
+// response repeats at that period; change smoothing scales the crossfade.
+static void test_key_pitch() {
+    std::printf("key pitch\n");
+    const float fs = 48000.0f;
+    CanvasModel m;
+    m.fs = fs;
+    m.prm.mapping = 0;
+    m.prm.tempo_sync = true;
+    m.prm.cells_per_row = 16;
+    m.prm.midi_on = true;
+    m.midi = midi_preset(5);
+    CHECK(m.midi.b[0].action == kActKeysPitch, "synth preset");
+    const std::string r = key_pitch(m.prm, 57, fs, 0.0f);  // A3 = 220 Hz
+    const double row = 16.0 * m.prm.cell_samples;
+    std::printf("  A3: %s, cell %.3f samples, row %.2f samples (want %.2f)\n", r.c_str(), m.prm.cell_samples, row,
+                fs / 220.0);
+    CHECK(!m.prm.tempo_sync && std::fabs(row - fs / 220.0) < 0.01, "A3 period");
+    // Too high for 16 steps per row (48000 / 16 = 3000 Hz top): octaves down.
+    key_pitch(m.prm, 69 + 36, fs, 0.0f);  // A7 = 3520 Hz
+    CHECK(std::fabs(16.0 * m.prm.cell_samples - fs / 1760.0) < 0.01, "octave down");
+    // Through the mapper: a note-on sets the spacing; transpose shifts it.
+    MidiMapper k;
+    MidiHost h;
+    m.midi.b[0].lo = 12;
+    ks(k, m, h, 0x90, 57, 100);
+    CHECK(std::fabs(16.0 * m.prm.cell_samples - fs / 440.0) < 0.01, "mapped key + transpose (%s)",
+          k.last_action.c_str());
+    // Change smoothing.
+    CHECK(canvas_fade_blocks(fs, 128, 15.0f) == 6 && canvas_fade_blocks(fs, 128, 300.0f) == 113 &&
+              canvas_fade_blocks(fs, 128, 10000.0f) == canvas_fade_blocks(fs, 128, kCanvasFadeMaxMs),
+          "smoothing blocks");
+}
+
 int main() {
     test_stroke_strength();
     test_undo_redo();
@@ -1225,6 +1268,7 @@ int main() {
     test_factory_presets();
     test_user_presets();
     test_audio_file();
+    test_key_pitch();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL MODEL TESTS PASSED\n", g_fail);
     return g_fail ? 1 : 0;
 }

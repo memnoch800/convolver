@@ -49,7 +49,7 @@ public:
     // Inside tick, with the host's DSP lock held. Returns a LiveIr result.
     int step(kc::LiveIr& live, kc::IrTarget& sw, float fs, int block);
     // Before a canvas response is loaded (DSP lock held).
-    static void canvas_fade(kc::IrTarget& sw, float fs, int block);
+    static void canvas_fade(kc::IrTarget& sw, float fs, int block, float fade_ms = 15.0f);
 
     // Performance controls (any thread, lock-free).
     // grab(): take a snapshot at the next tick, even while frozen.

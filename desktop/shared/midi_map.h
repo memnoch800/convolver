@@ -121,6 +121,8 @@ enum MidiAction {
     kActCarrier,
     kActPresetSelect,
     kActCursorFlick,
+    kActKeysPitch,    // keys: the canvas plays at the key's pitch (sets the cell spacing)
+    kActCanvasFade,   // value: change smoothing (canvas_fade_ms)
     kActCount
 };
 
@@ -134,6 +136,9 @@ struct MidiActionInfo {
     const char* help;
 };
 const MidiActionInfo& midi_action_info(int action);
+// Keys pitch: sets the cell spacing so one canvas row lasts one cycle of
+// MIDI note `note` (raster and sonified mappings). Returns a description.
+std::string key_pitch(Params& p, int note, float fs, float host_bpm);
 const char* midi_source_name(int src);
 // "C3" for note 60 (the convention of Ableton and Arturia).
 std::string midi_note_name(int note);

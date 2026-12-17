@@ -108,7 +108,7 @@ bool KspacePlugin::sink(const float* h, int n) {
     std::lock_guard<std::mutex> l(dsp_mu_);
     if (!active_) return true;  // kept by the worker; loaded on activation
     if (runner_ && runner_->enabled()) return true;  // live mode: resent when it ends
-    kcui::LiveRunner::canvas_fade(sw_, fs_.load(), kBlock);
+    kcui::LiveRunner::canvas_fade(sw_, fs_.load(), kBlock, painter_->worker().fade_ms());
     if (!sw_.try_load(h, n)) return false;
     ir_len_ = n;
     return true;
@@ -263,7 +263,7 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
                             kc::InstantLive::bytes_needed(kBlock, maxWin) + kc::LiveIr::bytes_needed(maxWin) + (1 << 20),
                         0);
             arena_.reset(mem_.data(), mem_.size());
-            const int fade = kcui::canvas_fade_blocks(fs_.load(), kBlock);
+            const int fade = kcui::canvas_fade_blocks(fs_.load(), kBlock, painter_->worker().fade_ms());
             sw_.init(arena_, kBlock, maxIr, split, fade, kChunk);
             live_.init(arena_, maxWin);
             instant_.init(arena_, kBlock, maxWin);

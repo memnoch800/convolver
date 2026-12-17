@@ -189,7 +189,21 @@ Mapping presets:
 | KeyStep 37: image / canvas | The v0.5 KeyStep canvas setup (table below) |
 | KeyStep 37: another instrument (live) | The v0.5 KeyStep live setup (table below) |
 | Pad controller (notes 36-43) | Undo, redo, grab, live on/off, cursor to start, erase mode, previous / next library preset |
+| Keyboard: play the canvas as a synth | Keys set the pitch the canvas rings at (below), CC 1 = change smoothing 15-300 ms, CC 7 = wet, CC 74 = decay |
 | Empty | Start from nothing and learn |
+
+**Playing the canvas as a synth.** With the Echoes or Texture mapping
+each canvas row is one cycle of a repeating pattern, so the response rings
+at a pitch set by *Step gap* and the steps per row; any sound with enough
+level played through it comes out at that pitch, with the image's tone.
+The keys action *play the canvas at the key's pitch* sets the step gap so
+a row lasts exactly one cycle of the key's note (A4 = 440 Hz, plus the
+row's transpose). Fewer steps per row reach higher: above the highest key
+(shown under the mapping, 3000 Hz at 16 steps and 48 kHz) notes play an
+octave lower. Raise *Smoothing* (canvas screen, also a MIDI value action)
+so note changes glide instead of click: every change of the response
+blends in over that time, 15 ms by default, up to 500 ms; a change that
+comes during a blend waits for it to finish.
 
 The Arturia KeyStep 37 presets:
 

@@ -62,6 +62,13 @@ const MidiActionInfo& midi_action_info(int a) {
          "Loads library preset round(value) when it changes."},
         {"Steps", "Step cursor flick (centre-return strip / bend)", kKindFlick, 0, 1, false, "",
          "Past 3/4 moves the cursor forward, under 1/4 back; return to the centre to flick again."},
+        {"Keys", "Keys: play the canvas at the key's pitch (synth)", kKindKeys, 0, 0, false, "transpose",
+         "Echoes and Texture mappings: each key sets the cell spacing so one canvas row lasts one cycle of "
+         "that note, so whatever you play through the canvas rings at the key's pitch (A4 = 440 Hz). Notes "
+         "above the highest one the grid can reach play an octave (or more) lower: fewer steps per row "
+         "reach higher. Raise Change smoothing so note changes glide instead of click."},
+        {"Canvas", "Change smoothing", kKindValue, 5, 500, true, "ms",
+         "How long the sound takes to blend into a new response after any canvas change."},
     };
     return t[a >= 0 && a < kActCount ? a : 0];
 }
@@ -176,6 +183,7 @@ static const char* kPresetNames[] = {
     "KeyStep 37: image / canvas",
     "KeyStep 37: another instrument (live)",
     "Pad controller (notes 36-43)",
+    "Keyboard: play the canvas as a synth",
     "Empty",
 };
 static const char* kPresetHelp[] = {
@@ -190,6 +198,9 @@ static const char* kPresetHelp[] = {
     "Pitch strip bends the snapshot, mod strip = window, aftertouch = edge fade, sustain = freeze.",
     "Eight pads sending notes 36-43 (most pad controllers' first bank): undo, redo, grab, live on/off, "
     "cursor to start, erase mode, previous / next library preset.",
+    "Any MIDI keyboard, Echoes or Texture mapping. Keys set the pitch the canvas rings at, so anything you "
+    "play through it becomes a synth voice at that note. Mod wheel (CC 1) = change smoothing (glide), "
+    "volume (CC 7) = wet, CC 74 = decay.",
     "No bindings: add your own, or learn them.",
 };
 
@@ -229,6 +240,12 @@ MidiMap midi_preset(int i) {
             for (int k = 0; k < 8; ++k) m.b.push_back(bind(kSrcNote, 36 + k, acts[k]));
             break;
         }
+        case 5:
+            m.b = {bind(kSrcKeys, 0, kActKeysPitch, 0),
+                   bind(kSrcCC, 1, kActCanvasFade, 15.0f, 300.0f),
+                   bind(kSrcCC, 7, kActWet),
+                   bind(kSrcCC, 74, kActDecay, 0.0f, 3.0f)};
+            break;
         default: break;
     }
     return m;
@@ -245,6 +262,31 @@ void midi_setup_steps(CanvasModel& m) {
 }
 
 MidiMap default_midi_map() { return midi_preset(0); }
+
+std::string key_pitch(Params& p, int note, float fs, float host_bpm) {
+    char buf[200];
+    if (p.mapping == 2) return "key pitch: use the Echoes or Texture mapping (Tones has its own pitches)";
+    const double f0 = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+    p.tempo_sync = false;
+    kc::KGrid g;
+    g.nx = NX;
+    g.ny = NY;
+    const kc::CellLayout lay = cell_layout(p, fs, host_bpm);
+    const int cols = std::max(1, kc::layout_cols(g, lay));
+    // One row (cols cells) per cycle; sonified cells last longer than the spacing.
+    const double ratio = cell_period(p, fs, host_bpm) / std::max(1e-6f, cell_spacing(p, fs, host_bpm));
+    double f = f0, d = fs / (f * cols * ratio);
+    int down = 0;
+    while (d < 1.0 && down < 10) {  // the spacing cannot go below one sample
+        f *= 0.5;
+        d *= 2.0;
+        ++down;
+    }
+    p.cell_samples = (float)std::min(d, 0.1 * fs);
+    std::snprintf(buf, sizeof buf, "pitch %s (%.1f Hz)%s", midi_note_name(note).c_str(), f,
+                  down ? ", octave(s) down: fewer steps per row reach higher" : "");
+    return buf;
+}
 
 // ---------------------------------------------------------------- mapper
 void MidiMapper::grow(std::size_t n) {
@@ -351,6 +393,10 @@ void MidiMapper::value_action(int a, float x, CanvasModel& m, const MidiHost& h)
         }
         case kActBrushLevel: m.brush.level_db = x; std::snprintf(buf, sizeof buf, "brush level %.0f dB", x); break;
         case kActBrushRadius: m.brush.radius = std::max(0.5f, x); std::snprintf(buf, sizeof buf, "brush radius %.1f", x); break;
+        case kActCanvasFade:
+            p.canvas_fade_ms = std::clamp(x, kCanvasFadeMinMs, kCanvasFadeMaxMs);
+            std::snprintf(buf, sizeof buf, "change smoothing %.0f ms", p.canvas_fade_ms);
+            break;
         case kActCarrier: p.son_carrier = std::max(0.0f, x); std::snprintf(buf, sizeof buf, "carrier %.0f Hz", x); break;
         case kActPresetSelect: {
             const int n = (int)factory_presets().size();
@@ -448,6 +494,14 @@ void MidiMapper::keys(int i, const MidiBinding& b, const Ev& e, CanvasModel& m, 
         }
         update_freeze(h);
         res = on ? last_action : "release";
+        return;
+    }
+    if (b.action == kActKeysPitch) {
+        if (!on) {
+            res = "release";
+            return;
+        }
+        res = last_action = key_pitch(m.prm, note + (int)std::lround(b.lo), m.fs, m.host_bpm);
         return;
     }
     // Paint.

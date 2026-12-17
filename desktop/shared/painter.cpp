@@ -115,6 +115,7 @@ void IrWorker::run() {
             const float hb = host_bpm();
             build_ir(c, p, fs, h, hb);
             built_bpm = effective_bpm(p, hb);
+            fade_ms_.store(p.canvas_fade_ms, std::memory_order_relaxed);
             last_c = std::move(c);
             last_p = p;
             last_fs = fs;
@@ -805,6 +806,10 @@ void Painter::draw_file_screen(float fs) {
     knob("Pre-delay", &p.predelay_ms, 0.0f, 250.0f, "%.0f ms", kopt(0.0f));
     tip("A gap before the effect starts, separating your dry note from the effect.");
     r.next();
+    knob("Smoothing", &p.canvas_fade_ms, kCanvasFadeMinMs, kCanvasFadeMaxMs, "%.0f ms", kopt(15.0f, true));
+    tip("How long the sound takes to blend into the new version when you change Start, Length or another "
+        "setting. Longer is smoother; a new change waits until the blend is done.");
+    r.next();
     ImGui::BeginGroup();
     ImGui::Dummy(ImVec2(0.0f, 0.5f * (knob_cell_height() - 30.0f) - 2.0f));
     toggle_button("Reverse", &p.file_reverse, ImVec2(kKnobW + 10.0f, 30.0f));
@@ -1058,6 +1063,11 @@ void Painter::draw_paint_column(float fs) {
         knob("Background", &prm.bg_level, 0.0f, 1.0f, "%.2f", kopt(1.0f));
         ImGui::EndDisabled();
         tip("Level of the background scan under your paint. 0: hear only what you painted.");
+        r.next();
+        knob("Smoothing", &prm.canvas_fade_ms, kCanvasFadeMinMs, kCanvasFadeMaxMs, "%.0f ms", kopt(15.0f, true));
+        tip("How long the sound takes to blend into the new version after any change (painting, a knob, "
+            "a MIDI key). Short (15 ms) feels instant; longer (100-300 ms) makes big jumps, such as playing "
+            "pitches from MIDI keys, glide instead of click. A new change waits until the blend is done.");
     }
     toggle_button("Paint only", &prm.painted_only);
     tip("Hear and see only your own paint, as if the background were silent.");
@@ -1639,6 +1649,20 @@ void Painter::draw_midi_panel() {
                     p.mapping == 2 ? mapper_.cursor_x : mapper_.raster_offset,
                     mapper_.erase_keys ? "  (keys erase)" : "");
     }
+    if (p.midi_on && binding_uses_keys(m_.midi, kActKeysPitch)) {
+        if (p.mapping == 2) {
+            ImGui::TextDisabled("Keys pitch works with the Echoes and Texture mappings.");
+        } else {
+            kc::KGrid g;
+            g.nx = NX;
+            g.ny = NY;
+            const int cols = std::max(1, kc::layout_cols(g, cell_layout(p, m_.fs, m_.host_bpm)));
+            const double top = m_.fs / (double)cols;  // spacing of one sample
+            const int note = (int)std::floor(69.0 + 12.0 * std::log2(top / 440.0));
+            ImGui::TextDisabled("Highest key at %d steps per row: %s (%.0f Hz)", cols, midi_note_name(note).c_str(), top);
+            tip("Above this key the canvas plays an octave lower. Fewer steps per row reach higher keys.");
+        }
+    }
     if (p.midi_on && binding_uses_keys(m_.midi, kActKeysGrab)) {
         if (live_ && !p.live_on) ImGui::TextDisabled("Live mode is off: the keys grab only once it is on.");
         if (mapper_.frozen()) ImGui::TextColored(ImVec4(0.2f, 0.9f, 0.8f, 1.0f), "Snapshot frozen");
@@ -1894,6 +1918,11 @@ void Painter::draw_midi_window() {
                 tip("Setting value when the control is at its highest (Inv flips the direction).%s",
                     info.log ? " In between, the value changes exponentially, which feels even for "
                                "times and frequencies." : "");
+            } else if (b.action == kActKeysPitch) {
+                int tr = (int)std::lround(b.lo);
+                ImGui::SetNextItemWidth(-1);
+                if (ImGui::DragInt("##tr", &tr, 0.2f, -48, 48, "transpose %+d")) b.lo = (float)tr;
+                tip("Semitones added to every key (12 = an octave up). 0: A4 plays 440 Hz.");
             } else if (info.kind == kKindKeys) {
                 int root = (int)std::lround(b.lo);
                 char fmt[32];

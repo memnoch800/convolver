@@ -24,7 +24,7 @@ bool Params::operator==(const Params& o) const {
            live_edge_ms == o.live_edge_ms && live_gate_db == o.live_gate_db && live_mute == o.live_mute &&
            live_instant == o.live_instant && live_instant_blocks == o.live_instant_blocks &&
            midi_on == o.midi_on && ir_source == o.ir_source && file_start_s == o.file_start_s &&
-           file_len_s == o.file_len_s && file_reverse == o.file_reverse;
+           file_len_s == o.file_len_s && file_reverse == o.file_reverse && canvas_fade_ms == o.canvas_fade_ms;
 }
 
 void Layer::zero() {
@@ -62,8 +62,9 @@ int live_fade_blocks(const Params& p, float fs, int block) {
     return std::max(1, (int)std::lround(std::max(p.live_fade_ms, 0.0f) / 1000.0f * fs / block));
 }
 
-int canvas_fade_blocks(float fs, int block) {
-    return std::max(1, (int)std::lround(0.015 * fs / block));
+int canvas_fade_blocks(float fs, int block, float fade_ms) {
+    const float ms = std::clamp(fade_ms, kCanvasFadeMinMs, kCanvasFadeMaxMs);
+    return std::max(1, (int)std::lround(0.001 * ms * fs / block));
 }
 
 float effective_bpm(const Params& p, float host_bpm) {
@@ -800,7 +801,7 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     out.clear();
     Writer w{out};
     w.put(std::uint32_t(0x3156434B));  // "KCV1"
-    w.put(std::uint32_t(7));
+    w.put(std::uint32_t(8));
     const Params& p = prm;
     w.put(p.mapping); w.put(p.max_len_s); w.put(p.decay_s); w.put(p.predelay_ms);
     w.put(p.spec_duration_s); w.put(p.spec_fmin); w.put(p.spec_fmax);
@@ -845,6 +846,8 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
         w.put(pk);
         for (float v : a->s) w.put(std::int16_t(std::lround(std::clamp(v / pk, -1.0f, 1.0f) * 32767.0f)));
     }
+    // version 8
+    w.put(p.canvas_fade_ms);
 }
 
 // Version 1: "KCV1", 1, v1 Params fields, n, re[n], im[n], peak (one layer,
@@ -853,11 +856,11 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
 // live (sidechain) fields after the v2 ones; version 4 the KeyStep fields;
 // version 5 replaces those with MIDI on/off and the MIDI mapping; version 6
 // adds the instant live mode fields at the end; version 7 the audio-file
-// response settings and clip after those.
+// response settings and clip after those; version 8 the change smoothing.
 bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
     Reader r{data, size};
     std::uint32_t magic = 0, ver = 0, n = 0;
-    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 7) return false;
+    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 8) return false;
     Params p;
     std::uint8_t b1 = 0, b2 = 0;
     bool ok = r.get(p.mapping) && r.get(p.max_len_s) && r.get(p.decay_s) && r.get(p.predelay_ms) &&
@@ -948,6 +951,10 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
             }
             c.clip = std::move(a);
         }
+    }
+    if (ver >= 8) {
+        if (!r.get(p.canvas_fade_ms)) return false;
+        p.canvas_fade_ms = std::clamp(p.canvas_fade_ms, kCanvasFadeMinMs, kCanvasFadeMaxMs);
     }
     end_stroke();
     prm = p;

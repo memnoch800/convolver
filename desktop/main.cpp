@@ -55,13 +55,16 @@ int main() {
     eng.init_context();
     Engine::Config ecfg;
     kcui::LiveRunner* live = nullptr;  // guarded by eng_mu
+    kcui::Painter* self = nullptr;     // set below; the worker starts with no job
     kcui::Painter painter([&](const float* h, int n) {
         std::lock_guard<std::mutex> l(eng_mu);
         if (!eng.running()) return true;
         if (live && live->enabled()) return true;  // live mode: resent when it ends
-        kcui::LiveRunner::canvas_fade(eng.switcher(), (float)eng.sample_rate(), Engine::kConvBlock);
+        kcui::LiveRunner::canvas_fade(eng.switcher(), (float)eng.sample_rate(), Engine::kConvBlock,
+                                      self ? self->worker().fade_ms() : 15.0f);
         return eng.try_load_ir(h, n);
     });
+    self = &painter;
     // Live mode: the second sound (a capture channel or the audio file) as
     // the impulse response, refreshed by this runner's thread.
     auto runner = std::make_unique<kcui::LiveRunner>(
