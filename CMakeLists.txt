@@ -101,7 +101,7 @@ if(KC_BUILD_DESKTOP)
     target_link_libraries(kc_painter PUBLIC comdlg32)
   endif()
   target_include_directories(kc_painter PUBLIC desktop ${IMGUI})
-  target_link_libraries(kc_painter PUBLIC kc_model kc_core miniaudio)
+  target_link_libraries(kc_painter PUBLIC kc_model miniaudio)
   if(APPLE)
     target_compile_definitions(kc_painter PUBLIC GL_SILENCE_DEPRECATION)
     target_link_libraries(kc_painter PUBLIC "-framework OpenGL" "-framework CoreFoundation"
@@ -120,7 +120,7 @@ if(KC_BUILD_DESKTOP AND KC_BUILD_APP)
   target_link_libraries(imgui PUBLIC imgui_core glfw)
 
   add_executable(kspace_convolver WIN32 desktop/main.cpp desktop/engine.cpp desktop/midi_in.cpp)
-  target_link_libraries(kspace_convolver PRIVATE kc_painter kc_core imgui miniaudio glfw)
+  target_link_libraries(kspace_convolver PRIVATE kc_painter imgui miniaudio glfw)
   if(WIN32)
     kc_add_version_resource(kspace_convolver VFT_APP kspace_convolver.exe
                             "K-space Convolver (standalone)" app.manifest 1)
@@ -164,7 +164,7 @@ if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND WIN32)
     ${SDK}/public.sdk/source/main/dllmain.cpp
     ${IMGUI}/backends/imgui_impl_win32.cpp)
   target_include_directories(kspace_convolver_vst3 PRIVATE ${SDK} plugin)
-  target_link_libraries(kspace_convolver_vst3 PRIVATE kc_painter kc_core imgui_core miniaudio vst3sdk
+  target_link_libraries(kspace_convolver_vst3 PRIVATE kc_painter imgui_core miniaudio vst3sdk
                         opengl32 gdi32 user32 shell32 ole32 dwmapi)
   kc_add_version_resource(kspace_convolver_vst3 VFT_DLL "K-space Convolver.vst3"
                           "K-space Convolver (VST3 effect)" dll.manifest 2)
@@ -199,7 +199,7 @@ if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND APPLE)
     ${SDK}/public.sdk/source/main/macmain.cpp)
   set_source_files_properties(plugin/kc_editor_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   target_include_directories(kspace_convolver_vst3 PRIVATE ${SDK} plugin)
-  target_link_libraries(kspace_convolver_vst3 PRIVATE kc_painter kc_core imgui_core miniaudio vst3sdk
+  target_link_libraries(kspace_convolver_vst3 PRIVATE kc_painter imgui_core miniaudio vst3sdk
                         "-framework Cocoa" "-framework OpenGL" "-framework Carbon")
   target_link_options(kspace_convolver_vst3 PRIVATE
     "-Wl,-exported_symbols_list,${CMAKE_SOURCE_DIR}/${SDK}/public.sdk/source/main/macexport.exp")

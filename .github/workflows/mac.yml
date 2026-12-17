@@ -1,5 +1,6 @@
 # macOS plugins: universal (Apple silicon + Intel) VST3 and Audio Unit.
-# Builds, runs the core tests and Apple's auval check, and uploads a zip.
+# Builds, runs the core tests and Apple's auval check, uploads a zip and
+# (main only) replaces the mac-test pre-release.
 name: macOS plugins
 
 on:
@@ -53,6 +54,11 @@ jobs:
           set -o pipefail
           cmake --build build -j 4 2>&1 | tee logs/build.log
 
+      - name: Core tests
+        run: |
+          set -o pipefail
+          (./build/test_core && ./build/test_model) 2>&1 | tee logs/tests.log
+
       - name: Bundle info
         continue-on-error: true
         run: |
@@ -68,6 +74,22 @@ jobs:
             codesign -dv "build/bundle/K-space Convolver.component" 2>&1
           } 2>&1 | tee logs/bundle.log
 
+      - name: auval (Audio Unit validation)
+        run: |
+          set -o pipefail
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/bundle/K-space Convolver.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 2
+          auval -a 2>&1 | grep -i kspc | tee logs/auval.log || true
+          auval -strict -v aufx kcv1 Kspc 2>&1 | tee -a logs/auval.log
+
+      - name: auval on Intel (Rosetta)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          arch -x86_64 auval -v aufx kcv1 Kspc 2>&1 | tee logs/auval_x64.log
+
       - name: Package
         run: |
           mkdir -p dist
@@ -81,22 +103,24 @@ jobs:
           name: K-space-Convolver-mac
           path: K-space-Convolver-mac.zip
 
-      # Test build as a GitHub pre-release (replaced on every build).
+      # Test build as a GitHub pre-release, replaced on every build of main
+      # only (two branches publishing the same release at once collide).
       - name: Publish test build
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete mac-test --yes --cleanup-tag 2>/dev/null || true
           gh release create mac-test K-space-Convolver-mac.zip --prerelease \
-            --target "${{ github.sha }}" --title "macOS test build (untested)" \
-            --notes "Untested macOS build of ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: VST3 + Audio Unit, Apple silicon and Intel. Install steps are in INSTALL-mac.txt inside the zip."
+            --target "${{ github.sha }}" --title "macOS test build (not tried in a DAW)" \
+            --notes "macOS build of ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}: VST3 + Audio Unit, Apple silicon and Intel. Core tests and Apple auval pass in CI; not yet tried in a DAW on a real Mac. Install steps are in INSTALL-mac.txt inside the zip."
 
       - name: Report
         if: always()
         run: |
           . logs/annot.sh
           annot error "configure" logs/configure.log "CMake Error|error"
-          annot error "build errors" logs/build.log "error:|Error [0-9]|ld: |Undefined symbols|undefined symbol|\\*\\*\\*"
+          annot error "build errors" logs/build.log "error:|Error [0-9]|ld: (error|library|framework)|Undefined symbols|undefined symbol|\\*\\*\\*"
           annot notice "tests" logs/tests.log "FAIL|PASS|passed|failed|FAILURE"
           annot notice "bundle" logs/bundle.log
           annot notice "auval" logs/auval.log "PASS|FAIL|ERROR|WARNING|Kspc|AU VALIDATION|error"
