@@ -355,6 +355,7 @@ bool load_preset(CanvasModel& m, const std::string& folder, const std::string& n
     m.push_undo();
     m.prm = tmp.prm;
     m.midi = tmp.midi;
+    m.fx = tmp.fx;
     if (!settings_only) m.cv = tmp.cv;
     m.touch();
     return true;
@@ -435,6 +436,8 @@ std::string preset_to_text(const CanvasModel& m, bool include_custom_bg, std::st
     if (tag == -1) kind = include_custom_bg ? -1 : -2;
     if (kind != -1) c.cv.bg.zero();
     c.cv.clip.reset();  // an audio file would make the text huge; it stays in project files and presets
+    c.fx = m.fx;
+    for (auto& fr : c.fx.frame) fr.reset();  // frames too (the receiver keeps its own)
     std::vector<std::uint8_t> blob;
     c.serialize(blob);
     std::vector<std::uint8_t> payload(8);
@@ -491,6 +494,11 @@ bool preset_from_text(CanvasModel& m, const std::string& text, bool settings_onl
     m.push_undo();
     m.prm = tmp.prm;
     m.midi = tmp.midi;
+    {
+        FxState fx = tmp.fx;
+        for (int k = 0; k < kc::kFxFrames; ++k) fx.frame[k] = m.fx.frame[k];
+        m.fx = fx;
+    }
     if (!settings_only) {
         const float peak = tmp.cv.peak;
         Canvas c = tmp.cv;

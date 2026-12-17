@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <random>
 
 namespace kcui {
 
@@ -24,7 +25,15 @@ bool Params::operator==(const Params& o) const {
            live_edge_ms == o.live_edge_ms && live_gate_db == o.live_gate_db && live_mute == o.live_mute &&
            live_instant == o.live_instant && live_instant_blocks == o.live_instant_blocks &&
            midi_on == o.midi_on && ir_source == o.ir_source && file_start_s == o.file_start_s &&
-           file_len_s == o.file_len_s && file_reverse == o.file_reverse && canvas_fade_ms == o.canvas_fade_ms;
+           file_len_s == o.file_len_s && file_reverse == o.file_reverse && canvas_fade_ms == o.canvas_fade_ms &&
+           art_motion == o.art_motion && art_ghost == o.art_ghost && art_under == o.art_under &&
+           art_partial == o.art_partial && art_gibbs == o.art_gibbs && art_offres == o.art_offres &&
+           art_spike == o.art_spike && art_seed == o.art_seed;
+}
+
+bool Params::artefacts_on() const {
+    return art_motion > 0.0f || art_ghost != 0.0f || art_under > 1 || art_partial > 0.0f || art_gibbs > 0.0f ||
+           art_offres != 0.0f || art_spike > 0.0f;
 }
 
 void Layer::zero() {
@@ -38,12 +47,81 @@ void Canvas::set_peak() {
     if (peak <= 0.0f) peak = 1.0f;
 }
 
+// MRI artefacts on a centred grid (k = 0 at (NX/2, NY/2)); rows are the
+// phase-encode lines, columns the readout. Each one is what a scanner does
+// wrong, done on purpose:
+//   motion   - the object moved between lines: every row gets a random
+//              phase and a small random shift (a linear phase along x),
+//              which smears copies of the picture along y;
+//   ghost    - odd and even lines disagree by a fixed phase (EPI): half the
+//              picture's energy moves to a copy shifted by half the field;
+//   under    - only every R-th line measured: R overlapping copies;
+//   partial  - the first lines (one side of k-space) missing: blur along y
+//              and phase errors, like partial Fourier without the fix;
+//   gibbs    - the outer k-space cut by a circle: ringing near edges;
+//   offres   - a quadratic phase across k-space (an unshimmed magnet):
+//              blur that grows away from the centre of the picture;
+//   spike    - one corrupt sample: stripes over the whole picture.
+// In the response these become echoes, gaps, ringing and dispersion.
+static void apply_artefacts(const Params& p, float peak, float* re, float* im) {
+    const int cx = NX / 2, cy = NY / 2;
+    std::mt19937 rng(0x9E3779B9u ^ (unsigned)(p.art_seed * 7919 + 17));
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    const float pi = 3.14159265358979f;
+    auto rot = [&](int i, float a) {
+        const float c = std::cos(a), s = std::sin(a);
+        const float r = re[i], m = im[i];
+        re[i] = r * c - m * s;
+        im[i] = r * s + m * c;
+    };
+    const int R = std::clamp(p.art_under, 1, 8);
+    const int miss = (int)(std::clamp(p.art_partial, 0.0f, 0.5f) * NY);
+    const float rmax = (1.0f - 0.97f * std::clamp(p.art_gibbs, 0.0f, 1.0f)) * (NX / 2) * 1.4143f;
+    const float motion = std::clamp(p.art_motion, 0.0f, 1.0f);
+    const float ghost = std::clamp(p.art_ghost, -1.0f, 1.0f) * pi;
+    const float offres = std::clamp(p.art_offres, -1.0f, 1.0f) * 6.0f * pi / float(cx * cx);
+    for (int y = 0; y < NY; ++y) {
+        const int ky = y - cy;
+        float* rr = re + (size_t)y * NX;
+        float* ri = im + (size_t)y * NX;
+        const float m_ph = motion * pi * u(rng), m_shift = motion * 6.0f * u(rng);  // drawn for every row
+        if (y < miss || (ky % R) != 0) {
+            std::fill(rr, rr + NX, 0.0f);
+            std::fill(ri, ri + NX, 0.0f);
+            continue;
+        }
+        const bool odd = (ky & 1) != 0;
+        for (int x = 0; x < NX; ++x) {
+            const int kx = x - cx;
+            const int i = y * NX + x;
+            if (p.art_gibbs > 0.0f && std::sqrt(float(kx * kx + ky * ky)) > rmax) {
+                re[i] = im[i] = 0.0f;
+                continue;
+            }
+            float a = 0.0f;
+            if (motion > 0.0f) a += m_ph + 2.0f * pi * m_shift * kx / NX;
+            if (odd) a += ghost;
+            if (offres != 0.0f) a += offres * float(kx * kx + ky * ky);
+            if (a != 0.0f) rot(i, a);
+        }
+    }
+    if (p.art_spike > 0.0f) {
+        // Away from the centre, so it shows as fine stripes, not a level change.
+        const float ang = pi * u(rng), rad = (0.15f + 0.3f * (u(rng) + 1.0f)) * cx;
+        const int x = std::clamp(cx + (int)(rad * std::cos(ang)), 0, NX - 1);
+        const int y = std::clamp(cy + (int)(rad * std::sin(ang)), 0, NY - 1);
+        const float a = p.art_spike * peak;
+        re[y * NX + x] += a;
+    }
+}
+
 void composite(const Canvas& c, const Params& p, std::vector<float>& re, std::vector<float>& im) {
     re.resize((size_t)NX * NY);
     im.resize((size_t)NX * NY);
     const float b = p.painted_only ? 0.0f : std::clamp(p.bg_level, 0.0f, 1.0f);
     kc::mix_layers(c.bg.re.data(), c.bg.im.data(), c.paint.re.data(), c.paint.im.data(), b, NX * NY,
                    re.data(), im.data());
+    if (p.artefacts_on()) apply_artefacts(p, c.peak, re.data(), im.data());
 }
 
 kc::LiveIrParams live_params(const Params& p, float fs) {
@@ -797,11 +875,165 @@ bool deserialize_midi_map(const std::uint8_t* data, std::size_t size, std::size_
     return true;
 }
 
+// Effects rack: "FX01", u32 version 1, i32 n, 8 slots + feedback (i32 type,
+// u8 on, f32 mix, 10 f32 p), LFOs (i32 shape, f32 rate, u8 sync, f32 beats),
+// envelopes (i32 source, f32 attack, release, gain), 4 f32 macros, 8 mods
+// (i32 src, slot, param, f32 amount), curves, maps, i32 kernel n, rank,
+// lambda[16], v[16][64], f32 bpm, i32 kernel size, u8 zero mean, then 8
+// frames (u32 length, 0 = empty; i32 fs, u32 name length + bytes, f32 peak,
+// 16-bit samples).
+static void put_slot(Writer& w, const kc::FxSlot& s) {
+    w.put(std::int32_t(s.type)); w.put(std::uint8_t(s.on)); w.put(s.mix);
+    for (float v : s.p) w.put(v);
+}
+static bool get_slot(Reader& r, kc::FxSlot& s, bool feedback) {
+    std::int32_t t = 0;
+    std::uint8_t on = 0;
+    if (!r.get(t) || !r.get(on) || !r.get(s.mix)) return false;
+    for (float& v : s.p) {
+        if (!r.get(v)) return false;
+        if (!(v >= 0.0f && v <= 1.0f)) v = std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f;
+    }
+    if (feedback) t = kc::kFxFeedback;
+    else if (t < kc::kFxNone || t >= kc::kFxTypes) t = kc::kFxNone;
+    s.type = t;
+    s.on = on != 0;
+    if (!(s.mix >= 0.0f && s.mix <= 1.0f)) s.mix = 1.0f;
+    return true;
+}
+
+void serialize_fx(const FxState& f, std::vector<std::uint8_t>& out, bool with_frames) {
+    Writer w{out};
+    const kc::FxSettings& s = f.s;
+    w.put(std::uint32_t(0x31305846));  // "FX01"
+    w.put(std::uint32_t(1));
+    w.put(std::int32_t(s.n));
+    for (const auto& sl : s.slot) put_slot(w, sl);
+    put_slot(w, s.feedback);
+    for (const auto& l : s.lfo) {
+        w.put(std::int32_t(l.shape)); w.put(l.rate_hz); w.put(std::uint8_t(l.sync)); w.put(l.beats);
+    }
+    for (const auto& e : s.env) {
+        w.put(std::int32_t(e.source)); w.put(e.attack_ms); w.put(e.release_ms); w.put(e.gain_db);
+    }
+    for (float m : s.macro) w.put(m);
+    for (const auto& m : s.mod) {
+        w.put(std::int32_t(m.src)); w.put(std::int32_t(m.slot)); w.put(std::int32_t(m.param)); w.put(m.amount);
+    }
+    for (const auto& c : s.curve) for (float v : c) w.put(v);
+    for (const auto& m : s.map) for (float v : m) w.put(v);
+    w.put(std::int32_t(s.kernel_n)); w.put(std::int32_t(s.kernel_rank));
+    for (float v : s.kernel_lambda) w.put(v);
+    for (const auto& r : s.kernel_v) for (float v : r) w.put(v);
+    w.put(s.bpm);
+    w.put(std::int32_t(f.kernel_size)); w.put(std::uint8_t(f.kernel_zero_mean));
+    for (const auto& fr : f.frame) {
+        const std::uint32_t n = (with_frames && fr) ? (std::uint32_t)fr->h.size() : 0u;
+        w.put(n);
+        if (!n) continue;
+        w.put(std::int32_t(fr->fs));
+        const std::string name = fr->name.substr(0, 255);
+        w.put(std::uint32_t(name.size()));
+        out.insert(out.end(), name.begin(), name.end());
+        float pk = 0.0f;
+        for (float v : fr->h) pk = std::max(pk, std::fabs(v));
+        if (pk <= 0.0f) pk = 1.0f;
+        w.put(pk);
+        for (float v : fr->h) w.put(std::int16_t(std::lround(std::clamp(v / pk, -1.0f, 1.0f) * 32767.0f)));
+    }
+}
+
+bool deserialize_fx(const std::uint8_t* data, std::size_t size, std::size_t* used, FxState& out) {
+    Reader r{data, size};
+    std::uint32_t magic = 0, ver = 0;
+    if (!r.get(magic) || magic != 0x31305846 || !r.get(ver) || ver != 1) return false;
+    FxState f;
+    kc::FxSettings& s = f.s;
+    std::int32_t n = 0;
+    if (!r.get(n)) return false;
+    s.n = std::clamp((int)n, 0, kc::kFxSlots);
+    for (auto& sl : s.slot) if (!get_slot(r, sl, false)) return false;
+    if (!get_slot(r, s.feedback, true)) return false;
+    for (auto& l : s.lfo) {
+        std::int32_t sh = 0;
+        std::uint8_t sy = 0;
+        if (!r.get(sh) || !r.get(l.rate_hz) || !r.get(sy) || !r.get(l.beats)) return false;
+        l.shape = std::clamp((int)sh, 0, kc::kLfoShapes - 1);
+        l.sync = sy != 0;
+        l.rate_hz = std::clamp(std::isfinite(l.rate_hz) ? l.rate_hz : 1.0f, 0.001f, 50.0f);
+        l.beats = std::clamp(std::isfinite(l.beats) ? l.beats : 4.0f, 1.0f / 16.0f, 256.0f);
+    }
+    for (auto& e : s.env) {
+        std::int32_t src = 0;
+        if (!r.get(src) || !r.get(e.attack_ms) || !r.get(e.release_ms) || !r.get(e.gain_db)) return false;
+        e.source = std::clamp((int)src, 0, 2);
+    }
+    for (float& m : s.macro) {
+        if (!r.get(m)) return false;
+        m = std::isfinite(m) ? std::clamp(m, 0.0f, 1.0f) : 0.0f;
+    }
+    for (auto& m : s.mod) {
+        std::int32_t src = 0, sl = 0, pa = 0;
+        if (!r.get(src) || !r.get(sl) || !r.get(pa) || !r.get(m.amount)) return false;
+        m.src = (src >= 0 && src < kc::kModSources) ? (int)src : kc::kModNone;
+        m.slot = std::clamp((int)sl, 0, kc::kFxSlots);
+        m.param = std::clamp((int)pa, -1, kc::kFxParams - 1);
+        m.amount = std::isfinite(m.amount) ? std::clamp(m.amount, -1.0f, 1.0f) : 0.0f;
+    }
+    for (auto& c : s.curve)
+        for (float& v : c) {
+            if (!r.get(v)) return false;
+            if (!std::isfinite(v)) v = 0.0f;
+        }
+    for (auto& m : s.map)
+        for (float& v : m) {
+            if (!r.get(v)) return false;
+            v = std::isfinite(v) ? std::clamp(v, -96.0f, 24.0f) : 0.0f;
+        }
+    std::int32_t kn = 0, kr = 0;
+    if (!r.get(kn) || !r.get(kr)) return false;
+    s.kernel_n = std::clamp((int)kn, 0, kc::kFxKernelN);
+    s.kernel_rank = std::clamp((int)kr, 0, kc::kFxKernelRank);
+    for (float& v : s.kernel_lambda) if (!r.get(v)) return false;
+    for (auto& row : s.kernel_v) for (float& v : row) if (!r.get(v)) return false;
+    if (!r.get(s.bpm)) return false;
+    std::int32_t ks = 16;
+    std::uint8_t zm = 1;
+    if (!r.get(ks) || !r.get(zm)) return false;
+    f.kernel_size = std::clamp((int)ks, 2, kc::kFxKernelN);
+    f.kernel_zero_mean = zm != 0;
+    for (auto& fr : f.frame) {
+        std::uint32_t len = 0;
+        if (!r.get(len)) return false;
+        if (!len) continue;
+        std::int32_t fs = 0;
+        std::uint32_t nl = 0;
+        float pk = 1.0f;
+        if (!r.get(fs) || fs < 1000 || fs > 768000 || !r.get(nl) || nl > 255 || r.n - r.at < nl) return false;
+        if (len > (std::uint32_t)(kFxFrameMaxS * fs) + 1) return false;
+        auto a = std::make_shared<FxFrame>();
+        a->fs = fs;
+        a->name.assign((const char*)r.p + r.at, nl);
+        r.at += nl;
+        if (!r.get(pk)) return false;
+        a->h.resize(len);
+        for (float& v : a->h) {
+            std::int16_t q = 0;
+            if (!r.get(q)) return false;
+            v = q * (pk / 32767.0f);
+        }
+        fr = std::move(a);
+    }
+    if (used) *used = r.at;
+    out = std::move(f);
+    return true;
+}
+
 void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     out.clear();
     Writer w{out};
     w.put(std::uint32_t(0x3156434B));  // "KCV1"
-    w.put(std::uint32_t(8));
+    w.put(std::uint32_t(9));
     const Params& p = prm;
     w.put(p.mapping); w.put(p.max_len_s); w.put(p.decay_s); w.put(p.predelay_ms);
     w.put(p.spec_duration_s); w.put(p.spec_fmin); w.put(p.spec_fmax);
@@ -848,6 +1080,13 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     }
     // version 8
     w.put(p.canvas_fade_ms);
+    // version 9: MRI artefacts, then the effects rack (u32 length + blob).
+    w.put(p.art_motion); w.put(p.art_ghost); w.put(p.art_under); w.put(p.art_partial);
+    w.put(p.art_gibbs); w.put(p.art_offres); w.put(p.art_spike); w.put(p.art_seed);
+    std::vector<std::uint8_t> fb;
+    serialize_fx(fx, fb);
+    w.put(std::uint32_t(fb.size()));
+    w.o.insert(w.o.end(), fb.begin(), fb.end());
 }
 
 // Version 1: "KCV1", 1, v1 Params fields, n, re[n], im[n], peak (one layer,
@@ -856,11 +1095,12 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
 // live (sidechain) fields after the v2 ones; version 4 the KeyStep fields;
 // version 5 replaces those with MIDI on/off and the MIDI mapping; version 6
 // adds the instant live mode fields at the end; version 7 the audio-file
-// response settings and clip after those; version 8 the change smoothing.
+// response settings and clip after those; version 8 the change smoothing;
+// version 9 the MRI artefacts and the effects rack.
 bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
     Reader r{data, size};
     std::uint32_t magic = 0, ver = 0, n = 0;
-    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 8) return false;
+    if (!r.get(magic) || magic != 0x3156434B || !r.get(ver) || ver < 1 || ver > 9) return false;
     Params p;
     std::uint8_t b1 = 0, b2 = 0;
     bool ok = r.get(p.mapping) && r.get(p.max_len_s) && r.get(p.decay_s) && r.get(p.predelay_ms) &&
@@ -956,9 +1196,22 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
         if (!r.get(p.canvas_fade_ms)) return false;
         p.canvas_fade_ms = std::clamp(p.canvas_fade_ms, kCanvasFadeMinMs, kCanvasFadeMaxMs);
     }
+    FxState f;
+    if (ver >= 9) {
+        std::uint32_t fl = 0;
+        if (!(r.get(p.art_motion) && r.get(p.art_ghost) && r.get(p.art_under) && r.get(p.art_partial) &&
+              r.get(p.art_gibbs) && r.get(p.art_offres) && r.get(p.art_spike) && r.get(p.art_seed) && r.get(fl)))
+            return false;
+        p.art_under = std::clamp(p.art_under, 1, 8);
+        if (fl > r.n - r.at) return false;
+        std::size_t used = 0;
+        if (!deserialize_fx(r.p + r.at, fl, &used, f)) return false;
+        r.at += fl;
+    }
     end_stroke();
     prm = p;
     midi = mm;
+    fx = f;
     cv = c;
     undo_.clear();
     redo_.clear();

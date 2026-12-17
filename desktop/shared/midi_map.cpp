@@ -69,6 +69,14 @@ const MidiActionInfo& midi_action_info(int a) {
          "reach higher. Raise Change smoothing so note changes glide instead of click."},
         {"Canvas", "Change smoothing", kKindValue, 5, 500, true, "ms",
          "How long the sound takes to blend into a new response after any canvas change."},
+        {"Rack", "Macro 1", kKindValue, 0, 1, false, "",
+         "Effects rack macro 1. Route it to any stage parameter in the rack's modulation matrix."},
+        {"Rack", "Macro 2", kKindValue, 0, 1, false, "", "Effects rack macro 2 (see the modulation matrix)."},
+        {"Rack", "Macro 3", kKindValue, 0, 1, false, "", "Effects rack macro 3 (see the modulation matrix)."},
+        {"Rack", "Macro 4", kKindValue, 0, 1, false, "", "Effects rack macro 4 (see the modulation matrix)."},
+        {"Rack", "Feedback loop on / off", kKindTrigger, 0, 1, false, "", "Toggles the rack's feedback loop."},
+        {"Rack", "Feedback amount", kKindValue, 0, 1.1f, false, "",
+         "Gain around the rack's feedback loop. Above 1 it rings on its own, held back by its drive."},
     };
     return t[a >= 0 && a < kActCount ? a : 0];
 }
@@ -185,6 +193,7 @@ static const char* kPresetNames[] = {
     "Pad controller (notes 36-43)",
     "Keyboard: play the canvas as a synth",
     "Empty",
+    "Effects rack: macros and feedback (CC 20-24)",
 };
 static const char* kPresetHelp[] = {
     "Any MIDI keyboard. Keys paint notes or steps, velocity = level, pitch bend flicks the step cursor, mod "
@@ -202,6 +211,8 @@ static const char* kPresetHelp[] = {
     "play through it becomes a synth voice at that note. Mod wheel (CC 1) = change smoothing (glide), "
     "volume (CC 7) = wet, CC 74 = decay.",
     "No bindings: add your own, or learn them.",
+    "Effects rack: CC 20-23 = macros 1-4, CC 24 = feedback amount, note 36 (C2) toggles the feedback loop. "
+    "Route the macros to stage parameters in the rack's modulation matrix.",
 };
 
 int midi_preset_count() { return (int)(sizeof kPresetNames / sizeof kPresetNames[0]); }
@@ -245,6 +256,11 @@ MidiMap midi_preset(int i) {
                    bind(kSrcCC, 1, kActCanvasFade, 15.0f, 300.0f),
                    bind(kSrcCC, 7, kActWet),
                    bind(kSrcCC, 74, kActDecay, 0.0f, 3.0f)};
+            break;
+        case 7:
+            m.b = {bind(kSrcCC, 20, kActMacro1), bind(kSrcCC, 21, kActMacro2), bind(kSrcCC, 22, kActMacro3),
+                   bind(kSrcCC, 23, kActMacro4), bind(kSrcCC, 24, kActFeedbackAmt, 0.0f, 1.1f),
+                   bind(kSrcNote, 36, kActFeedbackOn)};
             break;
         default: break;
     }
@@ -397,6 +413,19 @@ void MidiMapper::value_action(int a, float x, CanvasModel& m, const MidiHost& h)
             p.canvas_fade_ms = std::clamp(x, kCanvasFadeMinMs, kCanvasFadeMaxMs);
             std::snprintf(buf, sizeof buf, "change smoothing %.0f ms", p.canvas_fade_ms);
             break;
+        case kActMacro1:
+        case kActMacro2:
+        case kActMacro3:
+        case kActMacro4: {
+            const int k = a - kActMacro1;
+            m.fx.s.macro[k] = std::clamp(x, 0.0f, 1.0f);
+            std::snprintf(buf, sizeof buf, "macro %d: %.2f", k + 1, m.fx.s.macro[k]);
+            break;
+        }
+        case kActFeedbackAmt:
+            m.fx.s.feedback.p[0] = kc::fx_to_norm(kc::fx_params(kc::kFxFeedback)[0], x);
+            std::snprintf(buf, sizeof buf, "feedback %.2f", x);
+            break;
         case kActCarrier: p.son_carrier = std::max(0.0f, x); std::snprintf(buf, sizeof buf, "carrier %.0f Hz", x); break;
         case kActPresetSelect: {
             const int n = (int)factory_presets().size();
@@ -444,6 +473,10 @@ void MidiMapper::trigger(int a, CanvasModel& m, const MidiHost& h) {
             break;
         case kActUndo: last_action = m.undo() ? "undo" : "nothing to undo"; break;
         case kActRedo: last_action = m.redo() ? "redo" : "nothing to redo"; break;
+        case kActFeedbackOn:
+            m.fx.s.feedback.on = !m.fx.s.feedback.on;
+            last_action = m.fx.s.feedback.on ? "feedback loop on" : "feedback loop off";
+            break;
         case kActCursorStart:
             cursor_x = 0;
             raster_offset = 0;

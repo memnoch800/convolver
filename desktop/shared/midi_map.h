@@ -123,6 +123,12 @@ enum MidiAction {
     kActCursorFlick,
     kActKeysPitch,    // keys: the canvas plays at the key's pitch (sets the cell spacing)
     kActCanvasFade,   // value: change smoothing (canvas_fade_ms)
+    kActMacro1,       // value 0..1: effects rack macro 1 (..4)
+    kActMacro2,
+    kActMacro3,
+    kActMacro4,
+    kActFeedbackOn,   // trigger: toggle the rack's feedback loop
+    kActFeedbackAmt,  // value: feedback amount
     kActCount
 };
 

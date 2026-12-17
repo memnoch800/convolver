@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../../core/kspace_ir.h"
+#include "../../core/fx.h"
 #include "../../core/live_ir.h"
 
 namespace kcui {
@@ -68,6 +69,17 @@ struct Params {
     bool file_reverse = false;    // play that part backwards
     // v8: how long a new canvas / file response takes to blend in.
     float canvas_fade_ms = 15.0f;
+    // v9: MRI artefacts, applied to the combined canvas (picture and
+    // response alike). All zero = the canvas as painted.
+    float art_motion = 0.0f;   // 0..1 random phase error per phase-encode row (motion ghosts)
+    float art_ghost = 0.0f;    // 0..1 phase offset of every other row (Nyquist / EPI ghost)
+    int art_under = 1;         // 1..8 keep every R-th row (aliasing, wrap-around copies)
+    float art_partial = 0.0f;  // 0..0.5 rows missing on one side (partial Fourier)
+    float art_gibbs = 0.0f;    // 0..1 cut the outer k-space (truncation ringing)
+    float art_offres = 0.0f;   // -1..1 quadratic phase (off-resonance blur)
+    float art_spike = 0.0f;    // 0..1 one bright spike (herringbone)
+    int art_seed = 1;          // random choices of motion and spike
+    bool artefacts_on() const;
     bool operator==(const Params& o) const;
     bool operator!=(const Params& o) const { return !(*this == o); }
 };
@@ -101,7 +113,7 @@ struct Canvas {
     static constexpr int kBgTagRandom = -1000;
 };
 
-// Combined grid S = b * background + paint.
+// Combined grid S = b * background + paint, then the MRI artefacts.
 void composite(const Canvas& c, const Params& p, std::vector<float>& re, std::vector<float>& im);
 
 // ---------------------------------------------------------------- MIDI mapping
@@ -202,6 +214,27 @@ struct Event {
     float level_db = 0.0f;   // relative to the canvas peak
 };
 
+// ---------------------------------------------------------------- effects rack
+// A response in the frame bank (morph and harmonic stages): mono, at its own
+// sample rate. Shared and never modified.
+struct FxFrame {
+    std::vector<float> h;
+    int fs = 48000;
+    std::string name;
+};
+constexpr float kFxFrameMaxS = 2.0f;
+struct FxState {
+    kc::FxSettings s;
+    std::shared_ptr<const FxFrame> frame[kc::kFxFrames];
+    // Kernel source options (how the UI last built s.kernel_*).
+    int kernel_size = 16;        // n x n picture of the canvas
+    bool kernel_zero_mean = true;
+};
+// Rack blob ("FX01", appended to the state from version 9). Frames are
+// written as 16-bit samples unless with_frames is false (text presets).
+void serialize_fx(const FxState& f, std::vector<std::uint8_t>& out, bool with_frames = true);
+bool deserialize_fx(const std::uint8_t* data, std::size_t size, std::size_t* used, FxState& f);
+
 class CanvasModel {
 public:
     CanvasModel();
@@ -210,6 +243,7 @@ public:
     Params prm;
     BrushSettings brush;
     MidiMap midi = default_midi_map();
+    FxState fx;
     // Set by the UI each frame: sample rate and host tempo for timing.
     float fs = 48000.0f, host_bpm = 0.0f;
 
@@ -275,7 +309,7 @@ public:
     unsigned revision() const { return revision_; }
     void touch() { ++revision_; }
 
-    // State blob (plugin state). Writes version 8, reads 1 to 8.
+    // State blob (plugin state). Writes version 9, reads 1 to 9.
     void serialize(std::vector<std::uint8_t>& out) const;
     bool deserialize(const std::uint8_t* data, std::size_t size);
 

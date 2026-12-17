@@ -173,11 +173,20 @@ static void test_state() {
     CanvasModel c;
     const bool ok2 = c.deserialize(s1.data(), s1.size());
     c.serialize(s2);
-    std::printf("  v8 blob %zu bytes: loaded %d, re-serialised identical %d, mapping kept %d\n", s1.size(),
+    std::printf("  v9 blob %zu bytes: loaded %d, re-serialised identical %d, mapping kept %d\n", s1.size(),
                 (int)ok2, (int)(s1 == s2), (int)(c.midi == b.midi));
     CHECK(ok2 && s1 == s2 && c.prm == b.prm && c.midi == b.midi && c.cv.paint.re == b.cv.paint.re &&
           c.cv.bg.im == b.cv.bg.im && c.cv.peak == b.cv.peak && c.prm.live_instant &&
-          c.prm.live_instant_blocks == 4, "v8 round trip");
+          c.prm.live_instant_blocks == 4, "v9 round trip");
+    // A v8 blob: without the v9 tail (artefacts, rack length + rack blob).
+    {
+        std::vector<std::uint8_t> fxb;
+        serialize_fx(b.fx, fxb);
+        s1.resize(s1.size() - fxb.size() - 4 - 32);
+        s1[4] = 8;
+        CanvasModel d;
+        CHECK(d.deserialize(s1.data(), s1.size()) && d.prm == b.prm, "v8 load");
+    }
     // A v7 blob (v8 without the 4 smoothing bytes) loads with 15 ms.
     std::vector<std::uint8_t> v7(s1.begin(), s1.end() - 4);
     v7[4] = 7;
@@ -272,7 +281,7 @@ static void test_state() {
     }
     // Truncated or foreign blobs are refused without touching the model.
     CHECK(!c.deserialize(s1.data(), s1.size() - 1), "truncated blob refused");
-    s1[4] = 9;
+    s1[4] = 10;
     CHECK(!c.deserialize(s1.data(), s1.size()), "unknown version refused");
 }
 
@@ -1249,6 +1258,8 @@ static void test_key_pitch() {
           "smoothing blocks");
 }
 
+#include "fx_model_tests.inc"
+
 int main() {
     test_stroke_strength();
     test_undo_redo();
@@ -1269,6 +1280,7 @@ int main() {
     test_user_presets();
     test_audio_file();
     test_key_pitch();
+    test_fx_model();
     std::printf(g_fail ? "\n%d FAILURE(S)\n" : "\nALL MODEL TESTS PASSED\n", g_fail);
     return g_fail ? 1 : 0;
 }
