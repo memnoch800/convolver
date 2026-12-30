@@ -151,11 +151,16 @@ public:
     // Reader: the newest copy, or nullptr if nothing new since the last call.
     // The copy stays valid until the next fetch() that returns non-null.
     const FxSettings* fetch();
+    // Which stages the newest published copy has, in which order: a change here
+    // needs a short dip, everything else glides.
+    std::uint32_t structure() const { return structure_.load(std::memory_order_acquire); }
+    static std::uint32_t structure_of(const FxSettings& s);
 
 private:
     static constexpr int kDirty = 4;
     FxSettings buf_[3];
     int w_ = 0, r_ = 2;
+    std::atomic<std::uint32_t> structure_{0};
     std::atomic<int> mid_{1};
 };
 
@@ -349,6 +354,16 @@ private:
     const FxSettings* s_ = nullptr;
     bool trivial_ = true;
     std::atomic<int> latency_{0};
+    // Knob values on their way to the settings (index 0 = mix, 0 while the
+    // stage is off; k + 1 = parameter k), one step per sub-block.
+    void glide();
+    float sm_[kFxSlots + 1][kFxParams + 1] = {};
+    float gain_[kFxSlots] = {}, mixed_[kFxSlots] = {};  // reached at the end of the last sub-block
+    float fb_amt_ = 0.0f, fb_in_ = 0.0f;  // loop return and loop input levels
+    bool settled_ = false;         // every knob has arrived
+    std::uint32_t structure_ = 0;  // of the settings in use
+    float duck_ = 1.0f, duck0_ = 1.0f;  // level around a change of the stages (now, one sub-block ago)
+    float in_[kFxSlots] = {};      // level of each stage's input (fades with its lamp)
     int inst_[kFxSlots] = {};   // pool index of each stage
     int types_[kFxSlots] = {};  // types the pools were reset for
     int lat_[kFxSlots] = {};

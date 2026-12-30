@@ -140,6 +140,7 @@ private:
         long jobs = 0;          // started (audio side)
         int phase = 0, spread = 0;  // units run in blocks [phase, R - spread + phase) of a job
         long last_use[2] = {-1, -1};
+        long from[2] = {0, 0};  // first job that saw the bank's present response; older results are stale
         std::atomic<long> next{0}, limit{0}, completed{0};
     };
 

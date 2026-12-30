@@ -441,6 +441,7 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
     float** out = ob.channelBuffers32;
     const float wg = wet_.load(), dg = dry_.load(), og = out_.load();
     const bool byp = bypass_.load();
+    const float la = kc::Levels::speed(fs_.load());
     float ipk = 0.0f, opk = 0.0f;
     bool nz_l = false, nz_r = false;
     // Instant live mode: settings from the live thread (lock-free).
@@ -519,8 +520,9 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
             rdr_[(std::size_t)((rd_w_ + j) & dmask)] = dry_r_[j];
             const float dl = rdl_[(std::size_t)((rd_w_ + j - lat) & dmask)];
             const float dr = rdr_[(std::size_t)((rd_w_ + j - lat) & dmask)];
-            const float yl = og * (byp ? dry_l_[j] : wg * wet + dg * dl);
-            const float yr = og * (byp ? dry_r_[j] : wg * wet + dg * dr);
+            lev_.step(dg, wg, og, byp ? 1.0f : 0.0f, la);
+            const float yl = lev_.mix(dry_l_[j], dl, wet);
+            const float yr = lev_.mix(dry_r_[j], dr, wet);
             opk = std::max(opk, std::max(std::fabs(yl), std::fabs(yr)));
             nz_l = nz_l || yl != 0.0f;
             nz_r = nz_r || yr != 0.0f;

@@ -128,6 +128,7 @@ void ZlConvolver::reset_state() {
         s.fill_n = 0;
         s.jobs = 0;
         s.last_use[0] = s.last_use[1] = -1;
+        s.from[0] = s.from[1] = 0;
         s.next.store(0);
         s.limit.store(0);
         s.completed.store(0);
@@ -391,8 +392,8 @@ void ZlConvolver::mix_async(long c) {
         const long m = c / s.R - 2;
         const int msk = s.mask[m % 4];
         const int off = (int)(c % s.R) * B_;
-        const float* ya = (msk >> a & 1) ? s.out[m % 3][a] + off : nullptr;
-        const float* yb = (msk >> o & 1) ? s.out[m % 3][o] + off : nullptr;
+        const float* ya = (msk >> a & 1) && m >= s.from[a] ? s.out[m % 3][a] + off : nullptr;
+        const float* yb = (msk >> o & 1) && m >= s.from[o] ? s.out[m % 3][o] + off : nullptr;
         if (!switching_ || fstart_[1 + k] < 0) {
             if (ya)
                 for (int i = 0; i < B_; ++i) amix_[i] += ya[i];
@@ -425,6 +426,7 @@ void ZlConvolver::boundary() {
     if (!switching_ && st == kSwitching) {
         switching_ = 1;
         for (long& f : fstart_) f = -1;
+        for (int k = 0; k < n_async_; ++k) as_[k].from[1 - active_] = as_[k].jobs;
     }
     const int a = active_, o = 1 - active_;
     const int mask = (1 << a) | (switching_ ? 1 << o : 0);
@@ -469,7 +471,7 @@ void ZlConvolver::boundary() {
             if (fstart_[1 + k] >= 0) continue;
             const Async& s = as_[k];
             bool ready = s.conv.partitions(o) == 0 || c < 2L * s.R;
-            if (!ready) ready = (s.mask[(c / s.R - 2) % 4] >> o & 1) != 0;
+            if (!ready) ready = c / s.R - 2 >= s.from[o];
             if (ready) fstart_[1 + k] = c;
         }
     }

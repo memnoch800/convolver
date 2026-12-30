@@ -416,7 +416,7 @@ with MSVC (below) avoids most of them.
 Native (Linux/macOS, needs X11 or Cocoa dev headers for the app):
 
     cmake -B build -G Ninja && cmake --build build
-    ./build/test_core && ./build/test_model && ./build/test_presets tests/data && ./build/test_preset_window && ./build/test_echo && ./build/test_front_model && ./build/test_front_page && ./build/test_rack_board
+    ./build/test_core && ./build/test_model && ./build/test_presets tests/data && ./build/test_preset_window && ./build/test_echo && ./build/test_clicks && ./build/test_front_model && ./build/test_front_page && ./build/test_rack_board
     sh tests/run_plugin_host_test.sh
 
 Core and model only (no GUI libraries needed):

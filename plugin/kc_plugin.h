@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../core/fx.h"
+#include "../core/levels.h"
 #include "../core/test_sound.h"
 #include "../core/instant_live.h"
 #include "../core/zl_dual.h"
@@ -145,6 +146,7 @@ private:
     // Effects rack around the response.
     kc::FxRack rack_;
     kc::TestSound test_;
+    kc::Levels lev_;
     std::vector<float> tbuf_;
     kcui::FxFeeder feeder_;
     int rack_max_frame_ = 0;

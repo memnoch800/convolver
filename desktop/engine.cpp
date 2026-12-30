@@ -276,6 +276,7 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
     const float dg = dry.load(std::memory_order_relaxed);
     const float og = out_gain.load(std::memory_order_relaxed);
     const bool byp = bypass.load(std::memory_order_relaxed);
+    const float la = kc::Levels::speed(sample_rate_.load(std::memory_order_relaxed));
     float ipk = 0.0f, opk = 0.0f;
 
     // File input: read the whole callback's worth up front, looping.
@@ -343,7 +344,8 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
         const bool meas = meas_state_.load(std::memory_order_acquire) == 1 && in && cap_channels_ > 0 && !cfg_.use_file;
         for (int j = 0; j < n; ++j) {
             const float dry_x = ddl_[(std::size_t)((dd_w_ + j - lat) & dmask)];  // matches the rack's latency
-            float y = og * (byp ? xbuf_[j] : (wg * ybuf_[j] + dg * dry_x));
+            lev_.step(dg, wg, og, byp ? 1.0f : 0.0f, la);
+            float y = lev_.mix(xbuf_[j], dry_x, ybuf_[j]);
             if (meas) measure_frame(xbuf_[j], y);
             if (y > 1.0f) y = 1.0f;
             if (y < -1.0f) y = -1.0f;
