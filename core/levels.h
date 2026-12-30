@@ -19,7 +19,7 @@ struct Levels {
         }
         auto go = [a](float& v, float t) {
             v += a * (t - v);
-            if (std::fabs(t - v) < 1e-5f) v = t;
+            if (std::fabs(t - v) < 3e-5f) v = t;  // smaller steps are lost to rounding
         };
         go(dry, d);
         go(wet, w);

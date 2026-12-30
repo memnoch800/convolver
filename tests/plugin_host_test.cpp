@@ -287,7 +287,7 @@ int main(){
       AudioBusBuffers ib{}; ib.numChannels=2; ib.channelBuffers32=in; AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
       ProcessData pd; pd.numSamples=256; pd.numInputs=1; pd.inputs=&ib; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32;
       p->process(pd); if(rec) rec->insert(rec->end(), yl.begin(), yl.end()); };
-    p->painter().update(48000.0f); block(0.0f,nullptr); p->painter().update(48000.0f);
+    p->painter().update(48000.0f); for(int k=0;k<3;k++) block(0.0f,nullptr); p->painter().update(48000.0f);  // 5 ms fade first
     const int lat=(int)p->getLatencySamples();
     for(int k=0;k<20;k++) block(0.0f,nullptr);
     std::vector<float> rec; block(1.0f,&rec); for(int k=0;k<60;k++) block(0.0f,&rec);
@@ -301,7 +301,7 @@ int main(){
     double mx=0; bool finite=true;
     for(int k=0;k<400;k++){ block(k==0?1.0f:0.0f,nullptr); for(float v:yl){ finite=finite&&std::isfinite(v); mx=std::fmax(mx,std::fabs(v)); } }
     kcui::fx_rack_preset(0, m.fx);
-    p->painter().update(48000.0f); block(0.0f,nullptr); p->painter().update(48000.0f);
+    p->painter().update(48000.0f); for(int k=0;k<3;k++) block(0.0f,nullptr); p->painter().update(48000.0f);  // 5 ms fade first
     const int lat_back=(int)p->getLatencySamples();
     printf("rack: latency %d -> %d with a 1024 spectral stage -> %d without; response delayed by it, rel err %.2e, silent before %d; feedback 1.03 peak %.2f finite %d\n",
            lat0, lat, lat_back, e/std::fmax(pk,1e-30), (int)(before<1e-6), mx, (int)finite);
