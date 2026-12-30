@@ -147,6 +147,8 @@ private:
     bool claim(Async& s, long below, long& g);
     // Blocks until unit g of stage s is due on the audio side (<= 0: now).
     long slack(const Async& s, long g) const;
+    // Everything unit g reads is there, so running it does not wait.
+    bool ready(const Async& s, long g) const;
     void run_unit(Async& s, long g);
     void ensure(Async& s, long need);
     float gain(int stage, long block, int i) const;

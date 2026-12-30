@@ -326,8 +326,8 @@ int ZlConvolver::help(int max_units) {
     while (n < max_units) {
         bool ran = false;
         for (int k = n_async_ - 1; k >= 0 && !ran; --k) {
-            long g;
-            if (claim(as_[k], LONG_MAX, g)) {
+            long g = as_[k].next.load(std::memory_order_relaxed);
+            if (g < as_[k].limit.load(std::memory_order_acquire) && ready(as_[k], g) && claim(as_[k], LONG_MAX, g)) {
                 run_unit(as_[k], g);
                 units_helped_.fetch_add(1, std::memory_order_relaxed);
                 ran = true;
@@ -346,6 +346,13 @@ long ZlConvolver::slack(const Async& s, long g) const {
     return (m + 1) * s.R - 1 + s.phase + u * (s.R - s.spread) / s.U - clock_.load(std::memory_order_relaxed);
 }
 
+bool ZlConvolver::ready(const Async& s, long g) const {
+    const long j = g / s.U, u = g % s.U;
+    const long req = u == 0 ? j * s.U : (u <= s.C ? j * s.U + 1 : j * s.U + 1 + s.C);
+    if (s.completed.load(std::memory_order_acquire) < req) return false;
+    return !input_ || input_->as_[&s - as_].completed.load(std::memory_order_acquire) >= j * s.U + 1;
+}
+
 bool ZlConvolver::help_most_urgent(ZlConvolver* const* cv, int count) {
     for (;;) {
         ZlConvolver* best = nullptr;
@@ -357,7 +364,7 @@ bool ZlConvolver::help_most_urgent(ZlConvolver* const* cv, int count) {
             for (int k = 0; k < c->n_async_; ++k) {
                 Async& s = c->as_[k];
                 const long g = s.next.load(std::memory_order_relaxed);
-                if (g >= s.limit.load(std::memory_order_acquire)) continue;
+                if (g >= s.limit.load(std::memory_order_acquire) || !c->ready(s, g)) continue;
                 const long d = c->slack(s, g);
                 if (d < least) {
                     least = d;

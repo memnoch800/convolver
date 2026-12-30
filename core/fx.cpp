@@ -921,6 +921,8 @@ void FxRack::run_stage(int i, float* buf, const float* side, int n, int offset) 
             const bool first = morph_pos_ < 0.0f;
             if (first) morph_pos_ = target;
             else morph_pos_ += (glide > 1.0f ? 1.0f - std::exp(-(float)n / glide) : 1.0f) * (target - morph_pos_);
+            // Responses unloaded meanwhile: the position must stay in the bank.
+            morph_pos_ = std::clamp(morph_pos_, 0.0f, (float)(nl - 1));
             float w1[kFxFrames] = {};
             const int f0 = std::min((int)morph_pos_, nl - 1);
             const float fr = morph_pos_ - (float)f0;
