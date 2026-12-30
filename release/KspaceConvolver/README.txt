@@ -1,5 +1,5 @@
-K-space Convolver 0.10.0
-========================
+K-space Convolver 0.13.0, build of 30 December 2026
+===================================================
 
 Paint on MRI k-space and hear it as a convolution reverb, live.
 Source, documentation and issues: https://github.com/memnoch800/convolver
@@ -13,9 +13,9 @@ Contents
 
 Standalone app
 --------------
-Run kspace_convolver.exe. Pick the input and output devices and the input
-channel, press Start audio (or choose File input and drop a .wav/.mp3/.flac
-on the window). Left-drag on the k-space canvas to paint, right-drag to
+Run kspace_convolver.exe and press Turn on audio, Guitar or Drums, or a
+key of a MIDI keyboard. Audio settings (top bar) chooses the devices, the
+input channel or a file as input. Left-drag on the k-space canvas to paint, right-drag to
 erase; Undo / Redo above the canvas (Ctrl+Z, Ctrl+Y).
 
 VST3 plugin
@@ -27,6 +27,20 @@ VST3 plugin
 Wet, Dry, Output and Bypass are automatable; the canvas and settings are
 saved with the project. Latency: none, unless the effects rack holds Spectral stages (then one
 FFT frame per stage, reported to the host).
+
+New in the build of 30 December 2026
+------------------------------------
+- One screen: next to the canvas, The sound has Mix, Length, Pre-delay and
+  Tone, a guitar and drums to try it with, and A / B. Every section says
+  what it does. Guides labels the canvas.
+- MIDI keyboard: keys play a plucked string through the effect. The panel
+  shows the keyboard, lights the keys that arrive and has keys to click.
+  Plug-in: press "Keyboard is off" to switch it on, and send the track MIDI
+  (Reaper: record-arm it, keyboard as input, monitoring on).
+- Effects is a pedalboard with cables. New pedal: Echo.
+- Presets: one window with search, categories and undo. Shared texts now
+  start with KSC2:, old KSC1: texts still load.
+- No clicks when knobs, pedals or presets change; less CPU.
 
 New in 0.13: effects rack
 -------------------------
