@@ -276,7 +276,7 @@ public:
         int max_frame = 96000;     // longest morph / harmonic response
         float max_feedback_s = 2.0f;
         float max_motion_s = 0.25f;
-        // Frame banks: false = 4 times less CPU, a changed response is fully
+        // Frame banks: false = about 3 times less CPU, a changed response is fully
         // in after about 90 ms (block 32) to 160 ms (block 64); true = after
         // about 25 to 30 ms. Its start is heard at once either way.
         bool fast_frames = false;
