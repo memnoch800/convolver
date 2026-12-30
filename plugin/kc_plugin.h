@@ -141,8 +141,8 @@ private:
     kc::FxRack rack_;
     kcui::FxFeeder feeder_;
     int rack_max_frame_ = 0;
-    std::atomic<bool> want_fast_{false};  // the model's fast_frames, for setActive()
-    bool asked_fast_ = false;  // last value the host was asked to restart for (UI thread)
+    std::atomic<bool> want_fast_{true};  // the model's fast_frames, for setActive()
+    bool asked_fast_ = true;  // last value the host was asked to restart for (UI thread)
     std::atomic<int> reported_lat_{0};
     std::vector<float> rdl_, rdr_;  // dry delay lines (rack latency)
     int rd_w_ = 0;

@@ -305,14 +305,14 @@ int main(){
   { Handler h; h.c=p; p->setComponentHandler(&h);
     auto& m=p->painter().model(); auto tick=[&]{ for(int k=0;k<3;k++) p->painter().update(48000.0f); };
     tick(); const int r0=h.restarts; const bool f0=p->rack_fast_frames();
-    m.fx.fast_frames=true; tick(); const int r1=h.restarts-r0; const bool f1=p->rack_fast_frames();
+    m.fx.fast_frames=false; tick(); const int r1=h.restarts-r0; const bool f1=p->rack_fast_frames();
     auto* s2=new MemoryStream(); p->getState(s2); s2->seek(0,IBStream::kIBSeekSet,nullptr);
-    m.fx.fast_frames=false; tick(); const int r2=h.restarts-r0; const bool f2=p->rack_fast_frames();
+    m.fx.fast_frames=true; tick(); const int r2=h.restarts-r0; const bool f2=p->rack_fast_frames();
     auto* t=new kcvst::KspacePlugin(); t->initialize(nullptr); t->setupProcessing(ps); t->setState(s2); t->setActive(true);
     const bool f3=t->rack_fast_frames(); t->setActive(false); t->terminate(); t->release(); s2->release();
     p->setComponentHandler(nullptr);
-    printf("fast frame changes: off %d, on %d after %d restart, off %d after %d, from a saved state %d\n",(int)f0,(int)f1,r1,(int)f2,r2,(int)f3);
-    fast_ok=!f0&&f1&&r1==1&&!f2&&r2==2&&f3; }
+    printf("fast frame changes: on %d, off %d after %d restart, on %d after %d, from a saved state %d\n",(int)f0,(int)f1,r1,(int)f2,r2,(int)f3);
+    fast_ok=f0&&!f1&&r1==1&&f2&&r2==2&&!f3; }
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
   printf("flags: conv %d silence %d state %d tempo %d live %d instant %d midi %d file %d rack %d fast %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)inst_ok, (int)ks_ok, (int)file_ok, (int)rack_ok, (int)fast_ok);
   bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok && file_ok && rack_ok && fast_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
