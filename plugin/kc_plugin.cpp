@@ -130,13 +130,23 @@ void KspacePlugin::control_loop() {
 
 // Painter lock held (editor frame or control thread).
 void KspacePlugin::feed_rack(bool ui_thread) {
+    bool restart = false;
+    want_fast_ = painter_->model().fx.fast_frames;
     {
         std::lock_guard<std::mutex> l(dsp_mu_);
         if (!active_) return;
         const kcui::CanvasModel& m = painter_->model();
         feeder_.feed(m.fx, kcui::effective_bpm(m.prm, painter_->worker().host_bpm()), rack_, fs_.load(),
                      rack_max_frame_);
+        // A changed frame setting needs a new rack, which setActive() makes.
+        // The host is asked once per change, from the UI thread.
+        if (ui_thread) {
+            const bool fast = m.fx.fast_frames;
+            restart = fast != rack_.fast_frames() && fast != asked_fast_;
+            asked_fast_ = fast;
+        }
     }
+    if (restart && componentHandler) componentHandler->restartComponent(kLatencyChanged);
     // Hosts want latency changes from the UI thread.
     const int lat = rack_.latency();
     if (ui_thread && lat != reported_lat_.load()) {
@@ -300,6 +310,7 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
             kc::FxRack::Config rc;
             rc.fs = fs_.load();
             rc.block = kBlock;
+            rc.fast_frames = want_fast_.load();
             rc.max_frame = rack_max_frame_ = (int)std::ceil(kcui::kFxFrameMaxS * fs_.load());
             mem_.assign(kc::ZlDual::bytes_needed(kBlock, maxIr, split, kChunk) +
                             kc::InstantLive::bytes_needed(kBlock, maxWin) + kc::LiveIr::bytes_needed(maxWin) +
@@ -553,6 +564,7 @@ tresult PLUGIN_API KspacePlugin::setState(IBStream* s) {
         EditControllerEx1::setParamNormalized(ids[i], norm);
     }
     if (painter_->deserialize(blob.data(), blob.size())) painter_->post_now(fs_.load());
+    want_fast_ = painter_->model().fx.fast_frames;
     return kResultOk;
 }
 

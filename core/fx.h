@@ -246,8 +246,9 @@ public:
     // same_input: every response gets the same signal, so response 0
     // transforms it for all. Then process() all of them every block,
     // loaded or not, in order.
-    static std::size_t bytes_needed(int count, int block, int max_len, bool same_input = false);
-    bool init(Arena& a, int count, int block, int max_len, int fade_blocks, bool same_input = false);
+    // fast: see FxRack::Config::fast_frames.
+    static std::size_t bytes_needed(int count, int block, int max_len, bool same_input = false, bool fast = false);
+    bool init(Arena& a, int count, int block, int max_len, int fade_blocks, bool same_input = false, bool fast = false);
     // Writer side: load response k (n == 0: empty). False while busy (retry).
     bool try_load(int k, const float* h, int n);
     int length(int k) const { return len_[k].load(std::memory_order_acquire); }
@@ -275,6 +276,10 @@ public:
         int max_frame = 96000;     // longest morph / harmonic response
         float max_feedback_s = 2.0f;
         float max_motion_s = 0.25f;
+        // Frame banks: false = 4 times less CPU, a changed response is fully
+        // in after about 90 ms (block 32) to 160 ms (block 64); true = after
+        // about 25 to 30 ms. Its start is heard at once either way.
+        bool fast_frames = false;
     };
     static std::size_t bytes_needed(const Config& c);
     bool init(Arena& a, const Config& c, MainFn main, void* ctx);
@@ -303,6 +308,7 @@ public:
     FxConvBank& harmonic_bank() { return harm_; }
     // Audio side: current modulation values (for the UI meters).
     float mod_value(int src) const { return modv_[src].load(std::memory_order_relaxed); }
+    bool fast_frames() const { return cfg_.fast_frames; }
     // True when the settings hold only an enabled Response stage at mix 1
     // with no feedback (the rack then costs nothing extra).
     bool trivial() const { return trivial_; }

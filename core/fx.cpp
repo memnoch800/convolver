@@ -635,20 +635,21 @@ void fx_kernel_from_matrix(const float* K, int n, int rank, FxSettings& s, float
 }
 
 // ------------------------------------------------------------------ conv bank
-// Largest partition of the frame banks: 4096 instead of 512 costs a 2 s
-// frame 4 to 5 times less CPU; its last part follows a load within 171 ms.
-constexpr int kBankStage = 4096;
+// Largest partition of the frame banks (see FxRack::Config::fast_frames).
+static int bank_stage(bool fast) { return fast ? 512 : 4096; }
 
-std::size_t FxConvBank::bytes_needed(int count, int block, int max_len, bool same_input) {
+std::size_t FxConvBank::bytes_needed(int count, int block, int max_len, bool same_input, bool fast) {
+    const int stage = bank_stage(fast);
     if (count < 1) return 0;
-    return ZlConvolver::bytes_needed(block, max_len, kBankStage) + 4096 +
-           (std::size_t)(count - 1) * (ZlConvolver::bytes_needed(block, max_len, kBankStage, same_input) + 4096);
+    return ZlConvolver::bytes_needed(block, max_len, stage) + 4096 +
+           (std::size_t)(count - 1) * (ZlConvolver::bytes_needed(block, max_len, stage, same_input) + 4096);
 }
 
-bool FxConvBank::init(Arena& a, int count, int block, int max_len, int fade_blocks, bool same_input) {
+bool FxConvBank::init(Arena& a, int count, int block, int max_len, int fade_blocks, bool same_input,
+                      bool fast) {
     count_ = std::clamp(count, 0, kFxFrames);
     for (int k = 0; k < count_; ++k) {
-        if (!cv_[k].init_group(a, block, max_len, fade_blocks, kBankStage, k, count_,
+        if (!cv_[k].init_group(a, block, max_len, fade_blocks, bank_stage(fast), k, count_,
                                same_input && k > 0 ? &cv_[0] : nullptr)) return false;
         len_[k].store(0, std::memory_order_relaxed);
     }
@@ -687,8 +688,8 @@ std::size_t FxRack::bytes_needed(const Config& c) {
     b += 2 * (sizeof(float) * (std::size_t)pow2_at_least((int)(c.max_motion_s * c.fs) + 16) + 128);
     b += 2 * FxSpectral::bytes_needed();
     b += sizeof(float) * 2 * 8192 + 128;
-    b += FxConvBank::bytes_needed(kFxFrames, c.block, c.max_frame, true);
-    b += FxConvBank::bytes_needed(kFxHarmonics, c.block, c.max_frame);
+    b += FxConvBank::bytes_needed(kFxFrames, c.block, c.max_frame, true, c.fast_frames);
+    b += FxConvBank::bytes_needed(kFxHarmonics, c.block, c.max_frame, false, c.fast_frames);
     b += kFxSlots * (sizeof(float) * (std::size_t)pow2_at_least(kDryMax) + 128);
     b += sizeof(float) * (std::size_t)pow2_at_least((int)(c.max_feedback_s * c.fs) + 2 * kFxSub) + 128;
     b += 8 * (kFxSub * sizeof(float) + 128);
@@ -706,8 +707,8 @@ bool FxRack::init(Arena& a, const Config& c, MainFn main, void* ctx) {
         if (!s.init(a)) return false;
     if (!kernel_.init(a)) return false;
     const int fade = std::max(1, (int)std::lround(0.015f * c.fs / (float)c.block));
-    if (!morph_.init(a, kFxFrames, c.block, c.max_frame, fade, true)) return false;
-    if (!harm_.init(a, kFxHarmonics, c.block, c.max_frame, fade)) return false;
+    if (!morph_.init(a, kFxFrames, c.block, c.max_frame, fade, true, c.fast_frames)) return false;
+    if (!harm_.init(a, kFxHarmonics, c.block, c.max_frame, fade, false, c.fast_frames)) return false;
     dry_size_ = pow2_at_least(kDryMax);
     for (auto& d : dry_) d = a.alloc<float>((std::size_t)dry_size_);
     fb_size_ = pow2_at_least((int)(c.max_feedback_s * c.fs) + 2 * kFxSub);

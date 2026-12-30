@@ -31,6 +31,7 @@ public:
         int playback_index = -1;
         int block_size = 128;
         bool exclusive = false;
+        bool fast_frames = false;  // see kc::FxRack::Config
         bool use_file = false;    // play a file instead of the capture device
         std::string file_path;
         int input_channel = -1;   // -1 = average all capture channels

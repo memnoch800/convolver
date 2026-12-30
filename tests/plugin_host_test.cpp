@@ -40,6 +40,18 @@ struct Changes : IParameterChanges {
   IParamValueQueue* PLUGIN_API getParameterData(int32 i) override { return i>=0&&i<(int32)q.size()? &q[i] : nullptr; }
   IParamValueQueue* PLUGIN_API addParameterData(const ParamID&, int32&) override { return nullptr; }
 };
+// A host that restarts the plugin when asked, as hosts do for a latency change.
+struct Handler : IComponentHandler {
+  IComponent* c=nullptr; int restarts=0;
+  tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
+  uint32 PLUGIN_API addRef() override { return 1; } uint32 PLUGIN_API release() override { return 1; }
+  tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
+  tresult PLUGIN_API performEdit(ParamID, ParamValue) override { return kResultOk; }
+  tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
+  tresult PLUGIN_API restartComponent(int32) override { ++restarts;
+    // from another thread, as some hosts do, while the plugin waits
+    std::thread([&]{ c->setActive(false); c->setActive(true); }).join(); return kResultOk; }
+};
 int main(){
   auto* p = new kcvst::KspacePlugin();
   if (p->initialize(nullptr)!=kResultOk){ printf("init failed\n"); return 1; }
@@ -288,7 +300,20 @@ int main(){
     printf("rack: latency %d -> %d with a 1024 spectral stage -> %d without; response delayed by it, rel err %.2e, silent before %d; feedback 1.03 peak %.2f finite %d\n",
            lat0, lat, lat_back, e/std::fmax(pk,1e-30), (int)(before<1e-6), mx, (int)finite);
     rack_ok = lat0==0 && lat==1024 && lat_back==0 && e/pk<1e-4 && before<1e-6 && finite && mx<20.0 && mx>0.01; }
+  // The frame-change setting: one restart per change, the new rack uses it, and a saved state brings it back.
+  bool fast_ok=false;
+  { Handler h; h.c=p; p->setComponentHandler(&h);
+    auto& m=p->painter().model(); auto tick=[&]{ for(int k=0;k<3;k++) p->painter().update(48000.0f); };
+    tick(); const int r0=h.restarts; const bool f0=p->rack_fast_frames();
+    m.fx.fast_frames=true; tick(); const int r1=h.restarts-r0; const bool f1=p->rack_fast_frames();
+    auto* s2=new MemoryStream(); p->getState(s2); s2->seek(0,IBStream::kIBSeekSet,nullptr);
+    m.fx.fast_frames=false; tick(); const int r2=h.restarts-r0; const bool f2=p->rack_fast_frames();
+    auto* t=new kcvst::KspacePlugin(); t->initialize(nullptr); t->setupProcessing(ps); t->setState(s2); t->setActive(true);
+    const bool f3=t->rack_fast_frames(); t->setActive(false); t->terminate(); t->release(); s2->release();
+    p->setComponentHandler(nullptr);
+    printf("fast frame changes: off %d, on %d after %d restart, off %d after %d, from a saved state %d\n",(int)f0,(int)f1,r1,(int)f2,r2,(int)f3);
+    fast_ok=!f0&&f1&&r1==1&&!f2&&r2==2&&f3; }
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
-  printf("flags: conv %d silence %d state %d tempo %d live %d instant %d midi %d file %d rack %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)inst_ok, (int)ks_ok, (int)file_ok, (int)rack_ok);
-  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok && file_ok && rack_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
+  printf("flags: conv %d silence %d state %d tempo %d live %d instant %d midi %d file %d rack %d fast %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)inst_ok, (int)ks_ok, (int)file_ok, (int)rack_ok, (int)fast_ok);
+  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok && file_ok && rack_ok && fast_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
 }

@@ -229,6 +229,8 @@ struct FxState {
     // Kernel source options (how the UI last built s.kernel_*).
     int kernel_size = 16;        // n x n picture of the canvas
     bool kernel_zero_mean = true;
+    // kc::FxRack::Config::fast_frames; applied when the host makes the rack.
+    bool fast_frames = false;
 };
 // Rack blob ("FX01", appended to the state from version 9). Frames are
 // written as 16-bit samples unless with_frames is false (text presets).

@@ -71,6 +71,7 @@ public:
 
     // Editor access.
     kcui::Painter& painter() { return *painter_; }
+    bool rack_fast_frames() const { return rack_.fast_frames(); }
     float sample_rate() const { return fs_.load(); }
     float meter_in() const { return in_peak_.load(); }
     float meter_out() const { return out_peak_.load(); }
@@ -140,6 +141,8 @@ private:
     kc::FxRack rack_;
     kcui::FxFeeder feeder_;
     int rack_max_frame_ = 0;
+    std::atomic<bool> want_fast_{false};  // the model's fast_frames, for setActive()
+    bool asked_fast_ = false;  // last value the host was asked to restart for (UI thread)
     std::atomic<int> reported_lat_{0};
     std::vector<float> rdl_, rdr_;  // dry delay lines (rack latency)
     int rd_w_ = 0;

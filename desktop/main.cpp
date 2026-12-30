@@ -190,9 +190,10 @@ int main() {
         // the audio when what it needs changes.
         ecfg.live = painter.model().prm.live_on;
         ecfg.side_source = painter.model().prm.live_source;
+        ecfg.fast_frames = painter.model().fx.fast_frames;
         if (eng.running()) {
             const Engine::Config& run = eng.config();
-            if (Engine::needs_capture(run) != Engine::needs_capture(ecfg) ||
+            if (run.fast_frames != ecfg.fast_frames || Engine::needs_capture(run) != Engine::needs_capture(ecfg) ||
                 Engine::needs_file(run) != Engine::needs_file(ecfg) ||
                 (ecfg.live && (run.side_source != ecfg.side_source || run.side_channel != ecfg.side_channel)))
                 restart_audio();

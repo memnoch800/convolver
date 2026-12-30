@@ -881,7 +881,8 @@ bool deserialize_midi_map(const std::uint8_t* data, std::size_t size, std::size_
 // (i32 src, slot, param, f32 amount), curves, maps, i32 kernel n, rank,
 // lambda[16], v[16][64], f32 bpm, i32 kernel size, u8 zero mean, then 8
 // frames (u32 length, 0 = empty; i32 fs, u32 name length + bytes, f32 peak,
-// 16-bit samples).
+// 16-bit samples), then optionally "FXO1", u8 fast frame changes (older
+// versions ignore what follows the frames).
 static void put_slot(Writer& w, const kc::FxSlot& s) {
     w.put(std::int32_t(s.type)); w.put(std::uint8_t(s.on)); w.put(s.mix);
     for (float v : s.p) w.put(v);
@@ -941,6 +942,8 @@ void serialize_fx(const FxState& f, std::vector<std::uint8_t>& out, bool with_fr
         w.put(pk);
         for (float v : fr->h) w.put(std::int16_t(std::lround(std::clamp(v / pk, -1.0f, 1.0f) * 32767.0f)));
     }
+    w.put(std::uint32_t(0x314F5846));  // "FXO1"
+    w.put(std::uint8_t(f.fast_frames));
 }
 
 bool deserialize_fx(const std::uint8_t* data, std::size_t size, std::size_t* used, FxState& out) {
@@ -1023,6 +1026,14 @@ bool deserialize_fx(const std::uint8_t* data, std::size_t size, std::size_t* use
             v = q * (pk / 32767.0f);
         }
         fr = std::move(a);
+    }
+    // Optional trailer (older states end here).
+    if (r.n - r.at >= 5) {
+        const std::size_t at = r.at;
+        std::uint32_t tag = 0;
+        std::uint8_t fast = 0;
+        if (r.get(tag) && tag == 0x314F5846 && r.get(fast)) f.fast_frames = fast != 0;
+        else r.at = at;
     }
     if (used) *used = r.at;
     out = std::move(f);

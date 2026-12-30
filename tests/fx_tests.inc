@@ -11,14 +11,15 @@ struct FxRig {
     Mem mem;
     FxRack rack;
     float main_gain = 1.0f;
-    explicit FxRig(int max_frame = 4096) : cfg(make(max_frame)), mem(FxRack::bytes_needed(cfg)) {
+    explicit FxRig(int max_frame = 4096, bool fast = false) : cfg(make(max_frame, fast)), mem(FxRack::bytes_needed(cfg)) {
         CHECK(rack.init(mem.arena, cfg, fx_main_copy, &main_gain), "rack init");
     }
-    static FxRack::Config make(int max_frame) {
+    static FxRack::Config make(int max_frame, bool fast) {
         FxRack::Config c;
         c.fs = 48000.0f;
         c.block = 32;
         c.max_frame = max_frame;
+        c.fast_frames = fast;
         return c;
     }
     std::vector<float> run(const std::vector<float>& x, const float* side = nullptr, int chunk = 100) {
@@ -254,6 +255,49 @@ static void fx_settle(FxConvBank& b) {
     b.reset_state();
 }
 
+// Fast and efficient frame changes: the same sound once settled, and a changed
+// frame is fully in earlier with the fast one.
+static void test_fx_fast_frames() {
+    std::printf("Effects rack: fast and efficient frame changes\n");
+    auto ha = noise(20000, 21), hb = noise(20000, 22);
+    auto x = noise(60000, 23);
+    const auto ref = direct_conv(x, hb);
+    double pk = 0;
+    for (float v : ref) pk = std::max(pk, (double)std::fabs(v));
+    int settled[2] = {};
+    for (int harmonic = 0; harmonic < 2; ++harmonic) {
+        for (int fast = 0; fast < 2; ++fast) {
+            FxRig r(24000, fast != 0);
+            CHECK(r.rack.fast_frames() == (fast != 0), "setting kept");
+            FxConvBank& b = harmonic ? r.rack.harmonic_bank() : r.rack.morph_bank();
+            CHECK(b.try_load(0, ha.data(), (int)ha.size()), "load");
+            fx_settle(b);
+            FxSettings s = fx_chain({harmonic ? kFxHarmonic : kFxMorph});
+            fx_set(s.slot[0], harmonic ? 1 : 0, harmonic ? 1.0f : 0.0f);
+            if (harmonic)
+                for (int k = 2; k < 5; ++k) fx_set(s.slot[0], k, 0.0f);
+            else
+                fx_set(s.slot[0], 2, 0.0f);  // no glide
+            r.rack.mailbox().publish(s);
+            const int at = 30000;
+            std::vector<float> a(x.begin(), x.begin() + at), c(x.begin() + at, x.end());
+            r.run(a);
+            CHECK(b.try_load(0, hb.data(), (int)hb.size()), "change the frame while playing");
+            const auto y = r.run(c);
+            int last = 0;
+            for (int i = 0; i < (int)y.size(); ++i)
+                if (std::fabs(y[i] - ref[at + i]) > 1e-3 * pk) last = i;
+            settled[fast] = last;
+            double e = 0;
+            for (int i = 20000; i < (int)y.size(); ++i) e = std::max(e, (double)std::fabs(y[i] - ref[at + i]));
+            std::printf("  %s, %s: settled after %.1f ms, then rel err %.2e\n", harmonic ? "harmonic" : "morph",
+                        fast ? "fast" : "efficient", last / 48.0, e / pk);
+            CHECK(e / pk < 1e-4, "same sound once settled");
+        }
+        CHECK(settled[1] < 48 * 40 && settled[0] < 48 * 110 && settled[1] < settled[0], "fast settles first");
+    }
+}
+
 static void test_fx_morph_harmonic() {
     std::printf("Effects rack: morph (frames), harmonic (Chebyshev Hammerstein)\n");
     auto ha = noise(700, 11), hb = noise(900, 12);
@@ -446,6 +490,7 @@ static void test_fx() {
     test_fx_motion_filter();
     test_fx_spectral();
     test_fx_morph_harmonic();
+    test_fx_fast_frames();
     test_fx_kernel();
     test_fx_feedback_mods();
 }

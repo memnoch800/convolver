@@ -497,6 +497,7 @@ bool preset_from_text(CanvasModel& m, const std::string& text, bool settings_onl
     {
         FxState fx = tmp.fx;
         for (int k = 0; k < kc::kFxFrames; ++k) fx.frame[k] = m.fx.frame[k];
+        fx.fast_frames = m.fx.fast_frames;  // a setting of this machine, not of the preset
         m.fx = fx;
     }
     if (!settings_only) {

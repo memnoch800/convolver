@@ -241,6 +241,12 @@ Ways to fill the frames (Frames tab):
 * **File**: any WAV (cut to 2 s, with the tail trimmed and faded).
 * **Capture**: frames 1 to 4 can hold a measured device (section 6).
 
+**Fast frame changes** (rack window, Frames tab; also for Harmonic) sets how
+soon a new or changed frame is fully heard while playing. Off (the default):
+about 75 ms in the plugin, at most about 160 ms in the app, for about a
+quarter of the CPU. On: about 25 to 30 ms. The start of the new response is
+heard at once either way, and moving the position is not affected.
+
 Morph costs as much as the number of frames loaded, since all of them run all
 the time so that crossfades are instant.
 

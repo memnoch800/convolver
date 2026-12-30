@@ -769,6 +769,15 @@ void Painter::draw_rack_frames() {
     FxState& f = m_.fx;
     hint("Eight responses for the Morph stage (all eight) and the Harmonic stage (four of them, from its "
          "First frame). Fill them from the canvas, from the response playing now, or from audio files.");
+    ImGui::Checkbox("Fast frame changes", &f.fast_frames);
+    tip("How quickly a new or changed frame is fully heard while playing (its start is heard at once "
+        "either way).\n\nOff: efficient. Morph and Harmonic use about a quarter of the CPU; the end of a "
+        "changed frame follows within about 0.1 s.\nOn: within about 0.03 s, at more CPU.\n\nMoving the "
+        "Morph position is immediate in both. Switching restarts the audio briefly. Saved with the project.");
+    if (rack_ && rack_->fast_frames() != f.fast_frames) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("applies when the audio restarts");
+    }
     section("FILL FROM THE CANVAS");
     ImGui::SetNextItemWidth(180.0f);
     static const char* modes[kFxStripModes];

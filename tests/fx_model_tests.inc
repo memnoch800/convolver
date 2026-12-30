@@ -166,6 +166,19 @@ static void test_fx_state() {
     const bool ok8 = d.deserialize(v8.data(), v8.size());
     CHECK(ok8 && d.prm.art_under == 1 && d.fx.s.n == 1 && d.fx.s.slot[0].type == kc::kFxResponse && !d.prm.artefacts_on(),
           "v8 load: default rack, no artefacts");
+    // The frame-change setting: kept, and off in states saved without it.
+    {
+        kcui::FxState f = m.fx, g;
+        f.fast_frames = true;
+        std::vector<std::uint8_t> fb;
+        kcui::serialize_fx(f, fb);
+        std::size_t used = 0;
+        CHECK(kcui::deserialize_fx(fb.data(), fb.size(), &used, g) && used == fb.size() && g.fast_frames,
+              "fast frame changes kept");
+        CHECK(kcui::deserialize_fx(fb.data(), fb.size() - 5, &used, g) && used == fb.size() - 5 &&
+                  !g.fast_frames && g.frame[3],
+              "older state loads, setting off");
+    }
     // Damaged rack blob is refused.
     std::vector<std::uint8_t> bad = b1;
     bad[b1.size() - fx.size() + 1] ^= 0xFF;  // the magic

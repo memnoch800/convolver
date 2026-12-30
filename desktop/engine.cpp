@@ -103,6 +103,7 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     kc::FxRack::Config rc;
     rc.fs = (float)dev_.sampleRate;
     rc.block = kConvBlock;
+    rc.fast_frames = c.fast_frames;
     rc.max_frame = rack_max_frame_ = (int)std::ceil(2.0 * dev_.sampleRate);
     std::size_t bytes = kc::ZlConvolver::bytes_needed(kConvBlock, c.max_ir_samples, kMaxStage) + kc::LiveIr::bytes_needed(maxWin) +
                         kc::FxRack::bytes_needed(rc) + (1 << 20);
