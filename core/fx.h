@@ -271,7 +271,7 @@ public:
 
     struct Config {
         float fs = 48000.0f;
-        int block = 32;            // convolver block of the frame banks
+        int block = 32;            // convolver block of the frame banks, >= kFxSub
         int max_frame = 96000;     // longest morph / harmonic response
         float max_feedback_s = 2.0f;
         float max_motion_s = 0.25f;

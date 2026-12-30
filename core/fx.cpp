@@ -696,6 +696,7 @@ std::size_t FxRack::bytes_needed(const Config& c) {
 }
 
 bool FxRack::init(Arena& a, const Config& c, MainFn main, void* ctx) {
+    if (c.block < kFxSub) return false;  // the Morph bank shares its input (init_group)
     cfg_ = c;
     main_ = main;
     ctx_ = ctx;

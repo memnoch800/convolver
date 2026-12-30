@@ -78,8 +78,9 @@ public:
     // different blocks, so they do not all fall into one.
     // input: the group's member 0 when every member gets the same signal
     // (nullptr for member 0 and for different signals). Member 0 then
-    // transforms the input for all. All members must process() every block,
-    // member 0 first, and reset_state() together.
+    // transforms the input for all. All members must then process() the same
+    // samples in turn, member 0 first, at most one block (n <= block) per
+    // call, or member 0 would run ahead; and reset_state() together.
     bool init_group(Arena& a, int block, int max_len, int fade_blocks, int max_stage_block, int index, int count,
                     const ZlConvolver* input);
 
