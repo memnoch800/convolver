@@ -49,6 +49,13 @@ static bool is_kspace(const std::string& p) {
     return e == ".cfl" || e == ".hdr";
 }
 
+// A preset, or a text file with a preset text in it.
+static bool is_preset(const std::string& p) {
+    std::string e = p.substr(p.find_last_of('.') == std::string::npos ? p.size() : p.find_last_of('.'));
+    for (auto& ch : e) ch = (char)tolower((unsigned char)ch);
+    return e == ".kcpreset" || e == ".txt";
+}
+
 int main() {
     if (!glfwInit()) return 1;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
@@ -174,7 +181,7 @@ int main() {
         g_undo_keys.clear();
         for (const std::string& p : g_dropped) {
             // Audio in Audio file mode becomes the response; otherwise it is the input file.
-            if (is_kspace(p) || kcui::is_image_file(p) ||
+            if (is_kspace(p) || kcui::is_image_file(p) || is_preset(p) ||
                 (kcui::is_audio_file(p) && painter.model().prm.ir_source == 1 && !painter.model().prm.live_on)) {
                 painter.handle_drop(p);
             } else {

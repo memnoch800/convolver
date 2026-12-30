@@ -21,6 +21,7 @@
 #include "fx_model.h"
 #include "live_runner.h"
 #include "midi_map.h"
+#include "preset_browser.h"
 
 struct ImDrawList;
 struct ImVec2;
@@ -166,8 +167,6 @@ private:
     void draw_preset_menu();
     void midi_host(struct MidiHost& h);
     void new_random_scan();
-    void draw_user_presets();
-    void draw_share_text();
     // what: 0 background k-space, 1 spectrogram background, 2 stamp, 3 save .cfl
     bool load_image_as(const std::string& path, int what);
     bool key_gate();
@@ -178,7 +177,6 @@ private:
     void draw_midi_panel();
     void draw_midi_window();
     void draw_midi_monitor(int lines);
-    void draw_presets_panel();
     void apply_midi();
     void post_if_changed(float fs);
     void sync_live();
@@ -270,11 +268,7 @@ private:
     char wav_path_[512] = "impulse_response.wav";
     // Presets.
     int factory_sel_ = 0;
-    char preset_name_[96] = "My preset";
-    std::vector<std::string> user_presets_;
-    int user_sel_ = -1;
-    bool presets_listed_ = false, text_settings_only_ = false, text_include_bg_ = false;
-    std::string preset_folder_, last_text_info_;
+    PresetBrowser presets_;
 };
 
 }  // namespace kcui

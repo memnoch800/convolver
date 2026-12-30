@@ -308,6 +308,7 @@ public:
     FxConvBank& harmonic_bank() { return harm_; }
     // Audio side: current modulation values (for the UI meters).
     float mod_value(int src) const { return modv_[src].load(std::memory_order_relaxed); }
+    bool ready() const { return main_ != nullptr; }  // init() was called
     bool fast_frames() const { return cfg_.fast_frames; }
     // True when the settings hold only an enabled Response stage at mix 1
     // with no feedback (the rack then costs nothing extra).

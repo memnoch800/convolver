@@ -774,7 +774,7 @@ void Painter::draw_rack_frames() {
         "either way).\n\nOff: efficient. Morph and Harmonic use about a third of the CPU; the end of a "
         "changed frame follows within 0.1 to 0.2 s.\nOn: within about 0.03 s, at more CPU.\n\nMoving the "
         "Morph position is immediate in both. Switching restarts the audio briefly. Saved with the project.");
-    if (rack_ && rack_->fast_frames() != f.fast_frames) {
+    if (rack_ && rack_->ready() && rack_->fast_frames() != f.fast_frames) {
         ImGui::SameLine();
         ImGui::TextDisabled("applies when the audio restarts");
     }

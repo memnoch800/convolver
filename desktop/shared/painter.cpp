@@ -287,6 +287,7 @@ bool Painter::load_image_as(const std::string& path, int what) {
 
 void Painter::handle_drop(const std::string& p) {
     if (pending_drop_ && rack_drop(p)) return;  // a file the rack window asked for
+    if (presets_.drop_file(p, message)) return;
     if (is_audio_file(p)) {
         load_audio_path(p);
     } else if (ends_with(p, ".cfl") || ends_with(p, ".hdr")) {
@@ -552,6 +553,7 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel, cons
     ImGui::End();
     if (show_midi_window) draw_midi_window();
     if (show_rack_window) draw_rack_window();
+    presets_.draw(m_, message);
 }
 
 void Painter::draw_preset_menu() {
@@ -565,6 +567,7 @@ void Painter::draw_preset_menu() {
     };
     // The box names what the background is: a library preset, or a random scan.
     const int tag = m_.cv.bg_tag;
+    if (tag >= 100 && tag < 100 + n) factory_sel_ = tag - 100;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, ImGui::GetStyle().ItemSpacing.y));
     if (ImGui::ArrowButton("##prev", ImGuiDir_Left)) load(factory_sel_ - 1);
     tip("Previous preset (loads straight away; Undo goes back).");
@@ -572,8 +575,10 @@ void Painter::draw_preset_menu() {
     char cur[96];
     if (tag <= Canvas::kBgTagRandom)
         std::snprintf(cur, sizeof cur, "Random scan #%d", Canvas::kBgTagRandom - tag);
-    else
+    else if (tag >= 100 && tag < 100 + n)
         std::snprintf(cur, sizeof cur, "%s  \xc2\xb7  %s", lib[factory_sel_].category, lib[factory_sel_].name);
+    else
+        std::snprintf(cur, sizeof cur, "%s", tag == 0 ? "Empty background" : tag == 1 ? "MRI phantom" : "Own background");
     ImGui::SetNextItemWidth(250.0f);
     if (ImGui::BeginCombo("##preset", cur, ImGuiComboFlags_HeightLarge)) {
         const char* cat = "";
@@ -582,28 +587,22 @@ void Painter::draw_preset_menu() {
                 cat = lib[i].category;
                 ImGui::SeparatorText(cat);
             }
-            if (ImGui::Selectable(lib[i].name, factory_sel_ == i)) load(i);
+            if (ImGui::Selectable(lib[i].name, tag == 100 + i)) load(i);
             tip("%s", lib[i].description);
         }
         ImGui::EndCombo();
     }
-    tip("%s\n\nPick a ready-made sound; it loads straight away. Undo goes back.", lib[factory_sel_].description);
+    if (tag >= 100 && tag < 100 + n)
+        tip("%s\n\nPick a ready-made sound; it loads straight away. Undo goes back.", lib[factory_sel_].description);
+    else
+        tip("Pick a ready-made sound; it loads straight away. Undo goes back.");
     ImGui::SameLine();
     if (ImGui::ArrowButton("##next", ImGuiDir_Right)) load(factory_sel_ + 1);
     tip("Next preset (loads straight away; Undo goes back).");
     ImGui::PopStyleVar();
     ImGui::SameLine();
-    if (ImGui::Button("My presets")) ImGui::OpenPopup("mypresets");
-    tip("Save your own presets, load them again, or share a preset as a line of text.");
-    if (ImGui::BeginPopup("mypresets")) {
-        ImGui::PushItemWidth(240.0f);
-        section("MY PRESETS");
-        draw_user_presets();
-        section("SHARE AS TEXT");
-        draw_share_text();
-        ImGui::PopItemWidth();
-        ImGui::EndPopup();
-    }
+    if (ImGui::Button("Presets")) presets_.open = !presets_.open;
+    tip("Your own presets and the library in one list: search, save, and share a preset as a line of text.");
 }
 
 void Painter::draw_topbar(float fs) {
@@ -1743,7 +1742,7 @@ void Painter::draw_midi_window() {
         message = "MIDI mapping copied (" + std::to_string(t.size()) + " characters, starts KSM1:)";
     }
     tip("The mapping alone as one line of text to paste into a chat. Saved presets "
-        "and KSC1: preset texts carry the mapping too.");
+        "and KSC2: preset texts carry the mapping too.");
     ImGui::SameLine();
     if (ImGui::Button("Paste")) {
         const char* clip = ImGui::GetClipboardText();
@@ -2142,133 +2141,6 @@ void Painter::draw_live_panel(float fs) {
     }
 }
 
-void Painter::draw_presets_panel() {
-    if (!ImGui::CollapsingHeader("Presets", ImGuiTreeNodeFlags_DefaultOpen)) return;
-    const auto& lib = factory_presets();
-    // ---- factory library
-    factory_sel_ = std::clamp(factory_sel_, 0, (int)lib.size() - 1);
-    char cur[96];
-    std::snprintf(cur, sizeof cur, "%s: %s", lib[factory_sel_].category, lib[factory_sel_].name);
-    if (ImGui::BeginCombo("Library", cur, ImGuiComboFlags_HeightLarge)) {
-        const char* cat = "";
-        for (int i = 0; i < (int)lib.size(); ++i) {
-            if (std::strcmp(cat, lib[i].category) != 0) {
-                cat = lib[i].category;
-                ImGui::SeparatorText(cat);
-            }
-            if (ImGui::Selectable(lib[i].name, factory_sel_ == i)) factory_sel_ = i;
-            tip("%s", lib[i].description);
-        }
-        ImGui::EndCombo();
-    }
-    tip("Ready-made starting points, grouped by kind. Hover an entry to read what it does; nothing "
-        "changes until you press Load from library.");
-    if (ImGui::Button("Load from library")) {
-        load_factory_preset(m_, factory_sel_, m_.fs);
-        message = std::string("loaded ") + lib[factory_sel_].name + " (Undo goes back)";
-    }
-    tip("Replace the canvas and settings with the chosen preset. Undo goes back.");
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", lib[factory_sel_].description);
-    ImGui::PopStyleColor();
-
-    ImGui::SeparatorText("My presets");
-    draw_user_presets();
-    ImGui::SeparatorText("Share as text");
-    draw_share_text();
-}
-
-void Painter::draw_user_presets() {
-    if (!presets_listed_) {
-        preset_folder_ = preset_folder();
-        user_presets_ = list_presets(preset_folder_);
-        presets_listed_ = true;
-        if (user_sel_ >= (int)user_presets_.size()) user_sel_ = -1;
-    }
-    ImGui::InputText("Name", preset_name_, sizeof preset_name_);
-    tip("Name to save your own preset under. Clicking a preset in the list fills this in, so saving "
-        "again updates that preset.");
-    ImGui::SameLine();
-    std::string err;
-    if (ImGui::Button("Save")) {
-        if (save_preset(m_, preset_folder_, preset_name_, err)) {
-            message = std::string("saved preset ") + preset_name_;
-            presets_listed_ = false;
-        } else {
-            message = err;
-        }
-    }
-    tip("Save the canvas, all settings and the MIDI mapping as a preset file in the folder shown "
-        "below. A preset with the same name is overwritten.");
-    if (ImGui::BeginListBox("##presets", ImVec2(-1, 5.2f * ImGui::GetTextLineHeightWithSpacing()))) {
-        if (user_presets_.empty()) ImGui::TextDisabled("(none yet)");
-        for (int i = 0; i < (int)user_presets_.size(); ++i)
-            if (ImGui::Selectable(user_presets_[i].c_str(), user_sel_ == i, ImGuiSelectableFlags_AllowDoubleClick)) {
-                user_sel_ = i;
-                std::snprintf(preset_name_, sizeof preset_name_, "%s", user_presets_[i].c_str());
-                if (ImGui::IsMouseDoubleClicked(0) && load_preset(m_, preset_folder_, user_presets_[i], false, err))
-                    message = "loaded preset " + user_presets_[i];
-            }
-        ImGui::EndListBox();
-    }
-    tip("Your saved presets. Click to select, double-click to load.");
-    ImGui::BeginDisabled(user_sel_ < 0);
-    if (ImGui::Button("Load")) {
-        message = load_preset(m_, preset_folder_, user_presets_[user_sel_], false, err)
-                      ? "loaded preset " + user_presets_[user_sel_] : err;
-    }
-    tip("Load the selected preset: canvas and settings.");
-    ImGui::SameLine();
-    if (ImGui::Button("Load settings only")) {
-        message = load_preset(m_, preset_folder_, user_presets_[user_sel_], true, err)
-                      ? "loaded the settings of " + user_presets_[user_sel_] + " (canvas kept)" : err;
-    }
-    tip("Take only the settings from the selected preset and keep your current canvas: hear the "
-        "same drawing with another preset's mapping, timing and live settings.");
-    ImGui::SameLine();
-    if (ImGui::Button("Delete")) {
-        message = delete_preset(preset_folder_, user_presets_[user_sel_], err) ? "deleted " + user_presets_[user_sel_]
-                                                                                : err;
-        presets_listed_ = false;
-        user_sel_ = -1;
-    }
-    tip("Delete the selected preset file from disk. This can't be undone.");
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Refresh")) presets_listed_ = false;
-    tip("Read the preset folder again, e.g. after copying preset files into it by hand.");
-    ImGui::TextDisabled("Folder: %s", preset_folder_.c_str());
-}
-
-void Painter::draw_share_text() {
-    std::string err;
-    if (ImGui::Button("Copy preset as text")) {
-        const std::string t = preset_to_text(m_, text_include_bg_, &last_text_info_);
-        ImGui::SetClipboardText(t.c_str());
-        message = "copied to the clipboard: " + last_text_info_ + ". Paste it into a chat or e-mail.";
-    }
-    tip("Copies the whole preset to the clipboard as one line of text starting KSC1: the settings, "
-        "everything you painted and a reference to the background. Paste it into a chat, forum or "
-        "e-mail; anyone with the app or plug-in can load it with Paste preset.");
-    ImGui::SameLine();
-    if (ImGui::Button("Paste preset")) {
-        const char* clip = ImGui::GetClipboardText();
-        std::string note;
-        if (clip && preset_from_text(m_, clip, text_settings_only_, err, &note)) message = note + " (Undo goes back)";
-        else message = clip ? err : "the clipboard is empty";
-    }
-    tip("Load a preset someone shared as text: copy the whole line starting KSC1: from the chat or "
-        "e-mail, then press this. Undo goes back.");
-    ImGui::Checkbox("Settings only", &text_settings_only_);
-    tip("When pasting, take only the settings from the text and keep your current canvas.");
-    ImGui::SameLine();
-    ImGui::Checkbox("Include image background", &text_include_bg_);
-    tip("When copying: a background loaded from an image or .cfl file is left out unless this is "
-        "on, because it makes the text a few hundred kB long. Phantom, empty and library "
-        "backgrounds always travel as a short reference.");
-}
-
 void Painter::draw_panels(float fs) {
     Params& prm = m_.prm;
     BrushSettings& br = m_.brush;
@@ -2301,7 +2173,6 @@ void Painter::draw_panels(float fs) {
             tip("Use the DAW project's tempo, and follow its tempo changes, instead of the BPM box.");
         }
     };
-    draw_presets_panel();
     if (ImGui::CollapsingHeader("K-space to impulse response", ImGuiTreeNodeFlags_DefaultOpen)) {
         const char* maps[] = {"Raster, linear order", "Raster, centric order",
                               "Spectrogram (additive)", "Sonified (clip 5)"};

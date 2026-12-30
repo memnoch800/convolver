@@ -309,25 +309,67 @@ void CanvasModel::clear_background() {
 }
 
 void CanvasModel::push_undo() {
-    undo_.push_back(cv);
+    UndoEntry e;
+    e.cv = cv;
+    undo_.push_back(std::move(e));
+    if (undo_.size() > 30) undo_.erase(undo_.begin());
+    redo_.clear();
+}
+
+void CanvasModel::push_undo_all() {
+    UndoEntry e;
+    e.cv = cv;
+    e.all = true;
+    e.prm = prm;
+    e.midi = midi;
+    e.fx = fx;
+    undo_.push_back(std::move(e));
     if (undo_.size() > 30) undo_.erase(undo_.begin());
     redo_.clear();
 }
 
 bool CanvasModel::undo() {
     if (undo_.empty() || stroking_) return false;
-    redo_.push_back(cv);
-    cv = undo_.back();
+    UndoEntry prev = std::move(undo_.back());
     undo_.pop_back();
+    UndoEntry cur;
+    cur.cv = std::move(cv);
+    cur.all = prev.all;
+    if (prev.all) {
+        cur.prm = prm;
+        cur.midi = midi;
+        cur.fx = fx;
+    }
+    redo_.push_back(std::move(cur));
+    cv = std::move(prev.cv);
+    if (prev.all) {
+        prm = std::move(prev.prm);
+        midi = std::move(prev.midi);
+        fx = std::move(prev.fx);
+    }
     touch();
     return true;
 }
 
 bool CanvasModel::redo() {
     if (redo_.empty() || stroking_) return false;
-    undo_.push_back(cv);
-    cv = redo_.back();
+    UndoEntry next = std::move(redo_.back());
     redo_.pop_back();
+    UndoEntry cur;
+    cur.cv = std::move(cv);
+    cur.all = next.all;
+    if (next.all) {
+        cur.prm = prm;
+        cur.midi = midi;
+        cur.fx = fx;
+    }
+    undo_.push_back(std::move(cur));
+    cv = std::move(next.cv);
+    if (next.all) {
+        prm = std::move(next.prm);
+        midi = std::move(next.midi);
+        fx = std::move(next.fx);
+    }
     touch();
     return true;
 }
@@ -1098,6 +1140,9 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     serialize_fx(fx, fb);
     w.put(std::uint32_t(fb.size()));
     w.o.insert(w.o.end(), fb.begin(), fb.end());
+    // Optional trailer: background origin tag (older versions ignore it).
+    w.put(std::uint32_t(0x31544742));  // "BGT1"
+    w.put(std::int32_t(cv.bg_tag));
 }
 
 // Version 1: "KCV1", 1, v1 Params fields, n, re[n], im[n], peak (one layer,
@@ -1218,6 +1263,15 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
         std::size_t used = 0;
         if (!deserialize_fx(r.p + r.at, fl, &used, f)) return false;
         r.at += fl;
+    }
+    c.bg_tag = -1;
+    if (ver >= 9 && r.n > r.at && r.n - r.at < 8) return false;  // cut short
+    if (ver >= 9 && r.n - r.at >= 8) {
+        const std::size_t at = r.at;
+        std::uint32_t tag_magic = 0;
+        std::int32_t tag = -1;
+        if (r.get(tag_magic) && tag_magic == 0x31544742 && r.get(tag)) c.bg_tag = tag;
+        else r.at = at;
     }
     end_stroke();
     prm = p;

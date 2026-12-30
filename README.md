@@ -110,13 +110,14 @@ The ready-built Windows binaries are in the repository under
 ### Presets and the library
 
 The preset bar at the top left of the window loads library presets
-directly (arrows step through them; *My presets* holds your own). With
-*Advanced* on, the **Presets** section at the top of the side panel has
-three parts:
+directly (arrows step through them). The **Presets** button next to it
+opens one window with the library and your own presets in a searchable
+list. Every load is one undo step that also brings back the settings, the
+rack and the MIDI mapping.
 
-- **Library**: ready-made canvases that behave like familiar effects. Pick
-  one and press *Load from library* (one undo step; live and MIDI
-  settings are kept).
+- **Library**: ready-made canvases that behave like familiar effects.
+  Double-click one, or select it and press *Load* (live and MIDI settings
+  are kept).
 
   | Group | Presets | How it is made |
   |---|---|---|
@@ -139,21 +140,26 @@ three parts:
   (flat response for gain 1), and the envelope has a short smooth attack
   so the stop bands stay clean (30 dB or more, see Test results).
 
-- **My presets**: *Save* writes everything (settings, both layers) as
-  `<name>.kcpreset` into `%APPDATA%\K-space Convolver\Presets` on Windows
-  (`~/.config/kspace-convolver/presets` elsewhere). *Load*, *Load settings
-  only* (keeps your canvas), *Delete*; double-click loads. The plugin and
-  the app share the folder.
+- **My presets**: *Save* writes everything (settings, both layers, the
+  rack with its frames, an audio clip) with a name, category and notes to
+  `<name>.kcpreset` in `%APPDATA%\K-space Convolver\Presets` on Windows
+  (`~/.config/kspace-convolver/presets` elsewhere). Checkboxes choose what
+  a load takes: canvas, settings, rack, MIDI mapping. Deleted presets move
+  to the subfolder `Deleted`; *Undo delete* brings the last one back. The
+  plugin and the app share the folder.
 
-- **Share as text**: *Copy preset as text* puts one line starting `KSC1:`
-  on the clipboard (base64 of the zlib-compressed preset), to paste into a
-  chat, an issue or an e-mail. The receiver copies it and presses *Paste
-  preset* (or *Settings only*). Settings and the paint layer always travel;
-  an empty, phantom or library background travels as a short reference.
-  A background from an image or `.cfl` file is left out unless *Include
-  image background* is on, and the receiver then keeps their own. Typical
-  sizes: 14 kB for a library preset, 24 kB for the phantom with a few
-  strokes, about 90 kB with an image background included.
+- **Share as text**: *Copy current sound* puts one line starting `KSC2:`
+  on the clipboard, to paste into a chat, an issue or an e-mail. The
+  receiver copies the message, presses *Paste*, sees what is in it, and
+  presses *Load text* or *Add to my presets*. Words, quotes, line breaks or
+  code marks around the line do no harm; a cut or changed text is refused
+  and says so. Left out, with a warning: an audio clip, rack frames, and a
+  background from an image or `.cfl` file (unless *Include image
+  background* is on); the receiver keeps their own. Typical sizes: 1.4 to
+  1.6 thousand characters for a library preset, about 4 thousand with a
+  brush stroke. A longer text can be sent as a `.txt` file: dropping it, or
+  a `.kcpreset` file, on the window works too. Texts from before
+  (`KSC1:`) still load.
 
 ### MIDI control (any instrument)
 
@@ -164,7 +170,7 @@ Open *MIDI control* in the right panel, tick *MIDI control on* and press
 - **Presets and sharing.** Load a mapping preset, rename it, and *Copy as
   text* / *Paste* a mapping as one `KSM1:` line (a few hundred characters)
   to send to someone. The mapping is also saved in the plug-in state, in
-  `.kcpreset` files and in `KSC1:` preset texts.
+  `.kcpreset` files and in `KSC2:` preset texts.
 - **Bindings**, one row each: *On*, *Source* (a key range, one note or pad,
   a CC, pitch bend, aftertouch, velocity, program change, transport Start /
   Stop / Record), the number or key range (C3 = 60), the MIDI channel (any
@@ -379,7 +385,7 @@ with MSVC (below) avoids most of them.
 Native (Linux/macOS, needs X11 or Cocoa dev headers for the app):
 
     cmake -B build -G Ninja && cmake --build build
-    ./build/test_core && ./build/test_model
+    ./build/test_core && ./build/test_model && ./build/test_presets tests/data && ./build/test_preset_window
     sh tests/run_plugin_host_test.sh
 
 Core and model only (no GUI libraries needed):

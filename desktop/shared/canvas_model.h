@@ -257,8 +257,9 @@ public:
     void clear_background();
     void clear() { clear_paint(); clear_background(); }
 
-    // Undo / redo (both layers). Any new edit (push_undo) clears redo.
+    // Undo / redo (both layers). Any new edit (push_undo / push_undo_all) clears redo.
     void push_undo();
+    void push_undo_all();  // also saves prm, midi and fx
     bool undo();
     bool redo();
     bool can_undo() const { return !undo_.empty(); }
@@ -324,7 +325,14 @@ private:
     void move_cell_block(const Event& e, int x1, int y1);
     bool coarse_raster() const;
 
-    std::vector<Canvas> undo_, redo_;
+    struct UndoEntry {
+        Canvas cv;
+        bool all = false;
+        Params prm;
+        MidiMap midi;
+        FxState fx;
+    };
+    std::vector<UndoEntry> undo_, redo_;
     unsigned revision_ = 1;
 
     // Stroke state.

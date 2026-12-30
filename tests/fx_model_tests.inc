@@ -160,7 +160,7 @@ static void test_fx_state() {
     // A v8 blob: the same bytes without the v9 tail.
     std::vector<std::uint8_t> fx;
     kcui::serialize_fx(m.fx, fx);
-    std::vector<std::uint8_t> v8(b1.begin(), b1.end() - (long)(fx.size() + 4 + 32));
+    std::vector<std::uint8_t> v8(b1.begin(), b1.end() - (long)(fx.size() + 4 + 32 + 8));
     v8[4] = 8;
     kcui::CanvasModel d;
     const bool ok8 = d.deserialize(v8.data(), v8.size());
@@ -181,19 +181,9 @@ static void test_fx_state() {
     }
     // Damaged rack blob is refused.
     std::vector<std::uint8_t> bad = b1;
-    bad[b1.size() - fx.size() + 1] ^= 0xFF;  // the magic
+    bad[b1.size() - 8 - fx.size() + 1] ^= 0xFF;  // the magic
     kcui::CanvasModel e;
     CHECK(!e.deserialize(bad.data(), bad.size()), "damaged rack refused");
-
-    // Text presets carry the rack but not the frames; the receiver keeps its own.
-    const std::string text = kcui::preset_to_text(m, true);
-    kcui::CanvasModel t;
-    auto own = kcui::fx_make_frame(h.data(), 10, 48000, "own");
-    t.fx.frame[0] = own;
-    std::string err;
-    const bool okt = kcui::preset_from_text(t, text, false, err);
-    CHECK(okt && t.fx.s.feedback.on && t.fx.frame[0] == own && !t.fx.frame[3], "text preset: rack yes, frames no (%s)",
-          err.c_str());
 }
 
 static void test_fx_artefacts() {

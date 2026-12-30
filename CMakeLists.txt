@@ -78,6 +78,8 @@ if(KC_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   target_link_libraries(test_core PRIVATE kc_core Threads::Threads)
   add_executable(test_model tests/test_model.cpp)
   target_link_libraries(test_model PRIVATE kc_model)
+  add_executable(test_presets tests/test_presets.cpp)
+  target_link_libraries(test_presets PRIVATE kc_model)
 endif()
 
 # ---------------------------------------------------------------- desktop
@@ -94,7 +96,7 @@ if(KC_BUILD_DESKTOP)
   target_compile_definitions(miniaudio PUBLIC MA_NO_GENERATION)
 
   # Painting UI + impulse-response worker, shared by the app and the plugin.
-  add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/shared/rack_ui.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp)
+  add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/shared/rack_ui.cpp desktop/shared/preset_browser.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp)
   if(APPLE)
     target_sources(kc_painter PRIVATE desktop/shared/audio_clip_mac.mm)
     set_source_files_properties(desktop/shared/audio_clip_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -109,6 +111,16 @@ if(KC_BUILD_DESKTOP)
                           "-framework CoreAudio" "-framework AudioToolbox" "-framework Cocoa"
                           "-framework UniformTypeIdentifiers")
   endif()
+endif()
+
+# Clicks through the Presets window without a screen (Dear ImGui's test hooks).
+if(KC_BUILD_DESKTOP AND KC_BUILD_TESTS)
+  add_executable(test_preset_window tests/test_preset_window.cpp desktop/shared/preset_browser.cpp
+    ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp)
+  target_compile_definitions(test_preset_window PRIVATE IMGUI_ENABLE_TEST_ENGINE IMGUI_DISABLE_DEMO_WINDOWS
+    IMGUI_DISABLE_DEBUG_TOOLS)
+  target_include_directories(test_preset_window PRIVATE ${IMGUI} desktop/shared)
+  target_link_libraries(test_preset_window PRIVATE kc_model)
 endif()
 
 if(KC_BUILD_DESKTOP AND KC_BUILD_APP)

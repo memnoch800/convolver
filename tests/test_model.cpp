@@ -182,7 +182,7 @@ static void test_state() {
     {
         std::vector<std::uint8_t> fxb;
         serialize_fx(b.fx, fxb);
-        s1.resize(s1.size() - fxb.size() - 4 - 32);
+        s1.resize(s1.size() - fxb.size() - 4 - 32 - 8);  // 8: the background's origin
         s1[4] = 8;
         CanvasModel d;
         CHECK(d.deserialize(s1.data(), s1.size()) && d.prm == b.prm, "v8 load");
@@ -1102,78 +1102,6 @@ static void test_factory_presets() {
     CHECK(res > 15, "resonator");
 }
 
-static void test_user_presets() {
-    std::printf("User presets: files and pasteable text\n");
-    const std::string dir = "test_presets_tmp";
-    std::filesystem::remove_all(dir);
-    CanvasModel a;
-    a.prm.decay_s = 1.25f;
-    a.prm.midi_on = true;
-    a.midi = midi_preset(4);
-    a.brush.hard = true;
-    a.begin_stroke(30, 40, false);
-    a.stroke_to(80, 90);
-    a.end_stroke();
-    std::string err;
-    CHECK(save_preset(a, dir, "My / preset", err), "save");
-    const auto names = list_presets(dir);
-    CHECK(names.size() == 1 && names[0] == "My  preset", "list (name cleaned)");
-    CanvasModel b;
-    b.clear();
-    CHECK(load_preset(b, dir, names[0], true, err) && b.prm == a.prm && b.cv.paint.re != a.cv.paint.re,
-          "settings only keeps the canvas");
-    CHECK(load_preset(b, dir, names[0], false, err) && b.midi == a.midi && b.cv.paint.re == a.cv.paint.re && b.cv.bg.re == a.cv.bg.re,
-          "full load");
-    CHECK(b.undo() && b.undo() && !b.can_undo(), "two loads = two undo steps");
-    CHECK(delete_preset(dir, names[0], err) && list_presets(dir).empty(), "delete");
-    std::filesystem::remove_all(dir);
-
-    // Text: phantom background travels as a reference.
-    std::string note;
-    const std::string t = preset_to_text(a, false, &note);
-    CanvasModel c;
-    c.clear();
-    c.cv.bg.re[5] = 3.0f;  // a different background on the receiving side
-    const bool ok = preset_from_text(c, "  pasted:\n" + t.substr(0, 60) + "\n" + t.substr(60) + "  ", false, err);
-    std::printf("  phantom + strokes: %zu characters (%s), round trip %d\n", t.size(), note.c_str(),
-                (int)(ok && c.prm == a.prm && c.cv.bg.re == a.cv.bg.re && c.cv.paint.re == a.cv.paint.re &&
-                      c.cv.paint.im == a.cv.paint.im && c.cv.peak == a.cv.peak));
-    CHECK(t.rfind("KSC1:", 0) == 0 && t.size() < 40000, "short text");
-    CHECK(ok && c.prm == a.prm && c.cv.bg.re == a.cv.bg.re && c.cv.paint.re == a.cv.paint.re &&
-          c.cv.paint.im == a.cv.paint.im, "text round trip");
-    // Factory background as a reference.
-    CanvasModel f;
-    load_factory_preset(f, 1);  // concert hall: a noise background
-    const std::string tf = preset_to_text(f, false);
-    CanvasModel g;
-    CHECK(preset_from_text(g, tf, false, err) && g.cv.bg.re == f.cv.bg.re && g.prm == f.prm,
-          "factory background by reference");
-    std::printf("  concert hall: %zu characters\n", tf.size());
-    // A custom background: left out (receiver keeps theirs) or included.
-    CanvasModel h;
-    std::vector<float> re((size_t)NX * NY, 0.0f), im((size_t)NX * NY, 0.0f);
-    for (int i = 0; i < NX * NY; ++i) re[i] = (float)((i * 2654435761u) % 1000) / 1000.0f;
-    h.set_background(re, im);
-    const std::string t_out = preset_to_text(h, false, &note), t_in = preset_to_text(h, true);
-    CanvasModel r1, r2;
-    const auto keep = r1.cv.bg.re;
-    CHECK(preset_from_text(r1, t_out, false, err) && r1.cv.bg.re == keep, "custom background left out");
-    CHECK(preset_from_text(r2, t_in, false, err) && r2.cv.bg.re == h.cv.bg.re, "custom background included");
-    std::printf("  custom background: %zu characters without (%s), %zu with\n", t_out.size(), note.c_str(),
-                t_in.size());
-    // Settings only, and damaged text.
-    CanvasModel s1;
-    const auto paint0 = s1.cv.paint.re;
-    CHECK(preset_from_text(s1, t, true, err) && s1.prm == a.prm && s1.cv.paint.re == paint0, "text settings only");
-    std::string bad = t;
-    bad[bad.size() / 2] = bad[bad.size() / 2] == 'A' ? 'B' : 'A';
-    CanvasModel s2;
-    const bool rejected = !preset_from_text(s2, bad.substr(0, bad.size() / 2), false, err) &&
-                          !preset_from_text(s2, "hello", false, err);
-    std::printf("  damaged text rejected %d (%s)\n", (int)rejected, err.c_str());
-    CHECK(rejected && !s2.can_undo(), "damaged text");
-}
-
 // Audio-file response: the chosen part of the clip, resampled, reversed,
 // scaled to unit energy, saved with the state.
 static void test_audio_file() {
@@ -1277,7 +1205,6 @@ int main() {
     test_midi_keystep();
     test_midi_generic();
     test_factory_presets();
-    test_user_presets();
     test_audio_file();
     test_key_pitch();
     test_fx_model();
