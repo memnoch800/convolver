@@ -668,12 +668,6 @@ bool FxConvBank::try_load(int k, const float* h, int n) {
     return true;
 }
 
-int FxConvBank::help(int max_units) {
-    int n = 0;
-    for (int k = 0; k < count_ && n < max_units; ++k) n += cv_[k].help(max_units - n);
-    return n;
-}
-
 void FxConvBank::reset_state() {
     for (int k = 0; k < count_; ++k) cv_[k].reset_state();
 }

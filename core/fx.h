@@ -248,9 +248,6 @@ public:
     // loaded or not, in order.
     static std::size_t bytes_needed(int count, int block, int max_len, bool same_input = false);
     bool init(Arena& a, int count, int block, int max_len, int fade_blocks, bool same_input = false);
-    // Another core: run up to max_units convolution units ahead of time.
-    // Not while reset_state() runs.
-    int help(int max_units);
     // Writer side: load response k (n == 0: empty). False while busy (retry).
     bool try_load(int k, const float* h, int n);
     int length(int k) const { return len_[k].load(std::memory_order_acquire); }
@@ -291,9 +288,15 @@ public:
     // Another core: run convolution units of the frame banks ahead of time;
     // returns how many ran. Not while process() takes new settings that add,
     // remove or move a stage (it clears the stage's history).
-    int help(int max_units) {
-        const int n = morph_.help(max_units);
-        return n < max_units ? n + harm_.help(max_units - n) : n;
+    // main: the Response stage's convolver, nullptr if it takes no help.
+    int help(int max_units, ZlConvolver* main = nullptr) {
+        ZlConvolver* cv[1 + kFxFrames + kFxHarmonics];
+        int n = 0, done = 0;
+        cv[n++] = main;
+        for (int k = 0; k < morph_.count(); ++k) cv[n++] = &morph_.conv(k);
+        for (int k = 0; k < harm_.count(); ++k) cv[n++] = &harm_.conv(k);
+        while (done < max_units && ZlConvolver::help_most_urgent(cv, n)) ++done;
+        return done;
     }
     // Writer side (same thread as publish): frame banks.
     FxConvBank& morph_bank() { return morph_; }

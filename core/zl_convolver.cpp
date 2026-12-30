@@ -130,6 +130,7 @@ void ZlConvolver::reset_state() {
     }
     pos_ = 0;
     block_ = 0;
+    clock_.store(0, std::memory_order_relaxed);
     zrun_ = 1 << 30;
 }
 
@@ -334,6 +335,42 @@ int ZlConvolver::help(int max_units) {
     return n;
 }
 
+long ZlConvolver::slack(const Async& s, long g) const {
+    // boundary() runs unit u of job m by block (m + 1) R - 1 + i, with
+    // i = phase + floor(u (R - spread) / U).
+    const long m = g / s.U, u = g % s.U;
+    return (m + 1) * s.R - 1 + s.phase + u * (s.R - s.spread) / s.U - clock_.load(std::memory_order_relaxed);
+}
+
+bool ZlConvolver::help_most_urgent(ZlConvolver* const* cv, int count) {
+    for (;;) {
+        ZlConvolver* best = nullptr;
+        int stage = 0;
+        long least = LONG_MAX;
+        for (int i = 0; i < count; ++i) {
+            ZlConvolver* c = cv[i];
+            if (!c) continue;
+            for (int k = 0; k < c->n_async_; ++k) {
+                Async& s = c->as_[k];
+                const long g = s.next.load(std::memory_order_relaxed);
+                if (g >= s.limit.load(std::memory_order_acquire)) continue;
+                const long d = c->slack(s, g);
+                if (d < least) {
+                    least = d;
+                    best = c;
+                    stage = k;
+                }
+            }
+        }
+        if (!best) return false;
+        long g;
+        if (!best->claim(best->as_[stage], LONG_MAX, g)) continue;  // another core took it
+        best->run_unit(best->as_[stage], g);
+        best->units_helped_.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+}
+
 void ZlConvolver::mix_async(long c) {
     for (int i = 0; i < B_; ++i) amix_[i] = 0.0f;
     const int a = active_, o = 1 - active_;
@@ -454,6 +491,7 @@ void ZlConvolver::boundary() {
     }
     mix_async(c);
     block_ = c;
+    clock_.store(c, std::memory_order_relaxed);
 
     // After a switch: idle once no async job still reads the old bank.
     if (state_.load(std::memory_order_relaxed) == kDraining) {

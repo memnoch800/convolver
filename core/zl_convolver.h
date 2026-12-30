@@ -102,6 +102,11 @@ public:
     // Helper side (another core or thread): run up to max_units async units
     // that are ready. Returns how many ran (0 = nothing to do now).
     int help(int max_units);
+    // Several convolvers sharing helpers: run the one unit among them that
+    // the audio side needs soonest. Taking them one convolver at a time
+    // would leave the audio core with everything due in the others.
+    // Entries may be nullptr. False = nothing to do now.
+    static bool help_most_urgent(ZlConvolver* const* cv, int count);
 
     const Plan& layout() const { return plan_; }
     int block_size() const { return B_; }
@@ -139,6 +144,8 @@ private:
 
     void boundary();
     bool claim(Async& s, long below, long& g);
+    // Blocks until unit g of stage s is due on the audio side (<= 0: now).
+    long slack(const Async& s, long g) const;
     void run_unit(Async& s, long g);
     void ensure(Async& s, long need);
     float gain(int stage, long block, int i) const;
@@ -190,6 +197,7 @@ private:
     long reused_ = 0, transformed_ = 0;
     long units_audio_ = 0;
     std::atomic<long> units_helped_{0};
+    std::atomic<long> clock_{0};  // block_, for helpers
 };
 
 }  // namespace kc
