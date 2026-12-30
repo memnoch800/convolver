@@ -1029,11 +1029,17 @@ static void test_zl_threads() {
         while (!quit.load())
             if (z.help(3) == 0) std::this_thread::yield();
     });
-    auto x = noise(B * 3000, 63);
-    std::vector<float> y(x.size());
-    for (size_t i = 0; i < x.size(); i += 37) {
-        const int n = (int)std::min<size_t>(37, x.size() - i);
-        z.process(&x[i], &y[i], n);
+    // Until there were enough switches: a short sleep takes 1 to 16 ms on
+    // Windows, so a fixed amount of audio can be over after the first one.
+    const auto x = noise(B * 3000, 63);
+    std::vector<float> y, part(37);
+    const auto t0 = std::chrono::steady_clock::now();
+    for (size_t i = 0; i < x.size() || (loads.load() < 15 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20));
+         i += 37) {
+        float in[37];
+        for (int j = 0; j < 37; ++j) in[j] = x[(i + j) % x.size()];
+        z.process(in, part.data(), 37);
+        y.insert(y.end(), part.begin(), part.end());
     }
     quit = true;
     writer.join();
@@ -1044,7 +1050,7 @@ static void test_zl_threads() {
         finite = finite && std::isfinite(v);
         pk = std::fmax(pk, std::fabs(v));
     }
-    std::printf("  %d switches in %zu samples, output finite %d, peak %.1f\n", loads.load(), x.size(), (int)finite, pk);
+    std::printf("  %d switches in %zu samples, output finite %d, peak %.1f\n", loads.load(), y.size(), (int)finite, pk);
     CHECK(loads.load() >= 5 && finite && pk < 200.0, "threads");
 }
 
