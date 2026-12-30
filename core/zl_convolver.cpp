@@ -69,8 +69,12 @@ bool ZlConvolver::init_group(Arena& a, int block, int max_len, int fade_blocks, 
         if (!s.conv.init(a, s.L, plan_.P[k], s.C, input ? &input->as_[k].conv : nullptr)) return false;
         // Use at most a quarter of the job's blocks for the offsets.
         const int places = count < s.R / 4 ? count : (s.R / 4 < 1 ? 1 : s.R / 4);
-        s.spread = places - 1;
-        s.phase = (int)((long)index * places / count);
+        // Nothing is due in a job's first blocks: a helper gets time to take
+        // the forward FFT, which would otherwise be due the moment its input
+        // is complete, for every convolver at once.
+        const int lead = s.R / 8;
+        s.spread = places - 1 + lead;
+        s.phase = (int)((long)index * places / count) + lead;
         s.fill[0] = a.alloc<float>(s.L);
         s.fill[1] = a.alloc<float>(s.L);
         s.acc[0] = s.conv.make_acc(a);
