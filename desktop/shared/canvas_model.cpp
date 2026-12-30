@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <cstdio>
 
 namespace kcui {
 
@@ -28,7 +29,7 @@ bool Params::operator==(const Params& o) const {
            file_len_s == o.file_len_s && file_reverse == o.file_reverse && canvas_fade_ms == o.canvas_fade_ms &&
            art_motion == o.art_motion && art_ghost == o.art_ghost && art_under == o.art_under &&
            art_partial == o.art_partial && art_gibbs == o.art_gibbs && art_offres == o.art_offres &&
-           art_spike == o.art_spike && art_seed == o.art_seed;
+           art_spike == o.art_spike && art_seed == o.art_seed && tone == o.tone;
 }
 
 bool Params::artefacts_on() const {
@@ -1143,6 +1144,8 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     // Optional trailer: background origin tag (older versions ignore it).
     w.put(std::uint32_t(0x31544742));  // "BGT1"
     w.put(std::int32_t(cv.bg_tag));
+    w.put(std::uint32_t(0x314E4F54));  // "TON1"
+    w.put(p.tone);
 }
 
 // Version 1: "KCV1", 1, v1 Params fields, n, re[n], im[n], peak (one layer,
@@ -1265,6 +1268,7 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
         r.at += fl;
     }
     c.bg_tag = -1;
+    p.tone = 0.0f;
     if (ver >= 9 && r.n > r.at && r.n - r.at < 8) return false;  // cut short
     if (ver >= 9 && r.n - r.at >= 8) {
         const std::size_t at = r.at;
@@ -1272,6 +1276,18 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
         std::int32_t tag = -1;
         if (r.get(tag_magic) && tag_magic == 0x31544742 && r.get(tag)) c.bg_tag = tag;
         else r.at = at;
+    }
+    if (ver >= 9 && r.n > r.at) {
+        if (r.n - r.at < 8) return false;
+        const std::size_t at = r.at;
+        std::uint32_t tone_magic = 0;
+        float tone = 0.0f;
+        if (r.get(tone_magic) && tone_magic == 0x314E4F54 && r.get(tone)) {
+            if (std::isfinite(tone)) p.tone = std::clamp(tone, -1.0f, 1.0f);
+        } else {
+            r.at = at;
+            return false;
+        }
     }
     end_stroke();
     prm = p;
@@ -1289,6 +1305,7 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
 // (Catmull-Rom), optionally reversed, with short edge fades, then the usual
 // decay, pre-delay and unit-energy scaling. No clip: a single impulse
 // (the effect passes the sound through unchanged).
+static void apply_tone(std::vector<float>& h, float tone, float fs, float predelay_ms);
 static int build_file_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& h) {
     if (!c.clip || c.clip->s.size() < 2) {
         h.assign(1, 1.0f);
@@ -1321,7 +1338,34 @@ static int build_file_ir(const Canvas& c, const Params& p, float fs, std::vector
     s.predelay_s = p.predelay_ms / 1000.0f;
     const int total = kc::shape_ir(h.data(), len, len + pre, s);
     h.resize(std::max(total, 1));
+    apply_tone(h, p.tone, fs, p.predelay_ms);
     return (int)h.size();
+}
+
+// Brightness: a first-order tilt around 900 Hz, H(s) = (K s + w0) / (s + K w0)
+// with K = 9 dB * tone: gain 1 / K far below, 1 at w0, K far above.
+static void apply_tone(std::vector<float>& h, float tone, float fs, float predelay_ms) {
+    tone = std::clamp(tone, -1.0f, 1.0f);
+    const int pre = std::clamp((int)std::lround(predelay_ms * 0.001f * fs), 0, (int)h.size());
+    double before = 0.0, after = 0.0;
+    for (float v : h) before += (double)v * v;
+    if (tone == 0.0f || !(before > 0.0)) return;
+    // Room for the filter to ring out after the last echo.
+    h.resize(std::min(h.size() + (size_t)(0.005f * fs), std::max(h.size(), (size_t)kMaxIrSamples)), 0.0f);
+    const double K = std::pow(10.0, 9.0 * tone / 20.0), w0 = std::tan(3.14159265358979 * 900.0 / fs);
+    const double a = 1.0 + K * w0, b0 = (K + w0) / a, b1 = (w0 - K) / a, a1 = (K * w0 - 1.0) / a;
+    double x1 = 0.0, y1 = 0.0;
+    for (size_t i = (size_t)pre; i < h.size(); ++i) {
+        const double x = h[i], y = b0 * x + b1 * x1 - a1 * y1;
+        x1 = x;
+        y1 = y;
+        h[i] = (float)y;
+        after += y * y;
+    }
+    if (after > 0.0 && std::fabs(before - 1.0) < 1e-3) {
+        const float g = (float)(1.0 / std::sqrt(after));
+        for (float& v : h) v *= g;
+    }
 }
 
 int build_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& h, float host_bpm) {
@@ -1362,6 +1406,7 @@ int build_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& h, 
         while (len > 1 && h[len - 1] == 0.0f) --len;
     }
     h.resize(std::max(len, 1));
+    apply_tone(h, p.tone, fs, p.predelay_ms);
     return (int)h.size();
 }
 

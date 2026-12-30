@@ -267,4 +267,26 @@ inline void envelope_plot(const float* h, int n, ImVec2 size, ImU32 c, const cha
     dl->AddLine(ImVec2(p.x, mid), q.x > p.x ? ImVec2(q.x, mid) : ImVec2(p.x, mid), IM_COL32(255, 255, 255, 30));
 }
 
+// Marks in seconds over the last item (a response secs long).
+inline void time_ruler(float secs) {
+    if (secs <= 0.0f) return;
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    float step = std::pow(10.0f, std::floor(std::log10(secs)));
+    const float want = secs * 70.0f / std::max(70.0f, b.x - a.x);  // at least 70 px apart
+    for (const float s : {step * 0.01f, step * 0.02f, step * 0.05f, step * 0.1f, step * 0.2f, step * 0.5f, step, step * 2, step * 5, step * 10})
+        if (s >= want) {
+            step = s;
+            break;
+        }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    for (int k = 1; k * step < secs; ++k) {
+        const float x = a.x + (b.x - a.x) * k * step / secs;
+        char t[24];
+        if (step < 0.1f) std::snprintf(t, sizeof t, "%.0f ms", 1000.0f * k * step);
+        else std::snprintf(t, sizeof t, step < 1.0f ? "%.1f s" : "%.0f s", k * step);
+        dl->AddLine(ImVec2(x, b.y - 8.0f), ImVec2(x, b.y), IM_COL32(255, 255, 255, 110));
+        if (x + ImGui::CalcTextSize(t).x + 6.0f < b.x) dl->AddText(ImVec2(x + 3.0f, b.y - 18.0f), IM_COL32(200, 205, 212, 200), t);
+    }
+}
+
 }  // namespace kcui

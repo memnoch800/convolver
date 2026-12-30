@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../core/fx.h"
+#include "../core/test_sound.h"
 #include "../core/instant_live.h"
 #include "../core/zl_dual.h"
 #include "../core/live_ir.h"
@@ -73,6 +74,7 @@ public:
     kcui::Painter& painter() { return *painter_; }
     bool rack_fast_frames() const { return rack_.fast_frames(); }
     float sample_rate() const { return fs_.load(); }
+    kc::TestSound& test_sound() { return test_; }
     float meter_in() const { return in_peak_.load(); }
     float meter_out() const { return out_peak_.load(); }
     float meter_side() const { return side_peak_.load(); }
@@ -80,7 +82,10 @@ public:
     // The editor holds this while it updates and draws the painter; the
     // control thread and get/setState take it too.
     std::recursive_mutex& ui_mutex() { return ui_mu_; }
-    void set_editor_open(bool open) { editor_open_ = open; }
+    void set_editor_open(bool open) {
+        editor_open_ = open;
+        if (!open) test_.play(kc::TestSound::kOff);
+    }
     // Parameter edit from the editor (informs the host for automation).
     void edit_param(ParamID id, double plain, int phase);  // phase: 0 begin, 1 perform, 2 end
     double param_plain(ParamID id);
@@ -139,6 +144,8 @@ private:
 
     // Effects rack around the response.
     kc::FxRack rack_;
+    kc::TestSound test_;
+    std::vector<float> tbuf_;
     kcui::FxFeeder feeder_;
     int rack_max_frame_ = 0;
     std::atomic<bool> want_fast_{true};  // the model's fast_frames, for setActive()
@@ -153,7 +160,7 @@ private:
     float mstep_ = 0.0f;
     bool side_live_ = false;
 
-    std::atomic<float> wet_{1.0f}, dry_{0.0f}, out_{0.7f};
+    std::atomic<float> wet_{0.7f}, dry_{1.0f}, out_{0.7f};
     std::atomic<bool> bypass_{false};
     std::atomic<float> in_peak_{0.0f}, out_peak_{0.0f}, side_peak_{0.0f};
 };

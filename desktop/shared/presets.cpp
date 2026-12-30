@@ -1518,7 +1518,8 @@ bool load_factory_preset(CanvasModel& m, int i, float fs) {
         case PSmallRoom:
         case PHall:
             p.mapping = 0;
-            p.decay_s = i == PSmallRoom ? 0.35f : 2.2f;
+            // decay_s is the time to fall to 1/e: ln(1000) of them make 60 dB.
+            p.decay_s = (i == PSmallRoom ? 0.35f : 2.2f) / 6.907755f;
             p.predelay_ms = i == PSmallRoom ? 4.0f : 25.0f;
             p.cell_samples = i == PSmallRoom ? 1.0f : 2.0f;
             m.prm = p;

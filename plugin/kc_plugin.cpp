@@ -49,8 +49,8 @@ tresult PLUGIN_API KspacePlugin::initialize(FUnknown* context) {
     addEventInput(STR16("MIDI in"), 16);
     addAudioOutput(STR16("Output"), SpeakerArr::kStereo);
 
-    parameters.addParameter(new RangeParameter(STR16("Wet"), kWet, STR16(""), 0.0, 2.0, 1.0));
-    parameters.addParameter(new RangeParameter(STR16("Dry"), kDry, STR16(""), 0.0, 1.0, 0.0));
+    parameters.addParameter(new RangeParameter(STR16("Wet"), kWet, STR16(""), 0.0, 2.0, 0.7));
+    parameters.addParameter(new RangeParameter(STR16("Dry"), kDry, STR16(""), 0.0, 1.0, 1.0));
     parameters.addParameter(new RangeParameter(STR16("Output"), kOut, STR16(""), 0.0, 2.0, 0.7));
     parameters.addParameter(STR16("Bypass"), nullptr, 1, 0,
                             ParameterInfo::kCanAutomate | ParameterInfo::kIsBypass, kBypass);
@@ -86,6 +86,22 @@ tresult PLUGIN_API KspacePlugin::initialize(FUnknown* context) {
         }
     });
     painter_->set_rack(&rack_, [this](bool ui) { feed_rack(ui); });
+    {
+        kcui::Painter::HomeHost h;
+        h.get_levels = [this](float& d, float& w) {
+            d = dry_.load();
+            w = wet_.load();
+        };
+        h.set_levels = [this](float d, float w) {  // two host parameters, one gesture
+            for (int phase = 0; phase < 3; ++phase) {
+                edit_param(kDry, d, phase);
+                edit_param(kWet, w, phase);
+            }
+        };
+        h.get_test = [this] { return test_.playing(); };
+        h.set_test = [this](int k) { test_.play(k); };
+        painter_->set_home(std::move(h));
+    }
     painter_->post_now(fs_.load());
     quit_ctl_ = false;
     ctl_ = std::thread([this] { control_loop(); });
@@ -314,7 +330,7 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
             rc.max_frame = rack_max_frame_ = (int)std::ceil(kcui::kFxFrameMaxS * fs_.load());
             mem_.assign(kc::ZlDual::bytes_needed(kBlock, maxIr, split, kChunk) +
                             kc::InstantLive::bytes_needed(kBlock, maxWin) + kc::LiveIr::bytes_needed(maxWin) +
-                            kc::FxRack::bytes_needed(rc) + (1 << 20),
+                            kc::FxRack::bytes_needed(rc) + kc::TestSound::bytes_needed(rc.fs) + (1 << 20),
                         0);
             arena_.reset(mem_.data(), mem_.size());
             const int fade = kcui::canvas_fade_blocks(fs_.load(), kBlock, painter_->worker().fade_ms());
@@ -322,6 +338,8 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
             live_.init(arena_, maxWin);
             instant_.init(arena_, kBlock, maxWin);
             rack_.init(arena_, rc, &KspacePlugin::rack_main, this);
+            test_.init(arena_, rc.fs);
+            tbuf_.assign(kChunk, 0.0f);
             feeder_.invalidate();
             rdl_.assign(8192, 0.0f);
             rdr_.assign(8192, 0.0f);
@@ -477,6 +495,14 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
             xbuf_[j] = x;
             dry_l_[j] = l;
             dry_r_[j] = r;
+        }
+        // The test sound (front page) plays on top of the input, wet and dry.
+        std::fill(tbuf_.begin(), tbuf_.begin() + n, 0.0f);
+        test_.add(tbuf_.data(), n);
+        for (int j = 0; j < n; ++j) {
+            xbuf_[j] += tbuf_[j];
+            dry_l_[j] += tbuf_[j];
+            dry_r_[j] += tbuf_[j];
         }
         if (live && !inst) {  // normal live mode: the live thread polls
             const bool own = !live_lock_.exchange(true, std::memory_order_acquire);

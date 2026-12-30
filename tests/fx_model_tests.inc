@@ -160,7 +160,7 @@ static void test_fx_state() {
     // A v8 blob: the same bytes without the v9 tail.
     std::vector<std::uint8_t> fx;
     kcui::serialize_fx(m.fx, fx);
-    std::vector<std::uint8_t> v8(b1.begin(), b1.end() - (long)(fx.size() + 4 + 32 + 8));
+    std::vector<std::uint8_t> v8(b1.begin(), b1.end() - (long)(fx.size() + 4 + 32 + 16));
     v8[4] = 8;
     kcui::CanvasModel d;
     const bool ok8 = d.deserialize(v8.data(), v8.size());
@@ -181,7 +181,7 @@ static void test_fx_state() {
     }
     // Damaged rack blob is refused.
     std::vector<std::uint8_t> bad = b1;
-    bad[b1.size() - 8 - fx.size() + 1] ^= 0xFF;  // the magic
+    bad[b1.size() - 16 - fx.size() + 1] ^= 0xFF;  // the magic
     kcui::CanvasModel e;
     CHECK(!e.deserialize(bad.data(), bad.size()), "damaged rack refused");
 }

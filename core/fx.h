@@ -19,6 +19,7 @@
 //              with its own response (captured with a swept sine)
 //   Kernel     2nd-order Volterra kernel (a picture as K(i, j)), run as a few
 //              squared FIR filters (its eigenvectors)
+//   Echo       a delay line with repeats: time or note value, damping, low cut
 //
 // Modulation: 2 LFOs, 2 envelope followers and 4 macros (set by the host,
 // e.g. from MIDI) drive any stage parameter through 8 matrix slots.
@@ -49,6 +50,7 @@ enum FxType {
     kFxMorph,
     kFxHarmonic,
     kFxKernel,
+    kFxEcho,  // numbers are saved in projects: add new types here
     kFxTypes,
     kFxFeedback = 100  // the feedback loop's own parameter set (not a chain stage)
 };
@@ -62,7 +64,7 @@ constexpr int kFxKernelN = 64, kFxKernelRank = 16;
 constexpr int kFxFrames = 8;    // morph / harmonic response bank
 constexpr int kFxHarmonics = 4;
 // How many stages of each type a chain may hold (pools in the rack).
-constexpr int kFxMaxOfType[kFxTypes] = {kFxSlots, 1, 3, 2, 3, 2, 1, 1, 1};
+constexpr int kFxMaxOfType[kFxTypes] = {kFxSlots, 1, 3, 2, 3, 2, 1, 1, 1, 2};
 constexpr int kFxSub = 32;      // sub-block: modulation rate and minimum feedback delay
 
 struct FxParamInfo {
@@ -185,6 +187,25 @@ private:
     float cur_delay_ = -1.0f, cur_depth_ = 0.0f, fb_state_ = 0.0f;
 };
 
+// Echo: the input plus its repeats, y = x + level * w, w = x and tone(repeats * w)
+// one delay time ago. The repeats stay below self-oscillation.
+class FxEcho {
+public:
+    static std::size_t bytes_needed(int max_samples);
+    bool init(Arena& a, int max_samples);
+    void reset();
+    // time_s glides to a new value within about 60 ms (like a tape or
+    // bucket-brigade delay: no clicks). tone_hz: low-pass, low_hz: high-pass in the loop.
+    void process(float time_s, float repeats, float level, float tone_hz, float low_hz, float* x, int n, float fs);
+
+private:
+    float* buf_ = nullptr;
+    int size_ = 0, w_ = 0, max_ = 0;
+    double cur_ = -1.0;  // delay in samples now, < 0 after a reset
+    float lp_ = 0.0f, hp_x_ = 0.0f, hp_y_ = 0.0f;
+    float rep_ = 0.0f, lev_ = 0.0f;
+};
+
 class FxFilter {
 public:
     void reset() { ic1_ = ic2_ = 0.0f; g_prev_ = -1.0f; }
@@ -276,6 +297,7 @@ public:
         int max_frame = 96000;     // longest morph / harmonic response
         float max_feedback_s = 2.0f;
         float max_motion_s = 0.25f;
+        float max_echo_s = 2.0f;
         // Frame banks: false = about 3 times less CPU, a changed response is fully
         // in after about 90 ms (block 32) to 160 ms (block 64); true = after
         // about 25 to 30 ms. Its start is heard at once either way.
@@ -333,6 +355,7 @@ private:
 
     FxShaper shaper_[3];
     FxMotion motion_[2];
+    FxEcho echo_[2];
     FxFilter filter_[3];
     FxSpectral spectral_[2];
     FxKernel kernel_;

@@ -79,6 +79,8 @@ struct Params {
     float art_offres = 0.0f;   // -1..1 quadratic phase (off-resonance blur)
     float art_spike = 0.0f;    // 0..1 one bright spike (herringbone)
     int art_seed = 1;          // random choices of motion and spike
+    // Saved after the rack (optional, see serialize): brightness of the response.
+    float tone = 0.0f;         // -1 dark .. 0 as made .. 1 bright
     bool artefacts_on() const;
     bool operator==(const Params& o) const;
     bool operator!=(const Params& o) const { return !(*this == o); }

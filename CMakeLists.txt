@@ -51,6 +51,7 @@ add_library(kc_core STATIC
   core/fft.cpp
   core/convolver.cpp
   core/spectral_mac.cpp
+  core/test_sound.cpp
   core/ir_switcher.cpp
   core/zl_convolver.cpp
   core/zl_dual.cpp
@@ -66,7 +67,7 @@ target_compile_definitions(kc_core PRIVATE PFFFT_NO_MALLOC)
 # Painter data and editing logic without GUI (shared by app, plugin, tests).
 add_library(kc_model STATIC desktop/shared/canvas_model.cpp desktop/shared/image_io.cpp
   desktop/shared/live_runner.cpp desktop/shared/midi_map.cpp desktop/shared/presets.cpp
-  desktop/shared/fx_model.cpp)
+  desktop/shared/fx_model.cpp desktop/shared/front_model.cpp)
 find_package(Threads REQUIRED)
 target_include_directories(kc_model PUBLIC desktop/shared)
 target_include_directories(kc_model PRIVATE third_party/stb)
@@ -79,6 +80,10 @@ if(KC_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   add_executable(test_model tests/test_model.cpp)
   target_link_libraries(test_model PRIVATE kc_model)
   add_executable(test_presets tests/test_presets.cpp)
+  add_executable(test_echo tests/test_echo.cpp)
+  target_link_libraries(test_echo PRIVATE kc_core Threads::Threads)
+  add_executable(test_front_model tests/test_front_model.cpp)
+  target_link_libraries(test_front_model PRIVATE kc_model)
   target_link_libraries(test_presets PRIVATE kc_model)
 endif()
 
@@ -96,7 +101,8 @@ if(KC_BUILD_DESKTOP)
   target_compile_definitions(miniaudio PUBLIC MA_NO_GENERATION)
 
   # Painting UI + impulse-response worker, shared by the app and the plugin.
-  add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/shared/rack_ui.cpp desktop/shared/preset_browser.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp)
+  add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/shared/rack_ui.cpp desktop/shared/preset_browser.cpp
+    desktop/shared/rack_board.cpp desktop/shared/front_page.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp)
   if(APPLE)
     target_sources(kc_painter PRIVATE desktop/shared/audio_clip_mac.mm)
     set_source_files_properties(desktop/shared/audio_clip_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -115,12 +121,17 @@ endif()
 
 # Clicks through the Presets window without a screen (Dear ImGui's test hooks).
 if(KC_BUILD_DESKTOP AND KC_BUILD_TESTS)
-  add_executable(test_preset_window tests/test_preset_window.cpp desktop/shared/preset_browser.cpp
-    ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp)
-  target_compile_definitions(test_preset_window PRIVATE IMGUI_ENABLE_TEST_ENGINE IMGUI_DISABLE_DEMO_WINDOWS
+  add_library(imgui_test STATIC ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp
+    ${IMGUI}/imgui_widgets.cpp)
+  target_compile_definitions(imgui_test PUBLIC IMGUI_ENABLE_TEST_ENGINE IMGUI_DISABLE_DEMO_WINDOWS
     IMGUI_DISABLE_DEBUG_TOOLS)
-  target_include_directories(test_preset_window PRIVATE ${IMGUI} desktop/shared)
-  target_link_libraries(test_preset_window PRIVATE kc_model)
+  target_include_directories(imgui_test PUBLIC ${IMGUI} desktop/shared)
+  foreach(t "test_preset_window;preset_browser" "test_rack_board;rack_board" "test_front_page;front_page")
+    list(GET t 0 name)
+    list(GET t 1 part)
+    add_executable(${name} tests/${name}.cpp desktop/shared/${part}.cpp)
+    target_link_libraries(${name} PRIVATE imgui_test kc_model)
+  endforeach()
 endif()
 
 if(KC_BUILD_DESKTOP AND KC_BUILD_APP)

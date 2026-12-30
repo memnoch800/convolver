@@ -19,6 +19,7 @@
 #include "shared/image_io.h"
 #include "shared/painter.h"
 #include "shared/style.h"
+#include "shared/widgets.h"
 
 static std::vector<std::string> g_dropped;
 
@@ -118,6 +119,7 @@ int main() {
         feeder.feed(m.fx, kcui::effective_bpm(m.prm, 0.0f), eng.rack(), (float)eng.sample_rate(), eng.rack_max_frame());
     });
     painter.set_mix_handler([&](int which, float v) { (which == 0 ? eng.wet : eng.dry) = v; });
+    painter.has_audio_window = true;
     painter.init_gl();
 
     // MIDI input for MIDI control (driver thread -> painter's queue).
@@ -170,6 +172,32 @@ int main() {
         painter.request_rebuild();  // rebuild at the device's sample rate
     };
 
+    {
+        kcui::Painter::HomeHost h;
+        h.get_levels = [&](float& d, float& w) {
+            d = eng.dry.load();
+            w = eng.wet.load();
+        };
+        h.set_levels = [&](float d, float w) {
+            eng.dry = d;
+            eng.wet = w;
+        };
+        h.get_test = [&] { return eng.running() ? eng.test_sound().playing() : 0; };
+        h.set_test = [&](int k) {
+            if (k && !eng.running()) restart_audio();
+            if (eng.running()) eng.test_sound().play(k);
+        };
+        h.audio_problem = [&]() -> std::string {
+            if (eng.running()) return std::string();
+            return audio_msg.empty() || audio_msg == "audio running" ? "Audio is off." : "Audio is off: " + audio_msg;
+        };
+        h.fix_audio = [&] {
+            restart_audio();
+            if (!eng.running()) painter.show_audio_window = true;
+        };
+        painter.set_home(std::move(h));
+    }
+
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
         // Text fields keep Ctrl+Z / Ctrl+Y for their own editing.
@@ -210,7 +238,7 @@ int main() {
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
         painter.draw_main(fs, [&] {
-            if (ImGui::CollapsingHeader("Audio", ImGuiTreeNodeFlags_DefaultOpen)) {
+            {
                 int src = ecfg.use_file ? 1 : 0;
                 ImGui::RadioButton("Interface input", &src, 0);
                 kcui::tip("Process live sound from your audio interface: a mic, an instrument, or another program "
@@ -307,30 +335,53 @@ int main() {
                     }
                 }
                 if (!audio_msg.empty()) ImGui::TextWrapped("%s", audio_msg.c_str());
-                ImGui::ProgressBar(std::min(1.0f, eng.in_peak.load()), ImVec2(ImGui::CalcItemWidth(), 0), "");
-                ImGui::SameLine();
-                ImGui::TextUnformatted("in");
-                ImGui::ProgressBar(std::min(1.0f, eng.out_peak.load()), ImVec2(ImGui::CalcItemWidth(), 0), "");
-                ImGui::SameLine();
-                ImGui::TextUnformatted("out");
-                float v = eng.in_gain.load();
-                if (ImGui::SliderFloat("Input gain", &v, 0.0f, 8.0f, "%.2f")) eng.in_gain = v;
-                kcui::tip("Level going into the effect. 1 = unchanged, 2 = twice as loud. Watch the 'in' meter "
-                          "and keep it out of the very end.");
-                v = eng.wet.load();
-                if (ImGui::SliderFloat("Wet", &v, 0.0f, 2.0f, "%.2f")) eng.wet = v;
-                kcui::tip("Level of the processed sound (the effect). 1 = normal, up to 2 for extra level.");
-                v = eng.dry.load();
-                if (ImGui::SliderFloat("Dry", &v, 0.0f, 1.0f, "%.2f")) eng.dry = v;
-                kcui::tip("Level of the original, unprocessed sound mixed in. 0 = effect only; raise it to blend, "
-                          "like the mix knob on a reverb.");
-                v = eng.out_gain.load();
-                if (ImGui::SliderFloat("Output gain", &v, 0.0f, 2.0f, "%.2f")) eng.out_gain = v;
-                kcui::tip("Final volume after wet and dry are mixed. Watch the 'out' meter.");
-                bool b = eng.bypass.load();
-                if (ImGui::Checkbox("Bypass", &b)) eng.bypass = b;
-                kcui::tip("Pass the input straight through, unprocessed, for a quick before/after comparison.");
             }
+        }, [&] {
+            using namespace kcui;
+            const float kh = knob_cell_height(), lh = ImGui::GetTextLineHeightWithSpacing();
+            auto vmeter = [&](const char* name, float v, const char* help) {
+                ImGui::BeginGroup();
+                ImGui::TextDisabled("%s", name);
+                meter(name, v, ImVec2(14.0f, kh - lh));
+                ImGui::EndGroup();
+                tip("%s", help);
+                ImGui::SameLine();
+            };
+            vmeter("IN", eng.in_peak.load(), "Level coming in. Green is healthy, red is very hot.");
+            vmeter("OUT", eng.out_peak.load(), "Level going out. Keep it out of the red.");
+            auto level = [&](const char* label, std::atomic<float>& a, float lo_db, float hi_db, float def_db, const char* help) {
+                KnobOpt o;
+                o.def = def_db;
+                o.width = 80.0f;
+                float db = std::max(lo_db, 20.0f * std::log10(std::max(1e-6f, a.load())));
+                if (knob(label, &db, lo_db, hi_db, db <= lo_db + 0.05f ? "off" : "%.1f dB", o))
+                    a = db <= lo_db + 0.05f ? 0.0f : std::pow(10.0f, db / 20.0f);
+                tip("%s", help);
+                ImGui::SameLine();
+            };
+            ImGui::SameLine(0.0f, 22.0f);
+            level("Input", eng.in_gain, -40.0f, 18.0f, 0.0f, "How loud your instrument goes in.");
+            if (!painter.show_front) {  // the front page has a Mix knob instead
+                KnobOpt o;
+                o.width = 80.0f;
+                float d = 100.0f * eng.dry.load(), w = 100.0f * eng.wet.load();
+                o.def = 100.0f;
+                if (knob("Dry", &d, 0.0f, 100.0f, "%.0f%%", o)) eng.dry = d / 100.0f;
+                tip("Your own sound, unprocessed.");
+                ImGui::SameLine();
+                o.def = 70.0f;
+                if (knob("Effect", &w, 0.0f, 200.0f, "%.0f%%", o)) eng.wet = w / 100.0f;
+                tip("Loudness of the effect.");
+                ImGui::SameLine();
+            }
+            level("Output", eng.out_gain, -60.0f, 6.0f, 20.0f * std::log10(0.7f), "Final volume.");
+            ImGui::SameLine(0.0f, 14.0f);
+            ImGui::BeginGroup();
+            ImGui::Dummy(ImVec2(0.0f, 0.5f * (kh - 34.0f) - 2.0f));
+            bool b = eng.bypass.load();
+            if (toggle_button("BYPASS", &b, ImVec2(100.0f, 34.0f), col::kHot)) eng.bypass = b;
+            tip("Hear your instrument without the effect, for comparison.");
+            ImGui::EndGroup();
         });
 
         ImGui::Render();

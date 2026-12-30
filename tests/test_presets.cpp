@@ -367,7 +367,7 @@ static void apply_and_undo() {
     f.serialize(blob);
     CanvasModel g;
     CHECK(g.deserialize(blob.data(), blob.size()) && g.cv.bg_tag == 107, "origin saved (%d)", g.cv.bg_tag);
-    std::vector<std::uint8_t> old(blob.begin(), blob.end() - 8);
+    std::vector<std::uint8_t> old(blob.begin(), blob.end() - 16);
     CHECK(g.deserialize(old.data(), old.size()) && g.cv.bg_tag == -1 && g.prm == f.prm, "older project");
 }
 

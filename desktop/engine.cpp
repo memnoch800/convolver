@@ -106,7 +106,7 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     rc.fast_frames = c.fast_frames;
     rc.max_frame = rack_max_frame_ = (int)std::ceil(2.0 * dev_.sampleRate);
     std::size_t bytes = kc::ZlConvolver::bytes_needed(kConvBlock, c.max_ir_samples, kMaxStage) + kc::LiveIr::bytes_needed(maxWin) +
-                        kc::FxRack::bytes_needed(rc) + (1 << 20);
+                        kc::FxRack::bytes_needed(rc) + kc::TestSound::bytes_needed(rc.fs) + (1 << 20);
     mem_.assign(bytes, 0);
     arena_.reset(mem_.data(), mem_.size());
     const int fade_blocks = (int)std::lround(0.05 * dev_.sampleRate / kConvBlock);
@@ -122,6 +122,11 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     }
     if (!rack_.init(arena_, rc, &Engine::rack_main, this)) {
         error_ = "out of memory for the effects rack";
+        stop();
+        return false;
+    }
+    if (!test_.init(arena_, rc.fs)) {
+        error_ = "out of memory for the test sound";
         stop();
         return false;
     }
@@ -328,6 +333,7 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
             ipk = std::fmax(ipk, std::fabs(x));
             xbuf_[j] = x;
         }
+        test_.add(xbuf_.data(), n);
         rack_.process(xbuf_.data(), (side_cap || side_file || side_self) ? sbuf_.data() : nullptr, ybuf_.data(), n);
         const int lat = std::min(rack_.latency(), dmask);
         for (int j = 0; j < n; ++j) {

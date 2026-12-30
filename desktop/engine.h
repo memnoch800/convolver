@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "../core/fx.h"
+#include "../core/test_sound.h"
 #include "../core/zl_convolver.h"
 #include "../core/live_ir.h"
 #include "miniaudio.h"
@@ -67,9 +68,11 @@ public:
     // Effects rack around the response (writer side: the UI thread, with
     // the same lock as try_load_ir).
     kc::FxRack& rack() { return rack_; }
+    // The built-in guitar chord and drum hit, added to the input.
+    kc::TestSound& test_sound() { return test_; }
     int rack_max_frame() const { return rack_max_frame_; }
 
-    std::atomic<float> wet{1.0f}, dry{0.0f}, out_gain{0.7f}, in_gain{1.0f};
+    std::atomic<float> wet{0.7f}, dry{1.0f}, out_gain{0.7f}, in_gain{1.0f};
     std::atomic<bool> bypass{false};
     std::atomic<float> in_peak{0.0f}, out_peak{0.0f}, side_peak{0.0f};
     std::atomic<int> xruns{0};
@@ -100,6 +103,7 @@ private:
     kc::ZlConvolver sw_;
     kc::LiveIr live_;
     kc::FxRack rack_;
+    kc::TestSound test_;
     int rack_max_frame_ = 0;
     static void rack_main(void* ctx, const float* in, float* out, int n, int off);
     std::vector<float> sbuf_, ddl_, self_;  // sidechain chunk, dry delay, own output

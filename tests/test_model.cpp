@@ -182,7 +182,7 @@ static void test_state() {
     {
         std::vector<std::uint8_t> fxb;
         serialize_fx(b.fx, fxb);
-        s1.resize(s1.size() - fxb.size() - 4 - 32 - 8);  // 8: the background's origin
+        s1.resize(s1.size() - fxb.size() - 4 - 32 - 16);  // 16: the background's origin, tone
         s1[4] = 8;
         CanvasModel d;
         CHECK(d.deserialize(s1.data(), s1.size()) && d.prm == b.prm, "v8 load");

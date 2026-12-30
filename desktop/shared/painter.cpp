@@ -202,16 +202,15 @@ Painter::Painter(IrWorker::Sink sink) : worker_(std::move(sink)) {
     last_post_ = std::chrono::steady_clock::now() - std::chrono::seconds(1);
     last_key_ = last_post_;
     last_midi_ = std::chrono::steady_clock::now();
-    // A different scan to start from every time (a loaded state or preset
-    // replaces it). KC_STARTUP_SEED fixes it (tests, screenshots).
-    unsigned seed = 0;
+    // Start with a real reverb (a loaded state or preset replaces it).
+    // KC_STARTUP_SEED: a random phantom instead (tests).
     if (const char* e = std::getenv("KC_STARTUP_SEED")) {
-        seed = (unsigned)std::strtoul(e, nullptr, 10);
+        m_.load_random_phantom((unsigned)std::strtoul(e, nullptr, 10));
     } else {
-        std::random_device rd;
-        seed = rd() ^ (unsigned)std::chrono::steady_clock::now().time_since_epoch().count();
+        m_ = CanvasModel();
+        load_factory_preset(m_, 1);  // Concert hall
+        m_ = [&] { CanvasModel c; c.cv = m_.cv; c.prm = m_.prm; return c; }();  // nothing to undo
     }
-    m_.load_random_phantom(seed);
 }
 
 Painter::~Painter() {}
@@ -503,7 +502,7 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel, cons
     draw_topbar(fs);
     const float sh = strip ? strip_height() : 0.0f;
     const float below = strip ? -(sh + st.ItemSpacing.y) : 0.0f;
-    const bool side = advanced_ || (extra_panel && !strip);
+    const bool side = advanced_ && !show_front;
     const float side_w = side ? panel_width(vp->WorkSize.x) : 0.0f;
     const bool live_mode = live_ && m_.prm.live_on;
     const bool file_mode = !live_mode && m_.prm.ir_source == 1;
@@ -513,7 +512,8 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel, cons
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleColor();
     const ImVec2 s0 = ImGui::GetWindowPos(), ssz = ImGui::GetWindowSize();
-    if (live_mode) draw_live_screen(fs);
+    if (show_front) draw_front(fs);
+    else if (live_mode) draw_live_screen(fs);
     else if (file_mode) draw_file_screen(fs);
     else draw_paint_screen(fs);
     // Messages ("loaded ...", errors) as a toast at the bottom left for a few seconds.
@@ -539,8 +539,7 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel, cons
         ImGui::SameLine();
         ImGui::BeginChild("panel", ImVec2(0, below), ImGuiChildFlags_Borders);
         ImGui::PushItemWidth(-std::min(150.0f, 0.42f * side_w));
-        if (extra_panel) extra_panel();
-        if (advanced_) draw_panels(fs);
+        draw_panels(fs);
         ImGui::PopItemWidth();
         ImGui::EndChild();
     }
@@ -554,6 +553,16 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel, cons
     if (show_midi_window) draw_midi_window();
     if (show_rack_window) draw_rack_window();
     presets_.draw(m_, message);
+    if (extra_panel && show_audio_window) {
+        ImGui::SetNextWindowSize(ImVec2(440.0f, 560.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 0.5f * vp->WorkSize.x - 220.0f, vp->WorkPos.y + 60.0f), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("Audio settings", &show_audio_window)) {
+            ImGui::PushItemWidth(-140.0f);
+            extra_panel();
+            ImGui::PopItemWidth();
+        }
+        ImGui::End();
+    }
 }
 
 void Painter::draw_preset_menu() {
@@ -568,18 +577,23 @@ void Painter::draw_preset_menu() {
     // The box names what the background is: a library preset, or a random scan.
     const int tag = m_.cv.bg_tag;
     if (tag >= 100 && tag < 100 + n) factory_sel_ = tag - 100;
+    if (ImGui::GetWindowWidth() < 1260.0f) {  // small windows: the front page and the Presets window have the list
+        if (ImGui::Button("Presets")) presets_.open = !presets_.open;
+        tip("Your own presets and the library in one list.");
+        return;
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, ImGui::GetStyle().ItemSpacing.y));
     if (ImGui::ArrowButton("##prev", ImGuiDir_Left)) load(factory_sel_ - 1);
     tip("Previous preset (loads straight away; Undo goes back).");
     ImGui::SameLine();
     char cur[96];
     if (tag <= Canvas::kBgTagRandom)
-        std::snprintf(cur, sizeof cur, "Random scan #%d", Canvas::kBgTagRandom - tag);
+        std::snprintf(cur, sizeof cur, "Random sound #%d", Canvas::kBgTagRandom - tag);
     else if (tag >= 100 && tag < 100 + n)
         std::snprintf(cur, sizeof cur, "%s  \xc2\xb7  %s", lib[factory_sel_].category, lib[factory_sel_].name);
     else
         std::snprintf(cur, sizeof cur, "%s", tag == 0 ? "Empty background" : tag == 1 ? "MRI phantom" : "Own background");
-    ImGui::SetNextItemWidth(250.0f);
+    ImGui::SetNextItemWidth(ImGui::GetWindowWidth() < 1330.0f ? 150.0f : 250.0f);
     if (ImGui::BeginCombo("##preset", cur, ImGuiComboFlags_HeightLarge)) {
         const char* cat = "";
         for (int i = 0; i < n; ++i) {
@@ -605,14 +619,49 @@ void Painter::draw_preset_menu() {
     tip("Your own presets and the library in one list: search, save, and share a preset as a line of text.");
 }
 
+void Painter::draw_front(float fs) {
+    FrontPage::Host h;
+    if (live_ && m_.prm.live_on) {
+        front_ir_ = live_->snapshot(&front_ir_fs_);
+    } else {
+        front_ir_ = worker_.last_ir();
+        front_ir_fs_ = worker_.last_fs();
+    }
+    h.response = front_ir_.data();
+    h.response_n = (int)front_ir_.size();
+    h.fs = (float)(front_ir_.empty() ? (int)fs : front_ir_fs_);
+    h.host_bpm = m_.host_bpm;
+    h.get_levels = home_.get_levels;
+    h.set_levels = home_.set_levels;
+    h.get_test = home_.get_test;
+    h.set_test = home_.set_test;
+    if (home_.audio_problem) h.audio_problem = home_.audio_problem();
+    h.fix_audio = home_.fix_audio;
+    h.edit_sound = [this] { show_front = false; };
+    h.open_presets = [this] { presets_.open = true; };
+    h.open_rack = [this](int stage) {
+        show_rack_window = true;
+        if (stage >= 0) board_.select(stage);
+    };
+    front_.draw(m_, h, message);
+}
+
 void Painter::draw_topbar(float fs) {
     (void)fs;
-    draw_preset_menu();
+    {
+        int page = show_front ? 0 : 1;
+        const char* pages[2] = {"Home", ImGui::GetWindowWidth() < 1000.0f ? "Edit" : "Edit sound"};
+        if (segmented("page", &page, pages, 2)) show_front = page == 0;
+        tip("Home: the sound at a glance, with its main knobs.\n\nEdit sound: the picture (or the audio file, or a "
+            "second live sound) that the reverb is made from.");
+        ImGui::SameLine(0.0f, 16.0f);
+    }
+    if (!show_front) draw_preset_menu();
     // Narrow windows: drop the caption and shorten the mode names so the
     // right-hand buttons still fit.
-    const bool narrow = ImGui::GetWindowWidth() < 1180.0f;
-    {
-        ImGui::SameLine(0.0f, narrow ? 16.0f : 28.0f);
+    const bool narrow = ImGui::GetWindowWidth() < 1660.0f;
+    if (!show_front) {
+        ImGui::SameLine(0.0f, narrow ? 10.0f : 28.0f);
         if (!narrow) {
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("Sound from");
@@ -635,9 +684,13 @@ void Painter::draw_topbar(float fs) {
     }
     // Right-aligned: undo, redo, MIDI, Advanced.
     const ImGuiStyle& st = ImGui::GetStyle();
-    const char* labels[5] = {"Undo", "Redo", "Rack", "MIDI", "Advanced"};
+    const char* labels[6] = {"Undo", "Redo", "Effects", "MIDI", "Advanced", ImGui::GetWindowWidth() < 1260.0f ? "Audio" : "Audio settings"};
     float w = 0.0f;
-    for (const char* l : labels) w += ImGui::CalcTextSize(l).x + 2.0f * st.FramePadding.x + st.ItemSpacing.x;
+    for (const char* l : labels) {
+        if (l == labels[4] && show_front) continue;
+        if (l == labels[5] && !has_audio_window) continue;
+        w += ImGui::CalcTextSize(l).x + 2.0f * st.FramePadding.x + st.ItemSpacing.x;
+    }
     const float x = ImGui::GetWindowContentRegionMax().x - w + st.ItemSpacing.x;
     ImGui::SameLine();
     ImGui::SetCursorPosX(std::max(x, ImGui::GetCursorPosX() + 16.0f));
@@ -655,25 +708,30 @@ void Painter::draw_topbar(float fs) {
         const kc::FxSettings& fs_ = m_.fx.s;
         bool busy = fs_.n != 1 || fs_.slot[0].type != kc::kFxResponse || fs_.feedback.on || m_.prm.artefacts_on();
         bool on = show_rack_window;
-        if (toggle_button("Rack", &on, ImVec2(0, 0), busy ? col::kLive : col::kAccent)) show_rack_window = on;
+        if (toggle_button("Effects", &on, ImVec2(0, 0), busy ? col::kLive : col::kAccent)) show_rack_window = on;
         if (busy && !show_rack_window) {
             const ImVec2 a = ImGui::GetItemRectMax();
             ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(a.x - 5.0f, ImGui::GetItemRectMin().y + 5.0f), 3.0f, col::kLive);
         }
     }
-    tip("The effects rack: put the convolution in a chain with waveshapers, modulated delays, filters, "
-        "spectral painting, morphing responses, captured distortion and Volterra kernels; modulate anything "
-        "with LFOs, envelopes and macros; wrap it all in a feedback loop; or bend the canvas with MRI "
-        "artefacts. An amber dot: the rack is doing something.");
+    tip("A pedalboard around the reverb: put echo, distortion, chorus and filters before or after it, and plug in "
+        "cables that move the knobs for you. An amber dot: more than the plain reverb is running.");
     ImGui::SameLine();
     toggle_button("MIDI", &show_midi_window);
     tip("Play and tweak the effect from a MIDI keyboard or controller: choose a mapping, teach it "
         "your knobs with Learn, and watch incoming MIDI.");
     ImGui::SameLine();
+    if (has_audio_window) {
+        toggle_button(labels[5], &show_audio_window);
+        tip("Which devices the sound comes in and goes out through.");
+        if (!show_front) ImGui::SameLine();
+    }
+    if (!show_front) {
     toggle_button("Advanced", &advanced_);
     tip("Show every setting in a side panel: file loading and export, detailed brush and mapping "
         "settings, the list of painted echoes and MIDI details. Nothing here is needed for "
         "everyday use.");
+    }
     ImGui::Dummy(ImVec2(0.0f, 2.0f));
 }
 
@@ -864,6 +922,7 @@ void Painter::draw_response(float fs, float height, bool live) {
     envelope_plot(ir.data(), (int)ir.size(), ImVec2(ImGui::GetContentRegionAvail().x, height),
                   live ? col::kLive : col::kAccent,
                   live ? "Waiting for sidechain audio" : "Paint on the canvas to make a sound");
+    if (!ir.empty()) time_ruler(secs);
 }
 
 void Painter::draw_paint_screen(float fs) {
@@ -906,7 +965,7 @@ void Painter::draw_paint_screen(float fs) {
     tip("Show the picture the canvas decodes to, next to it. The canvas is the raw 'scan' (MRI "
         "k-space); the picture is what that scan shows.");
     ImGui::SameLine();
-    if (ImGui::Button("New scan")) new_random_scan();
+    if (ImGui::Button("Random sound")) new_random_scan();
     tip("Replace the background with a new randomly generated scan: a different texture to hear and "
         "paint over every time. Undo goes back.");
     ImGui::SameLine();

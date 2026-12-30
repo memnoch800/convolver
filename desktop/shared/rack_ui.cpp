@@ -21,46 +21,41 @@ namespace {
 const char* type_help(int t) {
     switch (t) {
         case kc::kFxResponse:
-            return "The convolution itself: whatever the canvas, the audio file or the live sidechain makes. "
-                   "Put stages before it to change what goes into the room, after it to change what comes out.";
+            return "The reverb itself: what the Home and Edit sound pages make. Pedals before it change what goes "
+                   "into the room, pedals after it change what comes out.";
         case kc::kFxShaper:
-            return "Waveshaper: every sample goes through a curve you draw (x = input, y = output). Nonlinear: "
-                   "it adds harmonics, and the louder you play the more it adds. Anti-aliased (first-order "
-                   "ADAA), so even hard curves stay clean at high frequencies. A DC blocker follows it.";
+            return "Overdrive to fuzz: the harder you play, the more it bites. Draw its curve yourself or pick one. "
+                   "Before the reverb it sounds like a pedal into a room; after it, the reverb itself distorts.";
         case kc::kFxMotion:
-            return "Modulated delay lines: up to four voices, each a short delay swept by its own phase of an "
-                   "internal LFO. Short delay + feedback = flanger; ~10-20 ms with several voices = chorus; "
-                   "fully wet = vibrato. A time-varying filter: the effect's 'response' changes every moment.";
+            return "Chorus, flanger or vibrato: copies of the sound that drift in pitch. A short Delay with Feedback "
+                   "gives a flanger, 10-20 ms with several voices a chorus, Mix at 100 % a vibrato.";
         case kc::kFxFilter:
-            return "State-variable filter (zero-delay feedback, so it can be swept fast without zipper noise). "
-                   "Route an envelope to its cutoff for an auto-wah, an LFO for a sweep.";
+            return "Cuts or boosts part of the sound, from muffled to thin. Plug an envelope into Cutoff for an "
+                   "auto-wah, an LFO for a sweep.";
+        case kc::kFxEcho:
+            return "Repeats what you play, like a delay pedal. Time sets the gap, Repeats how many you hear, Level "
+                   "how loud they are. Switch Sync on to follow the song's tempo.";
         case kc::kFxSpectral:
-            return "Short-time Fourier processing (phase vocoder). The sound is cut into overlapping windows, "
-                   "each turned into a spectrum, changed, and put back together. Paint a gain map over time x "
-                   "frequency, freeze the spectrum, smear it, scramble bands, shift pitch, or imprint the "
-                   "sidechain's spectrum (cross synthesis). Adds latency of one FFT size, which the plug-in "
-                   "reports to the host.";
+            return "Freezes a moment into an endless pad, blurs it, shifts its pitch, or opens and closes pitch bands "
+                   "in a pattern you paint. Adds a short delay to the whole sound, shown at the top of this window.";
         case kc::kFxMorph:
-            return "Convolution with a blend of up to eight responses (the frame bank, see Frames). Position "
-                   "moves through them; the outputs of neighbouring frames are crossfaded, so moving is smooth "
-                   "and costs nothing to reload. Route an LFO or envelope to Position for a moving room.";
+            return "Glides between up to eight reverbs. Fill them on the Morph sounds tab, then turn Position or plug "
+                   "an LFO into it: the room changes while you play.";
         case kc::kFxHarmonic:
-            return "Hammerstein model: the input goes through Chebyshev polynomials T1..T4 (each turns a "
-                   "full-scale sine into exactly its 1st..4th harmonic) and each order through its own "
-                   "response from the frame bank (frames First..First+3; an empty frame passes the order "
-                   "unchanged). A swept-sine capture fills these frames from a real device.";
+            return "Plays the tone of a real amp or pedal copied on the Copy a pedal tab. Without a copy it adds "
+                   "clean harmonics: an octave, an octave and a fifth, two octaves.";
         case kc::kFxKernel:
-            return "Second-order Volterra kernel: y[n] = sum over i, j of K[i][j] x[n - i s] x[n - j s]. Products "
-                   "of the input with delayed copies of itself, weighted by a picture (the canvas, or a shape). "
-                   "Computed as a sum of squared FIR filters (the kernel's eigenvectors), Rank of them.";
+            return "Rough, growling overtones that depend on what you just played. Choose its character on the Grit "
+                   "shape tab.";
         default: return "";
     }
 }
 
 const char* param_help(int t, int k) {
+    if (k < 0) return "How much of this pedal you hear: 0 % = none of it, 100 % = only it.";
     switch (t) {
         case kc::kFxResponse:
-            return "Level of the convolution's output.";
+            return "Loudness of the reverb.";
         case kc::kFxShaper:
             switch (k) {
                 case 0: return "Gain before the curve: how far into it the signal reaches. More drive, more harmonics.";
@@ -126,6 +121,16 @@ const char* param_help(int t, int k) {
                 case 2: return "How many eigen-terms are used (strongest first). Fewer is cheaper and smoother.";
                 default: return "Level after the stage.";
             }
+        case kc::kFxEcho:
+            switch (k) {
+                case 0: return "Time between the repeats.";
+                case 1: return "How much of each repeat comes back again: 0 = one echo, high = a long trail.";
+                case 2: return "Loudness of the echoes. Your own sound stays as it is.";
+                case 3: return "Darkens the echoes, a little more with every repeat, like an analogue delay.";
+                case 4: return "Takes low end out of the echoes so they do not get muddy.";
+                case 5: return "On: the time is a note length at the song's tempo. Off: it is set in ms.";
+                default: return "Note length of one echo, when Sync is on.";
+            }
         case kc::kFxFeedback:
             switch (k) {
                 case 0: return "Gain around the loop: the rack's output is fed back into its input. Under 1 the "
@@ -175,30 +180,29 @@ void frame_thumb(const FxFrame* f, ImVec2 size, ImU32 c) {
 
 // ---------------------------------------------------------------- window
 void Painter::draw_rack_window() {
-    ImGui::SetNextWindowSize(ImVec2(980.0f, 640.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Effects rack", &show_rack_window)) {
+    ImGui::SetNextWindowSize(ImVec2(1000.0f, 780.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Effects", &show_rack_window)) {
         ImGui::End();
         return;
     }
     kc::FxSettings& s = m_.fx.s;
     // Header: presets, latency.
     {
-        static int sel = 0;
         ImGui::SetNextItemWidth(230.0f);
-        if (ImGui::BeginCombo("##rackpreset", fx_rack_preset_name(sel), ImGuiComboFlags_HeightLargest)) {
+        if (ImGui::BeginCombo("##rackpreset", "Ready-made boards", ImGuiComboFlags_HeightLargest)) {
             for (int k = 0; k < fx_rack_preset_count(); ++k) {
-                if (ImGui::Selectable(fx_rack_preset_name(k), sel == k)) {
-                    sel = k;
+                if (ImGui::Selectable(fx_rack_preset_name(k))) {
+                    m_.push_undo_all();
                     fx_rack_preset(k, m_.fx);
-                    rack_sel_ = std::min(rack_sel_, std::max(0, s.n - 1));
-                    message = std::string("Rack: ") + fx_rack_preset_name(k);
+                    board_.select(0);
+                    message = std::string("Board: ") + fx_rack_preset_name(k) + " (Undo goes back)";
+                    m_.touch();
                 }
                 tip("%s", fx_rack_preset_info(k));
             }
             ImGui::EndCombo();
         }
-        tip("Ready-made racks. Loading one replaces the chain, the feedback loop and the modulation; the "
-            "frame bank, kernel and your canvas stay.\n\n%s", fx_rack_preset_info(sel));
+        tip("Pedalboards to start from. Loading one replaces the pedals and cables; your reverb stays.");
         ImGui::SameLine();
         const int lat = fx_latency(s);
         ImGui::AlignTextToFramePadding();
@@ -210,34 +214,56 @@ void Painter::draw_rack_window() {
         tip("Spectral stages delay the sound by their FFT size. The plug-in tells the host, which lines "
             "everything up (plug-in delay compensation), but for live playing keep spectral stages small "
             "or out. Every other stage adds none.");
+        ImGui::SameLine(0.0f, 24.0f);
+        ImGui::Checkbox("All tools", &board_.advanced);
+        tip("Show every pedal type and the detailed pages: the modulation list, morph sounds, copying a pedal, the "
+            "grit shape and scanner glitches.");
 
     }
+    // One undo step per click or drag that changes the board.
+    const kc::FxSettings before = s;
+    const unsigned undo_rev = m_.revision();
+    if (!ImGui::IsMouseDown(0)) rack_gesture_ = false;
     if (ImGui::BeginTabBar("racktabs")) {
-        if (ImGui::BeginTabItem("Chain")) {
+        if (ImGui::BeginTabItem("Pedalboard")) {
             draw_rack_chain();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Modulation")) {
+        // Tabs of stages that are on the board, or all of them with "All tools".
+        auto has = [&](int type) {
+            for (int i = 0; i < s.n; ++i)
+                if (s.slot[i].type == type) return true;
+            return board_.advanced;
+        };
+        const bool banks = has(kc::kFxMorph) || has(kc::kFxHarmonic);
+        if (board_.advanced && ImGui::BeginTabItem("Modulation list")) {
             draw_rack_mod();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Frames")) {
+        if (banks && ImGui::BeginTabItem("Morph sounds")) {
             draw_rack_frames();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Capture")) {
+        if (has(kc::kFxHarmonic) && ImGui::BeginTabItem("Copy a pedal")) {
             draw_rack_capture();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Kernel")) {
+        if (has(kc::kFxKernel) && ImGui::BeginTabItem("Grit shape")) {
             draw_rack_kernel();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("MRI artefacts")) {
+        if ((board_.advanced || m_.prm.artefacts_on()) && ImGui::BeginTabItem("Glitches")) {
             draw_artefacts();
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
+    }
+    if (!rack_gesture_ && m_.revision() == undo_rev && std::memcmp(&before, &s, sizeof s) != 0) {
+        const kc::FxSettings now = s;
+        s = before;
+        m_.push_undo_all();
+        s = now;
+        rack_gesture_ = true;
     }
     ImGui::End();
 }
@@ -245,76 +271,29 @@ void Painter::draw_rack_window() {
 // ---------------------------------------------------------------- chain
 void Painter::draw_rack_chain() {
     kc::FxSettings& s = m_.fx.s;
-    const float list_w = 290.0f;
-    ImGui::BeginChild("chainlist", ImVec2(list_w, 0), ImGuiChildFlags_Borders);
-    section("SIGNAL FLOW  (top to bottom)");
-    hint("Input");
-    int remove = -1, move_from = -1, move_to = -1;
-    for (int i = 0; i < s.n; ++i) {
-        ImGui::PushID(i);
-        kc::FxSlot& sl = s.slot[i];
-        ImGui::Checkbox("##on", &sl.on);
-        tip("Stage on / off (off: the sound passes this stage unchanged).");
-        ImGui::SameLine();
-        char lab[64];
-        std::snprintf(lab, sizeof lab, "%d  %s", i + 1, kc::fx_type_name(sl.type));
-        if (ImGui::Selectable(lab, rack_sel_ == i, 0, ImVec2(120.0f, 0))) rack_sel_ = i;
-        tip("%s", type_help(sl.type));
-        ImGui::SameLine();
-        if (ImGui::ArrowButton("##up", ImGuiDir_Up) && i > 0) move_from = i, move_to = i - 1;
-        tip("Move earlier in the chain.");
-        ImGui::SameLine();
-        if (ImGui::ArrowButton("##dn", ImGuiDir_Down) && i + 1 < s.n) move_from = i, move_to = i + 1;
-        tip("Move later in the chain.");
-        ImGui::SameLine();
-        if (ImGui::SmallButton("x")) remove = i;
-        tip("Remove this stage.");
-        ImGui::PopID();
+    if (!board_.stage_help) {
+        board_.stage_help = [](int t) { return type_help(t); };
+        board_.param_help = [](int t, int k) { return param_help(t, k); };
+        board_.meter = [this](int src) { return rack_ && rack_->ready() ? rack_->mod_value(src) : 0.0f; };
+        board_.reverb_name = [this] { return sound_name(m_); };
     }
-    if (move_from >= 0) {
-        fx_move_stage(s, move_from, move_to);
-        if (rack_sel_ == move_from) rack_sel_ = move_to;
-    }
-    if (remove >= 0) {
-        fx_remove_stage(s, remove);
-        rack_sel_ = std::min(rack_sel_, std::max(0, s.n - 1));
-    }
-    hint("Output");
-    ImGui::Spacing();
-    if (ImGui::Button("+ Add stage")) ImGui::OpenPopup("addstage");
-    tip("Add a stage at the end of the chain (then move it with the arrows). Up to 8 stages.");
-    if (ImGui::BeginPopup("addstage")) {
-        for (int t = kc::kFxResponse; t < kc::kFxTypes; ++t) {
-            const int free = fx_free_of_type(s, t);
-            ImGui::BeginDisabled(free <= 0);
-            if (ImGui::Selectable(kc::fx_type_name(t))) {
-                const int i = fx_add_stage(s, t);
-                if (i >= 0) rack_sel_ = i;
-            }
-            ImGui::EndDisabled();
-            tip("%s%s", type_help(t), free <= 0 ? "\n\n(None left: the chain is full or this type is at its limit.)" : "");
-        }
-        ImGui::EndPopup();
-    }
-    ImGui::Separator();
-    ImGui::Checkbox("##fbon", &s.feedback.on);
-    tip("Feedback loop on / off.");
-    ImGui::SameLine();
-    if (ImGui::Selectable("Feedback loop", rack_sel_ == kc::kFxSlots)) rack_sel_ = kc::kFxSlots;
-    tip("Feeds the rack's output back into its input through a delay, a low-pass, a high-pass and soft "
-        "saturation. Everything in the chain then repeats, building on itself: with the response in the "
-        "chain, an ever-growing space; with a pitch shift, a shimmer; above 1, a self-playing drone.");
+    const float all = ImGui::GetContentRegionAvail().y;
+    const float details = std::clamp(all - 430.0f, std::min(0.35f * all, 190.0f), 260.0f);
+    ImGui::BeginChild("board", ImVec2(0, all - details - ImGui::GetStyle().ItemSpacing.y), ImGuiChildFlags_None);
+    board_.draw(m_.fx, message);
     ImGui::EndChild();
-    ImGui::SameLine();
     ImGui::BeginChild("stageedit", ImVec2(0, 0), ImGuiChildFlags_Borders);
-    if (rack_sel_ == kc::kFxSlots) {
+    const int sel = board_.selected();
+    if (sel == kc::kFxSlots) {
         section("FEEDBACK LOOP");
-        hint(param_help(kc::kFxFeedback, 0));
+        hint("Sends the output back to the input: the sound repeats and builds on itself. Above 1 it plays on its own.");
         draw_rack_params(s.feedback, kc::kFxSlots);
-    } else if (rack_sel_ >= 0 && rack_sel_ < s.n) {
-        draw_rack_stage(rack_sel_);
+    } else if (sel >= 0 && sel < s.n) {
+        draw_rack_stage(sel);
+    } else if (sel <= -3) {
+        draw_mod_source(-2 - sel);
     } else {
-        hint("Add a stage, or pick one on the left.");
+        hint("Click a pedal to see all its knobs here.");
     }
     ImGui::EndChild();
 }
@@ -378,14 +357,14 @@ void Painter::draw_rack_stage(int i) {
     kc::FxSettings& s = m_.fx.s;
     kc::FxSlot& sl = s.slot[i];
     char title[64];
-    std::snprintf(title, sizeof title, "STAGE %d: %s", i + 1, kc::fx_type_name(sl.type));
+    std::snprintf(title, sizeof title, "%s", kc::fx_type_name(sl.type));
     section(title);
     hint(type_help(sl.type));
     draw_rack_params(sl, i);
     const int k = ordinal(s, i);
     switch (sl.type) {
         case kc::kFxResponse:
-            hint("Its sound is set in the main window (Painted canvas / Audio file / Live sidechain).");
+            hint("Its sound is set on the Home and Edit sound pages.");
             break;
         case kc::kFxShaper:
             if (k < 3) {
@@ -401,28 +380,28 @@ void Painter::draw_rack_stage(int i) {
             break;
         case kc::kFxMorph:
         case kc::kFxHarmonic: {
-            section("FRAMES IN USE");
+            section("SOUNDS IN USE");
             const int first = sl.type == kc::kFxHarmonic ? (int)fx_get(sl, 5) - 1 : 0;
             const int count = sl.type == kc::kFxHarmonic ? kc::kFxHarmonics : kc::kFxFrames;
             for (int f = first; f < first + count && f < kc::kFxFrames; ++f) {
                 ImGui::BeginGroup();
                 const FxFrame* fr = m_.fx.frame[f].get();
-                if (sl.type == kc::kFxHarmonic) ImGui::Text("Order %d: frame %d", f - first + 1, f + 1);
-                else ImGui::Text("Frame %d", f + 1);
+                if (sl.type == kc::kFxHarmonic) ImGui::Text("Harmonic %d: sound %d", f - first + 1, f + 1);
+                else ImGui::Text("Sound %d", f + 1);
                 frame_thumb(fr, ImVec2(120.0f, 36.0f), col::kAccent);
                 ImGui::EndGroup();
-                tip("%s", fr ? fr->name.c_str() : "Empty. Fill frames on the Frames or Capture tab.");
+                tip("%s", fr ? fr->name.c_str() : "Empty. Fill it on the Morph sounds or Copy a pedal tab.");
                 if ((f - first + 1) % 4 != 0) ImGui::SameLine();
             }
             ImGui::NewLine();
-            hint(sl.type == kc::kFxMorph ? "Empty frames are skipped. Fill them on the Frames tab."
-                                         : "Empty frames pass their order unchanged (a plain Chebyshev waveshaper). "
-                                           "The Capture tab fills them from a real device.");
+            hint(sl.type == kc::kFxMorph ? "Empty places are skipped. Fill them on the Morph sounds tab."
+                                         : "Empty places add plain harmonics. "
+                                           "The Copy a pedal tab fills them from a real device.");
             break;
         }
         case kc::kFxKernel: {
-            if (s.kernel_n == 0) hint("No kernel yet: make one on the Kernel tab.");
-            else ImGui::TextDisabled("Kernel %d x %d, %d terms. Edit it on the Kernel tab.", s.kernel_n, s.kernel_n,
+            if (s.kernel_n == 0) hint("No shape yet: make one on the Grit shape tab.");
+            else ImGui::TextDisabled("Shape %d x %d, %d terms. Edit it on the Grit shape tab.", s.kernel_n, s.kernel_n,
                                      s.kernel_rank);
             break;
         }
@@ -590,9 +569,59 @@ bool Painter::draw_map_editor(float* map) {
 }
 
 // ---------------------------------------------------------------- modulation
+void Painter::draw_mod_source(int src) {
+    kc::FxSettings& s = m_.fx.s;
+    if (src >= kc::kModMacro1) {
+        section("MACRO");
+        KnobOpt o;
+        o.def = 0.0f;
+        knob("Value", &s.macro[std::min(src - kc::kModMacro1, kc::kFxMacros - 1)], 0.0f, 1.0f, "%.2f", o);
+        tip("A knob of your own. Plug its cable into any knobs, and map it to a MIDI controller.");
+        return;
+    }
+    if (src >= kc::kModEnv1) {
+        section("ENVELOPE");
+        hint("Follows how loud you play and moves the knobs it is plugged into.");
+        kc::FxEnv& e = s.env[std::min(src - kc::kModEnv1, kc::kFxEnvs - 1)];
+        ImGui::SetNextItemWidth(140.0f);
+        ImGui::Combo("Listens to", &e.source, env_source_names, 3);
+        tip("Your input, the sidechain, or the output of the pedalboard.");
+        KnobOpt o;
+        o.log = true;
+        o.def = 5.0f;
+        knob("Attack", &e.attack_ms, 0.1f, 500.0f, "%.1f ms", o);
+        tip("How fast it rises when you play.");
+        ImGui::SameLine();
+        o.def = 150.0f;
+        knob("Release", &e.release_ms, 1.0f, 5000.0f, "%.0f ms", o);
+        tip("How fast it falls back.");
+        ImGui::SameLine();
+        KnobOpt g;
+        g.def = 0.0f;
+        knob("Sense", &e.gain_db, -12.0f, 48.0f, "%.0f dB", g);
+        tip("Sensitivity. Quiet instruments need more.");
+        return;
+    }
+    section("LFO");
+    hint("Moves the knobs it is plugged into, over and over.");
+    kc::FxLfo& l = s.lfo[std::clamp(src - (int)kc::kModLfo1, 0, kc::kFxLfos - 1)];
+    ImGui::SetNextItemWidth(140.0f);
+    ImGui::Combo("Shape", &l.shape, lfo_shape_names, kc::kLfoShapes);
+    tip("Smooth waves, steps, or random movement.");
+    ImGui::SameLine();
+    ImGui::Checkbox("Sync", &l.sync);
+    tip("Follow the song's tempo.");
+    KnobOpt o;
+    o.log = true;
+    o.def = l.sync ? 4.0f : 0.5f;
+    if (l.sync) knob("Beats", &l.beats, 0.25f, 64.0f, "%.2f", o);
+    else knob("Rate", &l.rate_hz, 0.01f, 20.0f, "%.2f Hz", o);
+    tip("%s", l.sync ? "Beats for one round." : "Rounds per second.");
+}
+
 void Painter::draw_rack_mod() {
     kc::FxSettings& s = m_.fx.s;
-    auto meter_of = [&](int src) { return rack_ ? rack_->mod_value(src) : 0.0f; };
+    auto meter_of = [&](int src) { return rack_ && rack_->ready() ? rack_->mod_value(src) : 0.0f; };
     ImGui::BeginChild("modsrc", ImVec2(0, knob_cell_height() * 2.0f + 90.0f), ImGuiChildFlags_None);
     for (int k = 0; k < kc::kFxLfos; ++k) {
         ImGui::PushID(k);
@@ -751,9 +780,9 @@ bool Painter::rack_drop(const std::string& path) {
         cap_msg_ = r.message;
         if (r.ok) {
             fx_capture_apply(r, cap_first_, m_.fx, a.name);
-            rack_sel_ = 0;
+            board_.select(0);
             for (int i = 0; i < m_.fx.s.n; ++i)
-                if (m_.fx.s.slot[i].type == kc::kFxHarmonic) rack_sel_ = i;
+                if (m_.fx.s.slot[i].type == kc::kFxHarmonic) board_.select(i);
         }
         message = cap_msg_;
         return true;
@@ -790,7 +819,7 @@ void Painter::draw_rack_frames() {
         "layer alone to the full background.\nPhase rotation: the same canvas with its phase turned "
         "0..315 degrees (the same spectrum, different waveforms: a shimmering morph).");
     ImGui::SameLine();
-    if (ImGui::Button("Fill all 8 frames")) {
+    if (ImGui::Button("Fill all 8 sounds")) {
         fx_frames_from_canvas(m_.cv, m_.prm, m_.fs, m_.host_bpm, strip_mode_, f);
         message = "Frames filled from the canvas";
     }

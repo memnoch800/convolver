@@ -53,11 +53,17 @@ struct Handler : IComponentHandler {
     std::thread([&]{ c->setActive(false); c->setActive(true); }).join(); return kResultOk; }
 };
 int main(){
+#ifdef _WIN32
+  _putenv_s("KC_STARTUP_SEED","5");
+#else
+  setenv("KC_STARTUP_SEED","5",1);  // a plain start: no pre-delay
+#endif
   auto* p = new kcvst::KspacePlugin();
   if (p->initialize(nullptr)!=kResultOk){ printf("init failed\n"); return 1; }
   ProcessSetup ps{kRealtime, kSample32, 512, 48000.0}; p->setupProcessing(ps);
   // wait for the worker to build the phantom IR at 48 kHz
   for(int i=0;i<200 && p->painter().worker().last_ir().empty();++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  p->edit_param(kcvst::kDry,0.0,1); p->edit_param(kcvst::kWet,1.0,1);
   p->setActive(true); p->setProcessing(true);
   std::vector<float> h = p->painter().worker().last_ir();
   printf("IR %zu samples at %d Hz, latency %u, tail %u\n", h.size(), p->painter().worker().last_fs(), p->getLatencySamples(), p->getTailSamples());
@@ -300,6 +306,13 @@ int main(){
     printf("rack: latency %d -> %d with a 1024 spectral stage -> %d without; response delayed by it, rel err %.2e, silent before %d; feedback 1.03 peak %.2f finite %d\n",
            lat0, lat, lat_back, e/std::fmax(pk,1e-30), (int)(before<1e-6), mx, (int)finite);
     rack_ok = lat0==0 && lat==1024 && lat_back==0 && e/pk<1e-4 && before<1e-6 && finite && mx<20.0 && mx>0.01; }
+  // The built-in test sound: heard with a silent input, repeats, stops.
+  bool test_ok=false;
+  { std::vector<float> zi(512,0.0f), o1(512), o2(512); auto peak_of=[&](int blocks){ float pk=0; for(int k=0;k<blocks;k++){
+      float* in[2]={zi.data(),zi.data()}; float* out[2]={o1.data(),o2.data()}; AudioBusBuffers ib{}; ib.numChannels=2; ib.channelBuffers32=in; AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
+      ProcessData pd; pd.numSamples=512; pd.numInputs=1; pd.inputs=&ib; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32; p->process(pd); for(float v:o1) pk=std::fmax(pk,std::fabs(v)); } return pk; };
+    peak_of(1200); const float quiet=peak_of(20); p->test_sound().play(1); const float on=peak_of(100); p->set_editor_open(true); p->set_editor_open(false); peak_of(1200); const float after=peak_of(20);
+    printf("test sound: silence %.1e, guitar %.3f, after closing the window %.1e\n",quiet,on,after); test_ok=quiet<1e-4f&&on>0.05f&&after<1e-4f&&p->test_sound().playing()==0; }
   // The frame-change setting: one restart per change, the new rack uses it, and a saved state brings it back.
   bool fast_ok=false;
   { Handler h; h.c=p; p->setComponentHandler(&h);
@@ -314,6 +327,6 @@ int main(){
     printf("fast frame changes: on %d, off %d after %d restart, on %d after %d, from a saved state %d\n",(int)f0,(int)f1,r1,(int)f2,r2,(int)f3);
     fast_ok=f0&&!f1&&r1==1&&f2&&r2==2&&!f3; }
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
-  printf("flags: conv %d silence %d state %d tempo %d live %d instant %d midi %d file %d rack %d fast %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)inst_ok, (int)ks_ok, (int)file_ok, (int)rack_ok, (int)fast_ok);
-  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok && file_ok && rack_ok && fast_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
+  printf("flags: conv %d silence %d state %d tempo %d live %d instant %d midi %d file %d rack %d fast %d test %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)inst_ok, (int)ks_ok, (int)file_ok, (int)rack_ok, (int)fast_ok, (int)test_ok);
+  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok && file_ok && rack_ok && fast_ok && test_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
 }

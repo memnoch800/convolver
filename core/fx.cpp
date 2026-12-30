@@ -75,6 +75,15 @@ const FxParamInfo kKernelP[] = {
     {"Rank", 1.0f, 16.0f, 6.0f, 2, "", nullptr},
     {"Output", -36.0f, 24.0f, 0.0f, 0, "dB", nullptr},
 };
+const FxParamInfo kEchoP[] = {
+    {"Time", 20.0f, 2000.0f, 375.0f, 1, "ms", nullptr},
+    {"Repeats", 0.0f, 0.95f, 0.35f, 0, "", nullptr},
+    {"Level", 0.0f, 1.0f, 0.5f, 0, "", nullptr},
+    {"Tone", 500.0f, 20000.0f, 6000.0f, 1, "Hz", nullptr},
+    {"Low cut", 20.0f, 1000.0f, 120.0f, 1, "Hz", nullptr},
+    {"Sync", 0.0f, 1.0f, 0.0f, 3, "", nullptr},
+    {"Note", 0.0f, 6.0f, 3.0f, 4, "", "1/16|1/8 triplet|1/8|1/8 dotted|1/4|1/4 dotted|1/2"},
+};
 const FxParamInfo kFeedbackP[] = {
     {"Amount", 0.0f, 1.1f, 0.5f, 0, "", nullptr},
     {"Delay", 1.0f, 2000.0f, 250.0f, 1, "ms", nullptr},
@@ -100,6 +109,7 @@ const FxParamInfo* fx_params(int type) {
         case kFxMorph: return kMorphP;
         case kFxHarmonic: return kHarmonicP;
         case kFxKernel: return kKernelP;
+        case kFxEcho: return kEchoP;
         case kFxFeedback: return kFeedbackP;
         default: return nullptr;
     }
@@ -115,6 +125,7 @@ int fx_param_count(int type) {
         case kFxMorph: return count_of(kMorphP);
         case kFxHarmonic: return count_of(kHarmonicP);
         case kFxKernel: return count_of(kKernelP);
+        case kFxEcho: return count_of(kEchoP);
         case kFxFeedback: return count_of(kFeedbackP);
         default: return 0;
     }
@@ -122,14 +133,15 @@ int fx_param_count(int type) {
 
 const char* fx_type_name(int type) {
     switch (type) {
-        case kFxResponse: return "Response";
-        case kFxShaper: return "Shaper";
-        case kFxMotion: return "Motion";
+        case kFxResponse: return "Reverb";
+        case kFxShaper: return "Distortion";
+        case kFxMotion: return "Chorus";
         case kFxFilter: return "Filter";
-        case kFxSpectral: return "Spectral";
+        case kFxSpectral: return "Spectrum";
         case kFxMorph: return "Morph";
-        case kFxHarmonic: return "Harmonic";
-        case kFxKernel: return "Kernel";
+        case kFxHarmonic: return "Amp model";
+        case kFxKernel: return "Grit";
+        case kFxEcho: return "Echo";
         case kFxFeedback: return "Feedback";
         default: return "None";
     }
@@ -296,6 +308,110 @@ void FxMotion::process(float rate, float depth_ms, float delay_ms, int voices, f
     }
     cur_delay_ = D;
     cur_depth_ = A;
+}
+
+// ------------------------------------------------------------------ echo
+std::size_t FxEcho::bytes_needed(int max_samples) {
+    const int m = std::max(1, max_samples);
+    int size = 1;
+    while (size < m + 8) size <<= 1;
+    return sizeof(float) * (std::size_t)size + 64;
+}
+
+bool FxEcho::init(Arena& a, int max_samples) {
+    max_ = std::max(1, max_samples);
+    size_ = 1;
+    while (size_ < max_ + 8) size_ <<= 1;
+    buf_ = a.alloc<float>((std::size_t)size_);
+    reset();
+    return buf_ != nullptr;
+}
+
+void FxEcho::reset() {
+    if (buf_) std::memset(buf_, 0, sizeof(float) * (std::size_t)size_);
+    w_ = 0;
+    cur_ = -1.0f;
+    lp_ = hp_x_ = hp_y_ = 0.0f;
+    rep_ = lev_ = 0.0f;
+}
+
+void FxEcho::process(float time_s, float repeats, float level, float tone_hz, float low_hz, float* x, int n,
+                     float fs) {
+    if (!buf_ || n <= 0 || size_ <= 0) return;
+    if (!std::isfinite(fs) || fs <= 0.0f) fs = 48000.0f;
+    if (!std::isfinite(time_s) || time_s < 0.0f) time_s = 0.0f;
+    if (!std::isfinite(repeats)) repeats = 0.0f;
+    if (!std::isfinite(level)) level = 0.0f;
+    if (!std::isfinite(tone_hz)) tone_hz = 6000.0f;
+    if (!std::isfinite(low_hz)) low_hz = 120.0f;
+
+    const float max_d = (float)max_;
+    const float max_s = max_d / fs;
+    const float target = std::clamp(std::min(time_s, max_s) * fs, 1.0f, max_d);
+    repeats = std::clamp(repeats, 0.0f, 0.95f);
+    level = std::clamp(level, 0.0f, 1.0f);
+    tone_hz = std::clamp(tone_hz, 20.0f, 0.49f * fs);
+    low_hz = std::clamp(low_hz, 10.0f, 0.45f * fs);
+
+    // Passive 1-pole LP and HP in the feedback loop: both have magnitude <= 1
+    // at all frequencies, so repeats <= 0.95 stays unconditionally bounded.
+    const float lp_a = 1.0f - std::exp(-kTwoPi * tone_hz / fs);
+    const float hp_r = std::exp(-kTwoPi * low_hz / fs);
+    const float hp_g = 0.5f * (1.0f + hp_r);
+    const float tau = 0.06f * fs;
+    const float glide_a = tau > 0.0f ? (1.0f - std::exp(-1.0f / tau)) : 1.0f;
+
+    if (cur_ < 0.0f) {
+        cur_ = target;
+        rep_ = repeats;
+        lev_ = level;
+    }
+
+    const int mask = size_ - 1;
+    const float r0 = rep_, l0 = lev_;
+    const float inv_n = 1.0f / (float)n;
+    auto clean = [](float v) { return (std::isfinite(v) && std::fabs(v) >= 1e-20f) ? v : 0.0f; };
+
+    double cur = cur_;  // double: a float stalls a sample away from long times
+    float lp = clean(lp_), hp_x = clean(hp_x_), hp_y = clean(hp_y_);
+    int w = w_;
+
+    for (int i = 0; i < n; ++i) {
+        if (cur != target) {
+            cur += glide_a * (target - cur);
+            if (std::fabs(cur - target) < 1e-3) cur = target;
+        }
+        const double d = std::clamp(cur, 1.0, (double)max_d);
+        const double d_fl = std::floor(d);
+        const float frac = (float)(d - d_fl);
+        const int id = (int)d_fl;
+        const float raw = (frac == 0.0f)
+                              ? buf_[(w - id) & mask]
+                              : buf_[(w - id) & mask] + frac * (buf_[(w - id - 1) & mask] - buf_[(w - id) & mask]);
+
+        lp += lp_a * (raw - lp);
+        const float hp = hp_g * (lp - hp_x) + hp_r * hp_y;
+        hp_x = lp;
+        hp_y = hp;
+
+        const float t = (float)(i + 1) * inv_n;
+        const float rep = r0 + (repeats - r0) * t;
+        const float lev = l0 + (level - l0) * t;
+
+        const float in = std::isfinite(x[i]) ? x[i] : 0.0f;
+        const float fb = clean(in + rep * hp);
+        buf_[w] = fb;
+        x[i] = in + lev * hp;
+        w = (w + 1) & mask;
+    }
+
+    cur_ = cur;
+    lp_ = clean(lp);
+    hp_x_ = clean(hp_x);
+    hp_y_ = clean(hp_y);
+    rep_ = repeats;
+    lev_ = level;
+    w_ = w;
 }
 
 // ------------------------------------------------------------------ filter
@@ -686,6 +802,7 @@ constexpr int kDryMax = FxSpectral::kMaxN + kFxSub;
 std::size_t FxRack::bytes_needed(const Config& c) {
     std::size_t b = 0;
     b += 2 * (sizeof(float) * (std::size_t)pow2_at_least((int)(c.max_motion_s * c.fs) + 16) + 128);
+    b += 2 * (FxEcho::bytes_needed(std::max(1, (int)std::lround(c.max_echo_s * c.fs))) + 128);
     b += 2 * FxSpectral::bytes_needed();
     b += sizeof(float) * 2 * 8192 + 128;
     b += FxConvBank::bytes_needed(kFxFrames, c.block, c.max_frame, true, c.fast_frames);
@@ -703,6 +820,9 @@ bool FxRack::init(Arena& a, const Config& c, MainFn main, void* ctx) {
     ctx_ = ctx;
     for (auto& m : motion_)
         if (!m.init(a, (int)(c.max_motion_s * c.fs))) return false;
+    const int echo_max = std::max(1, (int)std::lround(c.max_echo_s * c.fs));
+    for (auto& e : echo_)
+        if (!e.init(a, echo_max)) return false;
     for (auto& s : spectral_)
         if (!s.init(a)) return false;
     if (!kernel_.init(a)) return false;
@@ -730,6 +850,7 @@ bool FxRack::init(Arena& a, const Config& c, MainFn main, void* ctx) {
 void FxRack::reset_state() {
     for (auto& s : shaper_) s.reset();
     for (auto& m : motion_) m.reset();
+    for (auto& e : echo_) e.reset();
     for (auto& f : filter_) f.reset();
     for (auto& s : spectral_) s.reset(s.size());
     kernel_.reset();
@@ -771,6 +892,7 @@ void FxRack::apply(const FxSettings& s) {
             switch (t) {
                 case kFxShaper: if (inst >= 0) shaper_[inst].reset(); break;
                 case kFxMotion: if (inst >= 0) motion_[inst].reset(); break;
+                case kFxEcho: if (inst >= 0) echo_[inst].reset(); break;
                 case kFxFilter: if (inst >= 0) filter_[inst].reset(); break;
                 case kFxKernel: kernel_.reset(); break;
                 default: break;
@@ -988,6 +1110,20 @@ void FxRack::run_stage(int i, float* buf, const float* side, int n, int offset) 
         case kFxKernel:
             kernel_.process(s, db_to_lin(P(0)), (int)P(1), (int)P(2), db_to_lin(P(3)), buf, n, fs);
             break;
+        case kFxEcho: {
+            float time_s = P(0) * 0.001f;
+            if (P(5) >= 0.5f) {
+                static constexpr double kNoteBeats[7] = {0.25, 1.0 / 3.0, 0.5, 0.75, 1.0, 1.5, 2.0};
+                const int note = std::clamp((int)P(6), 0, 6);
+                const double bpm = std::isfinite(s.bpm) ? std::max((double)s.bpm, 1.0) : 120.0;
+                double t = kNoteBeats[note] * 60.0 / bpm;
+                const double max_s = std::max((double)cfg_.max_echo_s, 1.0 / std::max((double)fs, 1.0));
+                while (t > max_s) t *= 0.5;
+                time_s = (float)t;
+            }
+            echo_[inst].process(time_s, P(1), P(2), P(3), P(4), buf, n, fs);
+            break;
+        }
         default: break;
     }
     const float mix = eff(i, -1, sl.mix);

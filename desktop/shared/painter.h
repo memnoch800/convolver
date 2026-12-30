@@ -20,8 +20,10 @@
 #include "canvas_model.h"
 #include "fx_model.h"
 #include "live_runner.h"
+#include "front_page.h"
 #include "midi_map.h"
 #include "preset_browser.h"
+#include "rack_board.h"
 
 struct ImDrawList;
 struct ImVec2;
@@ -141,10 +143,24 @@ public:
         rack_ = rack;
         rack_tick_ = std::move(tick);
     }
+    // What the front page needs from the host; empty functions leave their controls out.
+    struct HomeHost {
+        std::function<void(float& dry, float& wet)> get_levels;
+        std::function<void(float dry, float wet)> set_levels;
+        std::function<int()> get_test;  // kc::TestSound
+        std::function<void(int)> set_test;
+        std::function<std::string()> audio_problem;
+        std::function<void()> fix_audio;
+    };
+    void set_home(HomeHost h) { home_ = std::move(h); }
+    // The front page (false: the canvas, file or live screen).
+    bool show_front = true;
     void service(float fs);
     const MidiMapper& midi_mapper() const { return mapper_; }
     // The floating mapping window (drawn by draw_main).
     bool show_midi_window = false;
+    // The app: its device settings (extra_panel) in a window of their own.
+    bool has_audio_window = false, show_audio_window = false;
     // The floating effects rack window (drawn by draw_main).
     bool show_rack_window = false;
 
@@ -158,6 +174,7 @@ private:
     bool load_cfl_path(const std::string& path);
     // The simplified screens (widgets.h controls).
     void draw_topbar(float fs);
+    void draw_front(float fs);
     void draw_paint_screen(float fs);
     void draw_paint_column(float fs);
     void draw_live_screen(float fs);
@@ -194,7 +211,13 @@ private:
     bool draw_curve_editor(float* curve);
     bool draw_map_editor(float* map);
     bool rack_drop(const std::string& path);
-    int rack_sel_ = 0;          // selected stage; kc::kFxSlots = the feedback loop
+    void draw_mod_source(int src);  // details of an LFO, envelope or macro
+    RackBoard board_;
+    bool rack_gesture_ = false;  // an undo step was made for the drag or click in progress
+    FrontPage front_;
+    HomeHost home_;
+    std::vector<float> front_ir_;
+    int front_ir_fs_ = 48000;
     int pending_drop_ = 0;      // the next chosen audio file: 1..8 into that frame, 100 capture
     SweepSpec sweep_;
     char sweep_path_[512] = "";

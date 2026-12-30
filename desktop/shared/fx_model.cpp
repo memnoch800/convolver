@@ -207,24 +207,29 @@ struct RackPreset {
     const char* info;
 };
 const RackPreset kRacks[] = {
-    {"Plain convolution", "Only the response: the plugin as it was before the rack. No extra cost, no latency."},
-    {"Chorus", "Response, then three modulated delay voices spread around 12 ms, mixed half and half."},
+    {"Reverb only", "Just the reverb: no extra stages, no extra cost, and no latency."},
+    {"Chorus", "The reverb, then a three-voice chorus, mixed half and half."},
     {"Flanger", "A single short delay (about 1 ms) swept slowly with feedback: the jet-plane comb."},
     {"Vibrato", "Only the modulated delay, fully wet: the pitch wobbles, nothing is added."},
-    {"Fuzz into the canvas", "Soft clip with lots of drive before the response: the canvas acts like a speaker cabinet."},
-    {"Canvas into the fuzz", "The response first, then hard clipping: the tail itself distorts and blooms."},
+    {"Fuzz into the canvas", "Soft clip with lots of drive before the reverb: the canvas acts like a speaker cabinet."},
+    {"Canvas into the fuzz", "The reverb first, then hard clipping: the tail itself distorts and blooms."},
     {"Auto-wah", "Envelope 1 follows your playing and opens a resonant band-pass: harder notes, brighter wah."},
-    {"Swept notch", "LFO 1 sweeps a notch filter after the response: a phaser-like hollow movement."},
-    {"Spectral freeze pad", "Macro 1 freezes the spectrum after the response; smear blurs it into a pad."},
-    {"Shimmer loop", "Spectral +12 semitones inside the feedback loop: every repeat an octave higher."},
-    {"Feedback cathedral", "The response inside a long, damped feedback loop: the tail grows into a huge space."},
+    {"Swept notch", "LFO 1 sweeps a notch filter after the reverb: a phaser-like hollow movement."},
+    {"Freeze pad", "Turn up Macro 1 to hold the sound of the moment as an endless, blurred pad."},
+    {"Shimmer loop", "Pitch shifting +12 semitones inside the feedback loop: every repeat an octave higher."},
+    {"Feedback cathedral", "The reverb inside a long, damped feedback loop: the tail grows into a huge space."},
     {"Self-oscillating space", "Feedback above 1 with soft drive: the loop rings on its own and is held back by saturation."},
-    {"Rhythmic spectral gate", "A painted map, one beat long: bands open and close in a pattern, in time with the host."},
+    {"Rhythmic band gate", "A painted map, one beat long: bands open and close in a pattern, in time with the host."},
     {"Morph sweep", "LFO 2 (synced, 4 beats) moves through the frame bank. Fill the frames first (Frames panel)."},
-    {"Harmonic exciter", "Chebyshev orders 2-4 added to the dry sound. With captured frames: the captured device."},
-    {"Volterra grit", "A second-order kernel (Kernel panel: from the canvas picture or a shape) after the response."},
-    {"Cross-synthesis", "The sidechain's spectrum shapes the response's output: a vocoder made of the canvas."},
-    {"Scrambled spectra", "Bands swap places at random and smear: glassy, broken textures."},
+    {"Harmonic exciter", "Even and odd harmonics added to the dry sound. With captured frames: the captured device."},
+    {"Grit", "A rough, growling edge after the reverb, shaped by a picture (Grit shape tab)."},
+    {"Cross-synthesis", "The sidechain shapes the reverb output: a vocoder made of the canvas."},
+    {"Scrambled tones", "Frequency bands swap places at random and smear: glassy, broken textures."},
+    {"Reverb + slapback", "Reverb, then one quick echo at half volume: rockabilly and country lead."},
+    {"Reverb + tempo echo", "Reverb, then dotted eighth-note echoes in time with the song."},
+    {"Echo into reverb", "Quarter-note echoes that melt into the reverb: ambient and spacious."},
+    {"Overdrive into reverb", "A warm drive before the reverb, like an overdrive pedal into a hall."},
+    {"Chorus reverb", "A shimmering chorus before the reverb: wide, eighties clean tones."},
 };
 
 void reset_chain(kc::FxSettings& s) {
@@ -394,6 +399,42 @@ void fx_rack_preset(int k, FxState& f) {
             FxSlot& sp = add(kFxSpectral);
             fx_set(sp, 0, 2); fx_set(sp, 1, 0); fx_set(sp, 6, 0.7f); fx_set(sp, 5, 0.5f);
             sp.mix = 0.7f;
+            break;
+        }
+        case 18: {
+            add(kFxResponse);
+            FxSlot& ec = add(kFxEcho);
+            fx_set(ec, 0, 110.0f); fx_set(ec, 1, 0.0f); fx_set(ec, 2, 0.5f);
+            break;
+        }
+        case 19: {
+            add(kFxResponse);
+            FxSlot& ec = add(kFxEcho);
+            fx_set(ec, 5, 1.0f);
+            fx_set(ec, 6, 3);
+            fx_set(ec, 1, 0.35f);
+            break;
+        }
+        case 20: {
+            FxSlot& ec = add(kFxEcho);
+            fx_set(ec, 5, 1.0f);
+            fx_set(ec, 6, 4);
+            add(kFxResponse);
+            break;
+        }
+        case 21: {
+            FxSlot& sh = add(kFxShaper);
+            fx_set(sh, 0, 12.0f); fx_set(sh, 1, 0.0f); fx_set(sh, 2, -6.0f);
+            fx_curve_preset(1, s.curve[0]);
+            add(kFxResponse);
+            break;
+        }
+        case 22: {
+            FxSlot& mo = add(kFxMotion);
+            fx_set(mo, 0, 0.8f); fx_set(mo, 1, 3.0f); fx_set(mo, 2, 12.0f);
+            fx_set(mo, 3, 2); fx_set(mo, 5, 0.8f);
+            mo.mix = 0.5f;
+            add(kFxResponse);
             break;
         }
     }

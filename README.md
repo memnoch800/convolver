@@ -107,6 +107,37 @@ The ready-built Windows binaries are in the repository under
    k-space is conjugate-symmetric. For batch conversion:
    `python tools/image_to_cfl.py [--crop] [--spectrogram] a.png b.jpg ...`.
 
+### Home page and pedalboard
+
+The program opens on **Home**: the name of the sound, its shape over time,
+four knobs (Mix, Length, Pre-delay, Tone), a built-in guitar chord and drum
+hit to try it with, and A / B to compare two versions. *Length* is the time
+to fall by 60 dB (it sets *Decay*, which is the 1/e time: Length = 6.9 x
+Decay); *Tone* tilts the response up to 9 dB either way around 900 Hz. New
+instances start with dry 100 % and effect 70 % (Mix 35 %); on a send track
+turn Mix to 100 %. **Edit sound** leads to the canvas, file and sidechain
+pages described below.
+
+**Effects** is a pedalboard: pedals in a row (drag to reorder, + to add,
+the lamp switches them off), a feedback cable from *Loop out* to *Loop in*,
+and cables from LFOs, envelopes and macros to any knob. The audio path is
+always one line; up to 8 pedals and 8 modulation cables. The stages have
+musical names now:
+
+| Pedal | Name in docs/EFFECTS.md |
+|---|---|
+| Reverb | Response |
+| Distortion | Shaper |
+| Chorus | Motion |
+| Spectrum | Spectral |
+| Amp model | Harmonic |
+| Grit | Kernel |
+| Echo | new: a delay with repeats, by time or note length |
+
+*All tools* shows every pedal type and the detailed pages (modulation list,
+Morph sounds = frames, Copy a pedal = capture, Grit shape = kernel,
+Glitches = MRI artefacts).
+
 ### Presets and the library
 
 The preset bar at the top left of the window loads library presets
@@ -299,8 +330,8 @@ Normal mode keeps the cheap staged convolver and the crossfade settings.
 
 Real scanner data: `python tools/fetch_knee.py` downloads a fully sampled
 knee scan (mridata.org, via mikgroup/espirit-python) into `data/`. The app
-and plug-in start with a randomly generated phantom ("Random scan #N", a
-head outline with 5-12 random features; *New scan* rolls another), which
+and plug-in start with a randomly generated phantom ("Random sound #N", a
+head outline with 5-12 random features; *Random sound* rolls another), which
 needs no download. The seed is saved with presets and projects, so a
 random scan you like comes back exactly.
 
@@ -385,7 +416,7 @@ with MSVC (below) avoids most of them.
 Native (Linux/macOS, needs X11 or Cocoa dev headers for the app):
 
     cmake -B build -G Ninja && cmake --build build
-    ./build/test_core && ./build/test_model && ./build/test_presets tests/data && ./build/test_preset_window
+    ./build/test_core && ./build/test_model && ./build/test_presets tests/data && ./build/test_preset_window && ./build/test_echo && ./build/test_front_model && ./build/test_front_page && ./build/test_rack_board
     sh tests/run_plugin_host_test.sh
 
 Core and model only (no GUI libraries needed):
