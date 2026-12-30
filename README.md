@@ -329,9 +329,9 @@ with short main notes the new part arrives as their tail.
 Normal mode keeps the cheap staged convolver and the crossfade settings.
 
 Real scanner data: `python tools/fetch_knee.py` downloads a fully sampled
-knee scan (mridata.org, via mikgroup/espirit-python) into `data/`. The app
-and plug-in start with a randomly generated phantom ("Random sound #N", a
-head outline with 5-12 random features; *Random sound* rolls another), which
+knee scan (mridata.org, via mikgroup/espirit-python) into `data/`. *Random sound* on
+the Edit sound page makes a random phantom ("Random sound #N", a head
+outline with 5-12 random features), which
 needs no download. The seed is saved with presets and projects, so a
 random scan you like comes back exactly.
 
