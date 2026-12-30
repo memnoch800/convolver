@@ -288,7 +288,7 @@ KeyStep 37 mode open with the matching KeyStep preset, learned knobs kept.
   mapped with `IMidiMapping`; notes arrive as events. Start / Stop /
   Record follow the host's transport (transport buttons usually drive the
   host). MIDI is applied while the window is closed too.
-- App (Windows): a KeyStep, else the first device, is opened automatically,
+- App (Windows): the first key starts the audio if it is off. A KeyStep, else the first device, is opened automatically,
   also when it is plugged in later; the list in the MIDI keyboard section
   changes it. Windows gives a MIDI input to one program at a time, so close
   other programs that use it. `midi_check.exe` lists the inputs and prints what
@@ -690,6 +690,11 @@ Since 0.8:
     Plugin, ZlDual, B = 32 vs 64         24 000 taps  0.5 % vs 0.3 %
                                          120 000 taps 1.8 % vs 1.3 %
                                          524 288 taps 1.4 % vs 1.1 %
+
+The Windows app and plug-in were also run under Wine with a virtual sound card
+and a stand-in MIDI driver (`tests/midi_sim/winmm.c`), and the plug-in in
+DawDreamer, a JUCE host: keys, chords, sustain, unplugging, an input held by
+another program, and the plug-in window.
 
 Not tested here (Linux container, no Windows, no DAW, no sound card, no
 MIDI hardware): the GUI and audio inside a DAW (including how a host

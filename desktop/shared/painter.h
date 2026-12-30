@@ -140,6 +140,12 @@ public:
     // Notes that the mapping plays as strings go to the synth at once, without
     // waiting for the window. from: 0 the MIDI thread, 1 the window.
     void play_midi(const MidiMsg& m, kc::KeySynth& synth, int from);
+    // Window thread, after the synth was started: sounds the keys
+    // still held, or the last one briefly if it was only tapped.
+    void play_held(kc::KeySynth& synth);
+    // Window thread, with no MIDI input open: a keyboard that is gone holds no keys.
+    void release_keys(kc::KeySynth& synth);
+    bool plays_notes() const { return play_.load() >> 31; }
     void set_mix_handler(std::function<void(int which, float value)> f) { mix_ = std::move(f); }
     // Effects rack of the host: shown (latency, modulation meters) and fed
     // through tick, which update() (ui = true) and service() (ui = false)
@@ -255,7 +261,8 @@ private:
     int midi_preset_sel_ = 8;
     KeyboardPanel keyboard_;
     std::atomic<std::uint32_t> play_{0};  // the keys to play, packed for the MIDI thread
-    std::int16_t sounding_[2][128];       // key -> note, per sender
+    std::atomic<int> last_note_{-1};
+    std::atomic<std::int16_t> sounding_[2][128];       // key -> note, per sender
     bool live_synced_ = false;
     IrWorker worker_;
     unsigned posted_rev_ = 0, view_rev_ = 0;

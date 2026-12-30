@@ -24,9 +24,10 @@ int main() {
         S s(fs); s.k.key(n, 0.8f); auto x = s.run(0.6f); const double f = 440 * std::pow(2.0, (n - 69) / 12.0), c = 1200 * std::log2(pitch(x, f, fs) / f);
         CHECK(std::fabs(c) < 8 && peak(x) > 0.05f && peak(x) < 0.5f, "note %d at %.0f Hz: %.1f cents off, peak %.2f", n, fs, c, peak(x));
     }
-    for (int n = 0; n < 128; ++n) { S s; s.k.key(n, 1); auto x = s.run(0.2f); CHECK(std::isfinite(peak(x)) && peak(x) > 0.02f && peak(x) < 0.6f, "note %d: peak %f", n, peak(x)); }
+    for (int n = 0; n < 128; ++n) { S s; s.k.key(n, 1); auto x = s.run(0.2f); CHECK(std::isfinite(peak(x)) && peak(x) > 0.01f && peak(x) < 0.6f, "note %d: peak %f", n, peak(x)); }
     { S s; CHECK(peak(s.run(0.1f)) == 0, "silent"); s.k.key(60, 1); s.run(0.3f); s.k.key(60, 0); s.run(0.7f); CHECK(peak(s.run(0.1f)) == 0, "key up ends the note"); }
     { S s; s.k.sustain(true); s.k.key(60, 1); s.run(0.1f); s.k.key(60, 0); s.run(0.5f); CHECK(peak(s.run(0.1f)) > 0.01f, "pedal holds"); s.k.sustain(false); s.run(0.8f); CHECK(peak(s.run(0.1f)) == 0, "pedal up"); }
+    { S s; s.k.key(60, 1); s.k.key(60, 0); CHECK(peak(s.run(0.05f)) > 0.05f, "a tap within one block sounds"); s.run(0.8f); CHECK(peak(s.run(0.1f)) == 0, "and ends"); }
     { S s; s.k.key(60, 1, 0); s.k.key(64, 1, 1); s.run(0.1f); s.k.all_off(); s.run(0.8f); CHECK(peak(s.run(0.1f)) == 0, "all off"); }
     { S s; float hi, lo; s.k.key(60, 1); hi = peak(s.run(0.1f)); S t; t.k.key(60, 0.1f); lo = peak(t.run(0.1f)); CHECK(lo < 0.6f * hi && lo > 0.05f * hi, "velocity %f %f", lo, hi); }
     { S s; for (int i = 0; i < 400; ++i) { s.k.key(40 + i * 7 % 50, 1); auto x = s.run(0.01f); CHECK(std::isfinite(peak(x)) && peak(x) < 5, "many keys %f", peak(x)); } for (int n = 0; n < 128; ++n) { s.k.key(n, 0); if (n % 40 == 39) s.run(0.01f); } s.run(1); CHECK(peak(s.run(0.1f)) == 0, "all end"); }

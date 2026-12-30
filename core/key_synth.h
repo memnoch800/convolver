@@ -25,7 +25,7 @@ public:
 private:
     struct Voice {
         float* line = nullptr;
-        int note = -1, pos = 0, len = 0, age = 0;
+        int note = -1, pos = 0, len = 0, age = 0, least = 0;  // least: samples it sounds however short the tap
         bool down = false, held = false;
         float frac = 0.0f, loss = 0.0f, lp = 0.0f, ap_x = 0.0f, ap_y = 0.0f, level = 0.0f, fade = 1.0f, last = 0.0f;
     };

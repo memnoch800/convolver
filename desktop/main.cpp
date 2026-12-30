@@ -1,6 +1,7 @@
 // K-space convolver, standalone app: the shared painter plus an audio panel
 // driving the miniaudio engine.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <memory>
@@ -128,11 +129,15 @@ int main() {
     std::vector<std::string> midi_devs = MidiIn::devices();
     int midi_idx = -1;
     std::string midi_msg;
+    int midi_retry = -1;  // an input that another program holds: tried again every second
+    std::atomic<bool> key_hit{false};  // a key came in: start the audio if it is off
+    bool audio_stopped = false;        // unless it was stopped on purpose
     auto open_midi = [&](int idx) {
         midi.close();
-        eng.key_synth().all_off(1);  // a key held while the cable is pulled
+        if (midi_idx >= 0) painter.release_keys(eng.key_synth());  // e.g. one held while the cable is pulled
         midi_idx = idx;
         midi_msg.clear();
+        midi_retry = -1;
         if (idx < 0) return;
         if (!midi.open(idx, [&](const kcui::MidiMsg& msg) {
                 // Stamp with the live ring position on arrival, so a grab
@@ -141,10 +146,13 @@ int main() {
                 m.stamped = true;
                 m.live_pos = eng.live_ir().position();
                 painter.play_midi(m, eng.key_synth(), 0);
+                if ((m.status & 0xF0) == 0x90 && m.d2 > 0) key_hit = true;
                 painter.midi_queue().push(m);
             })) {
-            midi_msg = midi.error();
+            midi_msg = midi_devs[idx] + " is in use by another program, such as your DAW. Close that program or switch "
+                                        "the keyboard off there; it then connects here by itself.";
             midi_idx = -1;
+            midi_retry = idx;
         } else {
             midi_msg = "MIDI: " + midi_devs[idx];
         }
@@ -169,7 +177,10 @@ int main() {
         if (t - midi_seen < std::chrono::seconds(1)) return;
         midi_seen = t;
         std::vector<std::string> now = MidiIn::devices();
-        if (now == midi_devs) return;
+        if (now == midi_devs) {
+            if (midi_retry >= 0) open_midi(midi_retry);
+            return;
+        }
         const std::string had = midi_idx >= 0 && midi_idx < (int)midi_devs.size() ? midi_devs[midi_idx] : std::string();
         midi_devs = std::move(now);
         const auto it = std::find(midi_devs.begin(), midi_devs.end(), had);
@@ -190,6 +201,7 @@ int main() {
         std::lock_guard<std::mutex> l(eng_mu);
         ecfg.block_size = block_sizes[block_idx];
         ecfg.file_path = file_in;
+        audio_stopped = false;
         const bool ok = eng.start(ecfg, painter.worker().last_ir());
         feeder.invalidate();  // a new rack: send everything again
         audio_msg = ok ? (eng.last_error().empty() ? "audio running" : eng.last_error()) : eng.last_error();
@@ -233,6 +245,11 @@ int main() {
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
         watch_midi();
+        if (key_hit.exchange(false) && !eng.running() && !audio_stopped && painter.plays_notes()) {
+            restart_audio();
+            if (eng.running()) painter.play_held(eng.key_synth());
+            else audio_stopped = true;  // it cannot start: the panel says why, keys do not try again
+        }
         // Text fields keep Ctrl+Z / Ctrl+Y for their own editing.
         if (!ImGui::GetIO().WantTextInput)
             for (int k : g_undo_keys) {
@@ -327,6 +344,7 @@ int main() {
                 kcui::tip("Start audio with the settings above; Restart applies changed devices or period.");
                 ImGui::SameLine();
                 if (ImGui::Button("Stop")) {
+                    audio_stopped = true;
                     std::lock_guard<std::mutex> l(eng_mu);
                     eng.stop();
                 }

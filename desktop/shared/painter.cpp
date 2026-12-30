@@ -195,7 +195,8 @@ float panel_width(float w) { return std::clamp(0.28f * w, 300.0f, 420.0f); }
 
 // ---------------------------------------------------------------- Painter
 Painter::Painter(IrWorker::Sink sink) : worker_(std::move(sink)) {
-    for (auto& s : sounding_) std::fill(std::begin(s), std::end(s), (std::int16_t)-1);
+    for (auto& s : sounding_)
+        for (auto& n : s) n = -1;
     img_mem_.assign(4 << 20, 0);
     img_arena_.reset(img_mem_.data(), img_mem_.size());
     recon_.init(img_arena_, NX, NY);
@@ -392,7 +393,7 @@ void Painter::apply_midi() {
 
 void Painter::play_midi(const MidiMsg& m, kc::KeySynth& synth, int from) {
     const int type = m.status & 0xF0, key = m.d1 & 127;
-    std::int16_t& note = sounding_[from][key];
+    std::atomic<std::int16_t>& note = sounding_[from][key];
     if (type == 0x80 || type == 0x90) {
         if (note >= 0) synth.key(note, 0.0f, from);
         note = -1;
@@ -402,12 +403,36 @@ void Painter::play_midi(const MidiMsg& m, kc::KeySynth& synth, int from) {
             (chan >= 0 && chan != (m.status & 15)) || to < 0 || to > 127)
             return;
         note = (std::int16_t)to;
+        last_note_ = to;
         synth.key(to, (float)(m.d2 & 127) / 127.0f, from);
     } else if (type == 0xB0 && m.d1 == 64) {
         synth.sustain(m.d2 >= 64, from);
     } else if (type == 0xB0 && (m.d1 == 120 || m.d1 == 123)) {
         synth.all_off(from);
-        std::fill(std::begin(sounding_[from]), std::end(sounding_[from]), (std::int16_t)-1);
+        for (auto& n : sounding_[from]) n = -1;
+    }
+}
+
+void Painter::release_keys(kc::KeySynth& synth) {
+    synth.all_off(1);
+    for (auto& n : sounding_[0]) n = -1;
+    MidiHost h;
+    h.set_mix = mix_;
+    h.live = live_;
+    mapper_.reset(h);
+    std::fill(std::begin(mapper_.down), std::end(mapper_.down), false);
+}
+
+void Painter::play_held(kc::KeySynth& synth) {
+    bool any = false;
+    for (const auto& n : sounding_[0])
+        if (n >= 0) {
+            synth.key(n, 0.8f, 1);  // key up reaches it by its note
+            any = true;
+        }
+    if (!any && last_note_ >= 0) {
+        synth.key(last_note_, 0.8f, 1);
+        synth.key(last_note_, 0.0f, 1);
     }
 }
 

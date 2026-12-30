@@ -36,7 +36,10 @@ void KeySynth::start(int note, float velocity) {
     Voice* v = &v_[0];
     auto rank = [](const Voice& c) { return c.note < 0 ? 0 : c.down || c.held ? 2 : 1; };
     for (Voice& c : v_) {
-        if (c.note == note) c.down = c.held = false;
+        if (c.note == note) {
+            c.down = c.held = false;
+            c.least = 0;
+        }
         if (rank(c) < rank(*v) || (rank(c) == rank(*v) && c.age < v->age)) v = &c;
     }
     if (v->note >= 0) rest_ += v->last;  // a string taken away fades out instead of stopping dead
@@ -58,7 +61,9 @@ void KeySynth::start(int note, float velocity) {
     }
     mean /= (float)len;
     for (int i = 0; i < len; ++i) peak = std::max(peak, std::fabs(line[i] - mean));
-    for (int i = 0; i < len; ++i) line[i] = (line[i] - mean) / peak;
+    // Noise for the pluck, a sine for a firm root.
+    for (int i = 0; i < len; ++i)
+        line[i] = 0.55f * (line[i] - mean) / peak + 0.45f * (float)std::sin(2.0 * kPi * i / len);
     v->note = note;
     v->pos = 0;
     v->len = len;
@@ -71,6 +76,7 @@ void KeySynth::start(int note, float velocity) {
     v->lp = v->ap_x = v->ap_y = 0.0f;
     v->level = 0.32f * (0.25f + 0.75f * velocity);
     v->fade = 0.0f;  // 1 ms in
+    v->least = (int)(0.03f * fs_);
 }
 
 void KeySynth::event(const Event& e) {
@@ -113,7 +119,8 @@ void KeySynth::add(float* x, int n) {
     const float in = 1.0f / (0.001f * fs_), out = std::exp(-1.0f / (0.06f * fs_));
     for (Voice& v : v_) {
         if (v.note < 0) continue;
-        const bool on = v.down || v.held;
+        const bool on = v.down || v.held || v.least > 0;
+        v.least = std::max(0, v.least - n);
         float top = 0.0f;
         for (int i = 0; i < n; ++i) {
             const float s = v.line[v.pos];
