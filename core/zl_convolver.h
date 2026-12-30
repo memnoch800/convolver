@@ -66,11 +66,22 @@ public:
     };
     static Plan plan(int block, int max_len, int max_stage_block = 8192);
     // Arena bytes init() takes.
-    static std::size_t bytes_needed(int block, int max_len, int max_stage_block = 8192);
+    static std::size_t bytes_needed(int block, int max_len, int max_stage_block = 8192, bool shared_input = false);
 
     // block: power of two >= 16; max_len: longest response; fade_blocks:
     // crossfade length in blocks.
-    bool init(Arena& a, int block, int max_len, int fade_blocks, int max_stage_block = 8192);
+    bool init(Arena& a, int block, int max_len, int fade_blocks, int max_stage_block = 8192) {
+        return init_group(a, block, max_len, fade_blocks, max_stage_block, 0, 1, nullptr);
+    }
+    // Member `index` of `count` convolvers that one core runs one after
+    // another on the same blocks. Their expensive units (FFTs) are moved to
+    // different blocks, so they do not all fall into one.
+    // input: the group's member 0 when every member gets the same signal
+    // (nullptr for member 0 and for different signals). Member 0 then
+    // transforms the input for all. All members must process() every block,
+    // member 0 first, and reset_state() together.
+    bool init_group(Arena& a, int block, int max_len, int fade_blocks, int max_stage_block, int index, int count,
+                    const ZlConvolver* input);
 
     // Writer side (IrTarget).
     void set_fade(int fade_blocks, FadeShape shape) override;
@@ -121,6 +132,7 @@ private:
         float* out[3][2] = {};  // result of job j: out[j % 3][bank], L samples
         int mask[4] = {};       // banks job j computes: mask[j % 4]
         long jobs = 0;          // started (audio side)
+        int phase = 0, spread = 0;  // units run in blocks [phase, R - spread + phase) of a job
         long last_use[2] = {-1, -1};
         std::atomic<long> next{0}, limit{0}, completed{0};
     };
@@ -134,6 +146,7 @@ private:
 
     Plan plan_;
     int B_ = 0;
+    const ZlConvolver* input_ = nullptr;  // owner of the input spectra (init_group)
     PartitionedConvolver sync_;
     Async as_[kMaxAsync];
     int n_async_ = 0;

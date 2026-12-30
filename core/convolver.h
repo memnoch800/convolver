@@ -43,7 +43,12 @@ struct Spectrum {
 class PartitionedConvolver {
 public:
     // slices > 0: packed storage for accumulate_slice().
-    bool init(Arena& a, int block_size, int max_partitions, int slices = 0);
+    // input: a convolver of the same size whose input spectra this one reads
+    // instead of its own (several responses on one signal: one transform).
+    // Its push_input() then does nothing; the owner must have pushed the
+    // same block before this one accumulates.
+    bool init(Arena& a, int block_size, int max_partitions, int slices = 0,
+              const PartitionedConvolver* input = nullptr);
 
     // Impulse-response length is truncated to max_partitions * block_size.
     // Returns the number of partitions used.
@@ -58,7 +63,7 @@ public:
     int partitions(int bank) const { return np_[bank]; }
     // True when every input block bank's partitions read is silent, so the
     // output of accumulate + finish would be exactly zero (skip them).
-    bool silent(int bank) const { return zslots_ >= np_[bank]; }
+    bool silent(int bank) const { return in().zslots_ >= np_[bank]; }
 
     void push_input(const float* in);
     void clear_acc(Spectrum acc) const;
@@ -81,9 +86,9 @@ public:
     Spectrum make_acc(Arena& a) const;
 
     // Arena bytes init() takes (with alignment padding).
-    static std::size_t bytes(int block_size, int max_partitions) {
+    static std::size_t bytes(int block_size, int max_partitions, bool shared_input = false) {
         const std::size_t K = (std::size_t)block_size + 1, P = (std::size_t)max_partitions;
-        return 2 * RealFft::bytes(2 * block_size) + 13 * 64 + 6 * P * K * 4 + 3 * (std::size_t)block_size * 2 * 4 +
+        return 2 * RealFft::bytes(2 * block_size) + 13 * 64 + (shared_input ? 4 : 6) * P * K * 4 + 3 * (std::size_t)block_size * 2 * 4 +
                4 * K * 4;
     }
     int block_size() const { return B_; }
@@ -117,7 +122,9 @@ private:
     Spectrum load_spec_;                   // load_ir() scratch
     int slice_lo(int s) const { return (int)((long)s * K_ / slices_); }
     void pack_row(float* base, int row, const float* re, const float* im) const;
-    MacRing ring() const { return MacRing{fdl_re_, fdl_im_, head_, maxP_, K_}; }
+    const PartitionedConvolver* input_ = nullptr;  // owner of the input spectra, nullptr = this
+    const PartitionedConvolver& in() const { return input_ ? *input_ : *this; }
+    MacRing ring() const { return MacRing{in().fdl_re_, in().fdl_im_, in().head_, maxP_, K_}; }
 };
 
 }  // namespace kc

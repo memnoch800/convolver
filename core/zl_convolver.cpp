@@ -36,12 +36,12 @@ ZlConvolver::Plan ZlConvolver::plan(int block, int max_len, int max_stage_block)
     return p;
 }
 
-std::size_t ZlConvolver::bytes_needed(int block, int max_len, int max_stage_block) {
+std::size_t ZlConvolver::bytes_needed(int block, int max_len, int max_stage_block, bool shared_input) {
     const Plan p = plan(block, max_len, max_stage_block);
-    std::size_t n = PartitionedConvolver::bytes(block, p.sync_P < 1 ? 1 : p.sync_P);
+    std::size_t n = PartitionedConvolver::bytes(block, p.sync_P < 1 ? 1 : p.sync_P, shared_input);
     for (int k = 0; k < p.n_async; ++k) {
         const std::size_t L = (std::size_t)p.L[k], K = L + 1;
-        n += PartitionedConvolver::bytes(p.L[k], p.P[k]);
+        n += PartitionedConvolver::bytes(p.L[k], p.P[k], shared_input);
         n += 2 * L * 4 + 4 * K * 4 + 6 * L * 4 + 12 * 64;
     }
     n += (2 + 2 + 2 + 1 + 2 + 1) * (std::size_t)block * 4 + 4 * (std::size_t)(block + 1) * 4 + (kSineN + 1) * 4 +
@@ -49,11 +49,14 @@ std::size_t ZlConvolver::bytes_needed(int block, int max_len, int max_stage_bloc
     return n;
 }
 
-bool ZlConvolver::init(Arena& a, int block, int max_len, int fade_blocks, int max_stage_block) {
+bool ZlConvolver::init_group(Arena& a, int block, int max_len, int fade_blocks, int max_stage_block, int index,
+                             int count, const ZlConvolver* input) {
+    if (count < 1 || index < 0 || index >= count || (input && index == 0)) return false;
     if (block < 16 || (block & (block - 1)) != 0) return false;
     plan_ = plan(block, max_len, max_stage_block);
     B_ = block;
-    if (!sync_.init(a, B_, plan_.sync_P < 1 ? 1 : plan_.sync_P)) return false;
+    input_ = input;
+    if (!sync_.init(a, B_, plan_.sync_P < 1 ? 1 : plan_.sync_P, 0, input ? &input->sync_ : nullptr)) return false;
     n_async_ = plan_.n_async;
     for (int k = 0; k < n_async_; ++k) {
         Async& s = as_[k];
@@ -63,7 +66,11 @@ bool ZlConvolver::init(Arena& a, int block, int max_len, int fade_blocks, int ma
         s.C = s.R - 2;
         s.offset = plan_.offset[k];
         s.end = plan_.end[k];
-        if (!s.conv.init(a, s.L, plan_.P[k], s.C)) return false;
+        if (!s.conv.init(a, s.L, plan_.P[k], s.C, input ? &input->as_[k].conv : nullptr)) return false;
+        // Use at most a quarter of the job's blocks for the offsets.
+        const int places = count < s.R / 4 ? count : (s.R / 4 < 1 ? 1 : s.R / 4);
+        s.spread = places - 1;
+        s.phase = (int)((long)index * places / count);
         s.fill[0] = a.alloc<float>(s.L);
         s.fill[1] = a.alloc<float>(s.L);
         s.acc[0] = s.conv.make_acc(a);
@@ -272,6 +279,11 @@ void ZlConvolver::run_unit(Async& s, long g) {
     const long req = u == 0 ? j * s.U : (u <= s.C ? j * s.U + 1 : j * s.U + 1 + s.C);
     while (s.completed.load(std::memory_order_acquire) < req) {
     }
+    if (input_) {  // the owner's transform of this job's input comes first
+        const Async& o = input_->as_[&s - as_];
+        while (o.completed.load(std::memory_order_acquire) < j * s.U + 1) {
+        }
+    }
     const int msk = s.mask[j % 4];
     if (u == 0) {
         s.conv.push_input(s.fill[j % 2]);
@@ -392,7 +404,10 @@ void ZlConvolver::boundary() {
         if (s.jobs == 0) continue;
         const long m = s.jobs - 1;
         const long i = b - ((m + 1) * s.R - 1);
-        const long due = i + 1 < s.U ? i + 1 : s.U;
+        // Units 1 .. due by the end of this block: evenly over the job's
+        // R - spread blocks from its phase on.
+        const long w = s.R - s.spread, t = i + 1 - s.phase;
+        const long due = t <= 0 ? 0 : (t >= w ? s.U : (t * s.U + w - 1) / w);
         ensure(s, m * s.U + due);
     }
     // The current block becomes the head FIR's history.

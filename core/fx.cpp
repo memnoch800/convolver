@@ -523,13 +523,13 @@ void FxSpectral::frame(const Ctl& c, bool have_side) {
 
 // ------------------------------------------------------------------ kernel
 bool FxKernel::init(Arena& a) {
-    hist_ = a.alloc<float>(kHist);
+    hist_ = a.alloc<float>(2 * kHist);
     reset();
     return hist_ != nullptr;
 }
 
 void FxKernel::reset() {
-    if (hist_) std::memset(hist_, 0, sizeof(float) * kHist);
+    if (hist_) std::memset(hist_, 0, sizeof(float) * 2 * kHist);
     w_ = 0;
     dc_x_ = dc_y_ = 0.0f;
 }
@@ -540,24 +540,38 @@ void FxKernel::process(const FxSettings& s, float drive, int spacing, int rank, 
     rank = std::min(rank, s.kernel_rank);
     spacing = std::clamp(spacing, 1, kHist / kFxKernelN);
     const float R = 1.0f - kTwoPi * 10.0f / fs;
-    for (int i = 0; i < n; ++i) {
-        hist_[w_] = drive * x[i];
-        float y = 0.0f;
+    // Blocks of samples: each branch's FIR is a sum of shifted, scaled copies
+    // of the input (vectorises), four taps per pass, added in tap order.
+    constexpr int kMax = 32;
+    for (int done = 0; done < n;) {
+        const int m = std::min({n - done, kMax, kHist - w_});
+        for (int i = 0; i < m; ++i) hist_[w_ + i] = hist_[w_ + kHist + i] = drive * x[done + i];
+        const auto tap = [&](int k) { return hist_ + ((w_ - k * spacing) & (kHist - 1)); };
+        float y[kMax] = {};
         for (int r = 0; r < rank; ++r) {
             const float* v = s.kernel_v[r];
-            float acc = 0.0f;
-            int idx = w_;
-            for (int k = 0; k < N; ++k) {
-                acc += v[k] * hist_[idx];
-                idx = (idx - spacing) & (kHist - 1);
+            float acc[kMax] = {};
+            int k = 0;
+            for (; k + 4 <= N; k += 4) {
+                const float *h0 = tap(k), *h1 = tap(k + 1), *h2 = tap(k + 2), *h3 = tap(k + 3);
+                const float v0 = v[k], v1 = v[k + 1], v2 = v[k + 2], v3 = v[k + 3];
+                for (int i = 0; i < m; ++i) acc[i] = acc[i] + v0 * h0[i] + v1 * h1[i] + v2 * h2[i] + v3 * h3[i];
             }
-            y += s.kernel_lambda[r] * acc * acc;
+            for (; k < N; ++k) {
+                const float* h0 = tap(k);
+                for (int i = 0; i < m; ++i) acc[i] += v[k] * h0[i];
+            }
+            const float l = s.kernel_lambda[r];
+            for (int i = 0; i < m; ++i) y[i] += l * acc[i] * acc[i];
         }
-        const float o = y - dc_x_ + R * dc_y_;  // squares carry DC
-        dc_x_ = y;
-        dc_y_ = o;
-        x[i] = o * out_gain;
-        w_ = (w_ + 1) & (kHist - 1);
+        for (int i = 0; i < m; ++i) {
+            const float o = y[i] - dc_x_ + R * dc_y_;  // squares carry DC
+            dc_x_ = y[i];
+            dc_y_ = o;
+            x[done + i] = o * out_gain;
+        }
+        w_ = (w_ + m) & (kHist - 1);
+        done += m;
     }
 }
 
@@ -625,14 +639,17 @@ void fx_kernel_from_matrix(const float* K, int n, int rank, FxSettings& s, float
 // frame 4 to 5 times less CPU; its last part follows a load within 171 ms.
 constexpr int kBankStage = 4096;
 
-std::size_t FxConvBank::bytes_needed(int count, int block, int max_len) {
-    return (std::size_t)count * (ZlConvolver::bytes_needed(block, max_len, kBankStage) + 4096);
+std::size_t FxConvBank::bytes_needed(int count, int block, int max_len, bool same_input) {
+    if (count < 1) return 0;
+    return ZlConvolver::bytes_needed(block, max_len, kBankStage) + 4096 +
+           (std::size_t)(count - 1) * (ZlConvolver::bytes_needed(block, max_len, kBankStage, same_input) + 4096);
 }
 
-bool FxConvBank::init(Arena& a, int count, int block, int max_len, int fade_blocks) {
+bool FxConvBank::init(Arena& a, int count, int block, int max_len, int fade_blocks, bool same_input) {
     count_ = std::clamp(count, 0, kFxFrames);
     for (int k = 0; k < count_; ++k) {
-        if (!cv_[k].init(a, block, max_len, fade_blocks, kBankStage)) return false;
+        if (!cv_[k].init_group(a, block, max_len, fade_blocks, kBankStage, k, count_,
+                               same_input && k > 0 ? &cv_[0] : nullptr)) return false;
         len_[k].store(0, std::memory_order_relaxed);
     }
     return true;
@@ -649,6 +666,12 @@ bool FxConvBank::try_load(int k, const float* h, int n) {
     if (!cv_[k].try_load(h, n)) return false;
     len_[k].store(n, std::memory_order_release);
     return true;
+}
+
+int FxConvBank::help(int max_units) {
+    int n = 0;
+    for (int k = 0; k < count_ && n < max_units; ++k) n += cv_[k].help(max_units - n);
+    return n;
 }
 
 void FxConvBank::reset_state() {
@@ -669,8 +692,8 @@ std::size_t FxRack::bytes_needed(const Config& c) {
     std::size_t b = 0;
     b += 2 * (sizeof(float) * (std::size_t)pow2_at_least((int)(c.max_motion_s * c.fs) + 16) + 128);
     b += 2 * FxSpectral::bytes_needed();
-    b += sizeof(float) * 8192 + 128;
-    b += FxConvBank::bytes_needed(kFxFrames, c.block, c.max_frame);
+    b += sizeof(float) * 2 * 8192 + 128;
+    b += FxConvBank::bytes_needed(kFxFrames, c.block, c.max_frame, true);
     b += FxConvBank::bytes_needed(kFxHarmonics, c.block, c.max_frame);
     b += kFxSlots * (sizeof(float) * (std::size_t)pow2_at_least(kDryMax) + 128);
     b += sizeof(float) * (std::size_t)pow2_at_least((int)(c.max_feedback_s * c.fs) + 2 * kFxSub) + 128;
@@ -688,7 +711,7 @@ bool FxRack::init(Arena& a, const Config& c, MainFn main, void* ctx) {
         if (!s.init(a)) return false;
     if (!kernel_.init(a)) return false;
     const int fade = std::max(1, (int)std::lround(0.015f * c.fs / (float)c.block));
-    if (!morph_.init(a, kFxFrames, c.block, c.max_frame, fade)) return false;
+    if (!morph_.init(a, kFxFrames, c.block, c.max_frame, fade, true)) return false;
     if (!harm_.init(a, kFxHarmonics, c.block, c.max_frame, fade)) return false;
     dry_size_ = pow2_at_least(kDryMax);
     for (auto& d : dry_) d = a.alloc<float>((std::size_t)dry_size_);
@@ -911,8 +934,7 @@ void FxRack::run_stage(int i, float* buf, const float* side, int n, int offset) 
             if (first)
                 for (int k = 0; k < kFxFrames; ++k) morph_w_[k] = w1[k];
             std::memset(macc_, 0, sizeof(float) * (std::size_t)n);
-            for (int j = 0; j < nl; ++j) {
-                const int k = loaded[j];
+            for (int k = 0; k < kFxFrames; ++k) {  // all: they share the input's transform
                 morph_.conv(k).process(buf, mtmp_, n);
                 const float wa = morph_w_[k], wb = w1[k];
                 if (wa == 0.0f && wb == 0.0f) continue;
