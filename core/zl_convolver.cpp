@@ -63,7 +63,7 @@ bool ZlConvolver::init(Arena& a, int block, int max_len, int fade_blocks, int ma
         s.C = s.R - 2;
         s.offset = plan_.offset[k];
         s.end = plan_.end[k];
-        if (!s.conv.init(a, s.L, plan_.P[k])) return false;
+        if (!s.conv.init(a, s.L, plan_.P[k], s.C)) return false;
         s.fill[0] = a.alloc<float>(s.L);
         s.fill[1] = a.alloc<float>(s.L);
         s.acc[0] = s.conv.make_acc(a);
@@ -276,11 +276,9 @@ void ZlConvolver::run_unit(Async& s, long g) {
     if (u == 0) {
         s.conv.push_input(s.fill[j % 2]);
     } else if (u <= s.C) {
-        const int K = s.L + 1, c = u - 1;
-        const int k0 = (int)((long)c * K / s.C), k1 = (int)((long)(c + 1) * K / s.C);
         for (int b = 0; b < 2; ++b)
             if ((msk >> b & 1) && s.conv.partitions(b) > 0 && !s.conv.silent(b))
-                s.conv.accumulate_bins(b, k0, k1, s.acc[b]);
+                s.conv.accumulate_slice(b, u - 1, s.acc[b]);
     } else {
         for (int b = 0; b < 2; ++b) {
             if (!(msk >> b & 1)) continue;

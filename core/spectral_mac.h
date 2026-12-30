@@ -4,7 +4,8 @@
 //
 // Two implementations, chosen once at run time: portable C++ (the compiler
 // vectorises it for the build's baseline, SSE2 / NEON), and on x86-64 an
-// AVX2 + FMA one, used only when the CPU and OS support it. One binary
+// AVX2 + FMA one, used only when the CPU and OS support it; on AArch64 a
+// NEON one. One binary
 // runs everywhere; no special compiler flags are needed.
 #pragma once
 
@@ -27,6 +28,11 @@ struct MacKernels {
     void (*mac2)(const MacRing& x, int p0, int p1, int k0, int k1,
                  const float* hr0, const float* hi0, float* ar0, float* ai0,
                  const float* hr1, const float* hi1, float* ar1, float* ai1);
+    // Packed spectra: rows of W real then W imaginary bins, one row per
+    // partition, stored one after another. acc[k] += sum of rows x[i] * h[i]
+    // for i in [0, rows), k in [0, W). Both inputs are read front to back,
+    // so the memory system can stream them.
+    void (*macp)(const float* x, const float* h, int rows, int W, float* ar, float* ai);
     const char* name;
 };
 

@@ -4,7 +4,7 @@
 
 namespace kc {
 
-bool PartitionedConvolver::init(Arena& a, int block_size, int max_partitions) {
+bool PartitionedConvolver::init(Arena& a, int block_size, int max_partitions, int slices) {
     if (block_size < 2 || (block_size & (block_size - 1)) != 0 || max_partitions < 1)
         return false;
     B_ = block_size;
@@ -15,11 +15,19 @@ bool PartitionedConvolver::init(Arena& a, int block_size, int max_partitions) {
     if (!fft_.init(a, N_)) return false;
     if (!fft_load_.init(a, N_)) return false;
     in_ = a.alloc<float>(N_);
-    fdl_re_ = a.alloc<float>((std::size_t)maxP_ * K_);
-    fdl_im_ = a.alloc<float>((std::size_t)maxP_ * K_);
-    for (int b = 0; b < 2; ++b) {
-        h_re_[b] = a.alloc<float>((std::size_t)maxP_ * K_);
-        h_im_[b] = a.alloc<float>((std::size_t)maxP_ * K_);
+    slices_ = slices > K_ ? K_ : (slices < 0 ? 0 : slices);
+    const std::size_t PK = (std::size_t)maxP_ * K_;
+    if (slices_ > 0) {
+        xp_ = a.alloc<float>(2 * PK);
+        for (auto& h : hp_) h = a.alloc<float>(2 * PK);
+        load_spec_ = make_acc(a);
+    } else {
+        fdl_re_ = a.alloc<float>(PK);
+        fdl_im_ = a.alloc<float>(PK);
+        for (int b = 0; b < 2; ++b) {
+            h_re_[b] = a.alloc<float>(PK);
+            h_im_[b] = a.alloc<float>(PK);
+        }
     }
     time_ = a.alloc<float>(N_);
     time_load_ = a.alloc<float>(N_);
@@ -37,6 +45,15 @@ Spectrum PartitionedConvolver::make_acc(Arena& a) const {
     return s;
 }
 
+void PartitionedConvolver::pack_row(float* base, int row, const float* re, const float* im) const {
+    for (int s = 0; s < slices_; ++s) {
+        const int k0 = slice_lo(s), W = slice_lo(s + 1) - k0;
+        float* d = base + (std::size_t)2 * k0 * maxP_ + (std::size_t)2 * W * row;
+        std::memcpy(d, re + k0, sizeof(float) * (std::size_t)W);
+        std::memcpy(d + W, im + k0, sizeof(float) * (std::size_t)W);
+    }
+}
+
 int PartitionedConvolver::load_ir(int bank, const float* h, int length) {
     int maxLen = maxP_ * B_;
     if (length > maxLen) length = maxLen;
@@ -49,6 +66,11 @@ int PartitionedConvolver::load_ir(int bank, const float* h, int length) {
         int n = length - start;
         if (n > B_) n = B_;
         for (int i = 0; i < n; ++i) time_load_[i] = h[start + i];
+        if (slices_ > 0) {
+            fft_load_.forward(time_load_, load_spec_.re, load_spec_.im);
+            pack_row(hp_[bank], p, load_spec_.re, load_spec_.im);
+            continue;
+        }
         fft_load_.forward(time_load_, h_re_[bank] + (std::size_t)p * K_, h_im_[bank] + (std::size_t)p * K_);
     }
     np_[bank] = P;
@@ -56,7 +78,7 @@ int PartitionedConvolver::load_ir(int bank, const float* h, int length) {
 }
 
 void PartitionedConvolver::load_partition(int bank, int p, const float* x, int n) {
-    if (p < 0 || p >= maxP_) return;
+    if (slices_ > 0 || p < 0 || p >= maxP_) return;
     if (n > B_) n = B_;
     for (int i = 0; i < N_; ++i) time_load_[i] = 0.0f;
     for (int i = 0; i < n; ++i) time_load_[i] = x[i];
@@ -64,7 +86,7 @@ void PartitionedConvolver::load_partition(int bank, int p, const float* x, int n
 }
 
 void PartitionedConvolver::copy_partitions(int dst_bank, int dst_p, int src_bank, int src_p, int count) {
-    if (count <= 0) return;
+    if (slices_ > 0 || count <= 0) return;
     const std::size_t n = (std::size_t)count * K_ * sizeof(float);
     std::memcpy(h_re_[dst_bank] + (std::size_t)dst_p * K_, h_re_[src_bank] + (std::size_t)src_p * K_, n);
     std::memcpy(h_im_[dst_bank] + (std::size_t)dst_p * K_, h_im_[src_bank] + (std::size_t)src_p * K_, n);
@@ -83,6 +105,18 @@ void PartitionedConvolver::push_input(const float* in) {
     for (int i = 0; i < B_; ++i) {
         in_[B_ + i] = in[i];
         any = any || in[i] != 0.0f;
+    }
+    if (slices_ > 0) {
+        head_ = head_ > 0 ? head_ - 1 : maxP_ - 1;
+        if (any) {
+            fft_.forward(in_, acc_.re, acc_.im);
+            zslots_ = 0;
+        } else {
+            clear_acc(acc_);
+            if (zslots_ < maxP_) ++zslots_;
+        }
+        pack_row(xp_, head_, acc_.re, acc_.im);
+        return;
     }
     head_ = (head_ + 1) % maxP_;
     float* xr = fdl_re_ + (std::size_t)head_ * K_;
@@ -126,12 +160,21 @@ void PartitionedConvolver::accumulate_both(Spectrum acc0, Spectrum acc1) const {
     }
 }
 
-void PartitionedConvolver::accumulate_bins(int bank, int k0, int k1, Spectrum acc) const {
-    for (int k = k0; k < k1; ++k) {
-        acc.re[k] = 0.0f;
-        acc.im[k] = 0.0f;
+void PartitionedConvolver::accumulate_slice(int bank, int s, Spectrum acc) const {
+    const int k0 = slice_lo(s), W = slice_lo(s + 1) - k0;
+    float *ar = acc.re + k0, *ai = acc.im + k0;
+    for (int k = 0; k < W; ++k) ar[k] = ai[k] = 0.0f;
+    const std::size_t row = (std::size_t)2 * W, base = (std::size_t)2 * k0 * maxP_;
+    // Partitions [zslots, np), in two runs where the ring wraps.
+    int p = zslots_;
+    const int end = np_[bank];
+    while (p < end) {
+        int slot = head_ + p;
+        if (slot >= maxP_) slot -= maxP_;
+        const int run = end - p < maxP_ - slot ? end - p : maxP_ - slot;
+        mk_->macp(xp_ + base + row * slot, hp_[bank] + base + row * p, run, W, ar, ai);
+        p += run;
     }
-    if (zslots_ < np_[bank]) mk_->mac1(ring(), zslots_, np_[bank], k0, k1, h_re_[bank], h_im_[bank], acc.re, acc.im);
 }
 
 // Overlap-save: the last B samples of the 2B circular result are valid.
@@ -153,9 +196,11 @@ void PartitionedConvolver::process(int bank, const float* in, float* out) {
 
 void PartitionedConvolver::reset_state() {
     for (int i = 0; i < N_; ++i) in_[i] = 0.0f;
-    for (std::size_t i = 0; i < (std::size_t)maxP_ * K_; ++i) {
-        fdl_re_[i] = 0.0f;
-        fdl_im_[i] = 0.0f;
+    const std::size_t PK = (std::size_t)maxP_ * K_;
+    if (slices_ > 0) {
+        for (std::size_t i = 0; i < 2 * PK; ++i) xp_[i] = 0.0f;
+    } else {
+        for (std::size_t i = 0; i < PK; ++i) fdl_re_[i] = fdl_im_[i] = 0.0f;
     }
     zslots_ = maxP_;
 }

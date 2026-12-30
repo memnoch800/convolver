@@ -13,9 +13,15 @@
 //                                       each core with its own accumulator
 //   finish(acc, out)                    sum accumulators first, then one core
 //
-// accumulate_bins(bank, k0, k1, acc) is the other way to split: every
-// partition, but only bins [k0, k1). Cores given disjoint bin ranges can
-// share one accumulator (ZlConvolver uses this).
+// accumulate_slice(bank, s, acc) is the other way to split: every partition,
+// but only the bins of slice s. Cores given different slices can share one
+// accumulator (ZlConvolver uses this for its long partitions). It needs
+// init(..., slices): the spectra are then stored packed, slice by slice and
+// partition after partition inside a slice, because a slice would otherwise
+// read a few hundred bytes from each of thousands of distant rows. That
+// waits for memory most of the time on small cores (4 times slower on a
+// Cortex-A53). A packed convolver has no accumulate(), accumulate_both(),
+// load_partition() or copy_partitions().
 //
 // process() does all three for the single-threaded case.
 //
@@ -36,7 +42,8 @@ struct Spectrum {
 
 class PartitionedConvolver {
 public:
-    bool init(Arena& a, int block_size, int max_partitions);
+    // slices > 0: packed storage for accumulate_slice().
+    bool init(Arena& a, int block_size, int max_partitions, int slices = 0);
 
     // Impulse-response length is truncated to max_partitions * block_size.
     // Returns the number of partitions used.
@@ -62,8 +69,9 @@ public:
     void accumulate_both(Spectrum acc0, Spectrum acc1) const;
     // Kernels: the fastest this CPU supports (default) or the portable ones.
     void use_portable_kernels(bool on) { mk_ = on ? &mac_kernels_portable() : &mac_kernels(); }
-    // acc[k0..k1) = sum over all partitions (overwrites those bins).
-    void accumulate_bins(int bank, int k0, int k1, Spectrum acc) const;
+    // Packed storage only: acc[bins of slice s] = sum over all partitions
+    // (overwrites those bins).
+    void accumulate_slice(int bank, int s, Spectrum acc) const;
     void finish(Spectrum acc, float* out);  // writes block_size samples
 
     void process(int bank, const float* in, float* out);
@@ -75,8 +83,8 @@ public:
     // Arena bytes init() takes (with alignment padding).
     static std::size_t bytes(int block_size, int max_partitions) {
         const std::size_t K = (std::size_t)block_size + 1, P = (std::size_t)max_partitions;
-        return 2 * RealFft::bytes(2 * block_size) + 11 * 64 + 6 * P * K * 4 + 3 * (std::size_t)block_size * 2 * 4 +
-               2 * K * 4;
+        return 2 * RealFft::bytes(2 * block_size) + 13 * 64 + 6 * P * K * 4 + 3 * (std::size_t)block_size * 2 * 4 +
+               4 * K * 4;
     }
     int block_size() const { return B_; }
     int bins() const { return K_; }
@@ -99,6 +107,16 @@ private:
     float* time_load_ = nullptr;  // 2B scratch (load_ir)
     Spectrum acc_;             // for process()
     const MacKernels* mk_ = nullptr;
+    // Packed storage: slice s holds bins [slice_lo(s), slice_lo(s + 1)), W of
+    // them; its rows (W real, W imaginary) start at 2 * slice_lo(s) * maxP.
+    // The input ring runs backwards, so partition p is at slot head + p and
+    // both operands are read in ascending order.
+    int slices_ = 0;
+    float* xp_ = nullptr;                  // 2 * maxP * K
+    float* hp_[2] = {nullptr, nullptr};    // 2 * maxP * K per bank
+    Spectrum load_spec_;                   // load_ir() scratch
+    int slice_lo(int s) const { return (int)((long)s * K_ / slices_); }
+    void pack_row(float* base, int row, const float* re, const float* im) const;
     MacRing ring() const { return MacRing{fdl_re_, fdl_im_, head_, maxP_, K_}; }
 };
 

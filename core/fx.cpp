@@ -621,14 +621,18 @@ void fx_kernel_from_matrix(const float* K, int n, int rank, FxSettings& s, float
 }
 
 // ------------------------------------------------------------------ conv bank
+// Largest partition of the frame banks: 4096 instead of 512 costs a 2 s
+// frame 4 to 5 times less CPU; its last part follows a load within 171 ms.
+constexpr int kBankStage = 4096;
+
 std::size_t FxConvBank::bytes_needed(int count, int block, int max_len) {
-    return (std::size_t)count * (ZlConvolver::bytes_needed(block, max_len, 512) + 4096);
+    return (std::size_t)count * (ZlConvolver::bytes_needed(block, max_len, kBankStage) + 4096);
 }
 
 bool FxConvBank::init(Arena& a, int count, int block, int max_len, int fade_blocks) {
     count_ = std::clamp(count, 0, kFxFrames);
     for (int k = 0; k < count_; ++k) {
-        if (!cv_[k].init(a, block, max_len, fade_blocks, 512)) return false;
+        if (!cv_[k].init(a, block, max_len, fade_blocks, kBankStage)) return false;
         len_[k].store(0, std::memory_order_relaxed);
     }
     return true;
