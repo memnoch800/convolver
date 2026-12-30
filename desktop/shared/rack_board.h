@@ -21,7 +21,7 @@ public:
     std::function<float(int mod_source)> meter;                  // present value of a source, may be empty
     std::function<std::string()> reverb_name;                    // what the Reverb block plays
 
-    bool advanced = false;  // offer every stage type and show the technical names
+    bool advanced = true;  // offer every stage type and show the technical names
 
     // Draws the board into the space left in the current window, at most height high (0 = all).
     void draw(FxState& f, std::string& message, float height = 0.0f);

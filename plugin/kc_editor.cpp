@@ -285,13 +285,11 @@ void KspaceEditor::draw() {
             ImGui::SameLine();
         };
         const auto pct = [](float x) { return (double)x / 100.0; };
-        if (!painter.show_front) {  // the front page has a Mix knob instead
         host_knob(kDry, "Dry", 100.0f * (float)plugin_->param_plain(kDry), 0.0f, 100.0f, "%.0f%%", 0.0f, pct,
                   "Your original, unprocessed sound mixed in. 0% = effect only (the usual choice on a send / "
                   "aux track); raise it on an insert to blend, like a reverb's mix knob.");
         host_knob(kWet, "Effect", 100.0f * (float)plugin_->param_plain(kWet), 0.0f, 200.0f, "%.0f%%", 100.0f, pct,
                   "Level of the effect. 100% is normal, up to 200% for extra level.");
-        }
         const float out = (float)plugin_->param_plain(kOut);
         const float out_db = out > 0.001f ? 20.0f * std::log10(out) : -60.0f;
         host_knob(kOut, "Output", std::max(-60.0f, out_db), -60.0f, 6.0f, out_db <= -59.9f ? "off" : "%.1f dB",

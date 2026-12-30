@@ -313,6 +313,16 @@ int main(){
       ProcessData pd; pd.numSamples=512; pd.numInputs=1; pd.inputs=&ib; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32; p->process(pd); for(float v:o1) pk=std::fmax(pk,std::fabs(v)); } return pk; };
     peak_of(1200); const float quiet=peak_of(20); p->test_sound().play(1); const float on=peak_of(100); p->set_editor_open(true); p->set_editor_open(false); peak_of(1200); const float after=peak_of(20);
     printf("test sound: silence %.1e, guitar %.3f, after closing the window %.1e\n",quiet,on,after); test_ok=quiet<1e-4f&&on>0.05f&&after<1e-4f&&p->test_sound().playing()==0; }
+  // A MIDI key sent by the host is heard through the effect, only while the keyboard is on, and stops.
+  bool key_ok=false;
+  { std::vector<float> zi(512,0.0f), o1(512), o2(512); Events ev; auto peak_of=[&](int blocks){ float pk=0; for(int k=0;k<blocks;k++){
+      float* in[2]={zi.data(),zi.data()}; float* out[2]={o1.data(),o2.data()}; AudioBusBuffers ib{}; ib.numChannels=2; ib.channelBuffers32=in; AudioBusBuffers ob{}; ob.numChannels=2; ob.channelBuffers32=out;
+      ProcessData pd; pd.numSamples=512; pd.numInputs=1; pd.inputs=&ib; pd.numOutputs=1; pd.outputs=&ob; pd.symbolicSampleSize=kSample32; pd.inputEvents=&ev; p->process(pd); ev.ev.clear(); for(float v:o1) pk=std::fmax(pk,std::fabs(v)); } return pk; };
+    auto key=[&](bool on){ Event e{}; e.type=on?Event::kNoteOnEvent:Event::kNoteOffEvent; if(on){ e.noteOn.pitch=60; e.noteOn.velocity=0.8f; } else e.noteOff.pitch=60; ev.ev.push_back(e); };
+    auto& m=p->painter().model(); m.midi=kcui::default_midi_map(); m.prm.midi_on=false; p->painter().service(48000.0f);
+    key(true); const float off=peak_of(40); key(false); peak_of(2);
+    m.prm.midi_on=true; p->painter().service(48000.0f); key(true); const float on=peak_of(40); key(false); peak_of(1200); const float after=peak_of(20); m.prm.midi_on=false;
+    printf("MIDI key: keyboard off %.1e, on %.3f, after key up %.1e\n",off,on,after); key_ok=off<1e-4f&&on>0.01f&&after<1e-4f; }
   // The frame-change setting: one restart per change, the new rack uses it, and a saved state brings it back.
   bool fast_ok=false;
   { Handler h; h.c=p; p->setComponentHandler(&h);
@@ -328,5 +338,5 @@ int main(){
     fast_ok=f0&&!f1&&r1==1&&f2&&r2==2&&!f3; }
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
   printf("flags: conv %d silence %d state %d tempo %d live %d instant %d midi %d file %d rack %d fast %d test %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)inst_ok, (int)ks_ok, (int)file_ok, (int)rack_ok, (int)fast_ok, (int)test_ok);
-  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok && file_ok && rack_ok && fast_ok && test_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
+  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok && file_ok && rack_ok && fast_ok && test_ok && key_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
 }

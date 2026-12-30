@@ -42,6 +42,7 @@ struct Rig {
             for (ImTextureData* t : *ImGui::GetDrawData()->Textures)
                 if (t->Status == ImTextureStatus_WantCreate || t->Status == ImTextureStatus_WantUpdates) { t->SetTexID((ImTextureID)1); t->SetStatus(ImTextureStatus_OK); }
                 else if (t->Status == ImTextureStatus_WantDestroy) { t->SetTexID(ImTextureID_Invalid); t->SetStatus(ImTextureStatus_Destroyed); }
+            { int c = 0; for (auto& i : items) if (i.label.empty()) i.label = "##blank" + std::to_string(c++); }  // combos have no label here
             last = items;
         }
     }

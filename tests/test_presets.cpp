@@ -174,6 +174,7 @@ static void pasted() {
     load_factory_preset(old, 1);
     old.prm.decay_s = 1.75f;
     old.fx.s.macro[1] = 0.5f;
+    old.midi = midi_preset(0);  // the default of that version; the text carries it
     for (int v = 0; v < 2; ++v) {
         const std::string& t = v ? o : n;
         const CanvasModel& want = v ? old : a;

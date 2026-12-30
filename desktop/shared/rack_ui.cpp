@@ -51,6 +51,22 @@ const char* type_help(int t) {
     }
 }
 
+// The engineering name of a pedal, for docs/EFFECTS.md and the curious.
+const char* tech_name(int t) {
+    switch (t) {
+        case kc::kFxResponse: return "zero-latency convolution";
+        case kc::kFxShaper: return "waveshaper with anti-aliasing";
+        case kc::kFxMotion: return "modulated delay lines";
+        case kc::kFxFilter: return "state-variable filter";
+        case kc::kFxSpectral: return "short-time Fourier (phase vocoder)";
+        case kc::kFxMorph: return "time-varying convolution";
+        case kc::kFxHarmonic: return "Chebyshev-Hammerstein model";
+        case kc::kFxKernel: return "second-order Volterra kernel";
+        case kc::kFxEcho: return "delay line with a filtered feedback path";
+        default: return "";
+    }
+}
+
 const char* param_help(int t, int k) {
     if (k < 0) return "How much of this pedal you hear: 0 % = none of it, 100 % = only it.";
     switch (t) {
@@ -215,9 +231,9 @@ void Painter::draw_rack_window() {
             "everything up (plug-in delay compensation), but for live playing keep spectral stages small "
             "or out. Every other stage adds none.");
         ImGui::SameLine(0.0f, 24.0f);
-        ImGui::Checkbox("All tools", &board_.advanced);
-        tip("Show every pedal type and the detailed pages: the modulation list, morph sounds, copying a pedal, the "
-            "grit shape and scanner glitches.");
+        bool basic = !board_.advanced;
+        if (ImGui::Checkbox("Basics only", &basic)) board_.advanced = !basic;
+        tip("Leaves out the pages and pedals that a simple board does not need. Nothing is switched off.");
 
     }
     // One undo step per click or drag that changes the board.
@@ -360,6 +376,7 @@ void Painter::draw_rack_stage(int i) {
     std::snprintf(title, sizeof title, "%s", kc::fx_type_name(sl.type));
     section(title);
     hint(type_help(sl.type));
+    ImGui::TextDisabled("Under the hood: %s", tech_name(sl.type));
     draw_rack_params(sl, i);
     const int k = ordinal(s, i);
     switch (sl.type) {

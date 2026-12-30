@@ -1,6 +1,7 @@
 // K-space convolver, standalone app: the shared painter plus an audio panel
 // driving the miniaudio engine.
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <memory>
 #include <mutex>
@@ -129,7 +130,9 @@ int main() {
     std::string midi_msg;
     auto open_midi = [&](int idx) {
         midi.close();
+        eng.key_synth().all_off(1);  // a key held while the cable is pulled
         midi_idx = idx;
+        midi_msg.clear();
         if (idx < 0) return;
         if (!midi.open(idx, [&](const kcui::MidiMsg& msg) {
                 // Stamp with the live ring position on arrival, so a grab
@@ -137,6 +140,7 @@ int main() {
                 kcui::MidiMsg m = msg;
                 m.stamped = true;
                 m.live_pos = eng.live_ir().position();
+                painter.play_midi(m, eng.key_synth(), 0);
                 painter.midi_queue().push(m);
             })) {
             midi_msg = midi.error();
@@ -146,8 +150,8 @@ int main() {
         }
     };
     // Open a MIDI input automatically: a known instrument (KeyStep) first,
-    // otherwise the first device. The Audio panel switches it.
-    {
+    // otherwise the first device. The sound panel switches it.
+    auto auto_midi = [&] {
         int pick = midi_devs.empty() ? -1 : 0;
         for (int i = 0; i < (int)midi_devs.size(); ++i)
             if (midi_devs[i].find("KeyStep") != std::string::npos) {
@@ -155,7 +159,27 @@ int main() {
                 break;
             }
         if (pick >= 0) open_midi(pick);
-    }
+    };
+    auto_midi();
+    painter.model().prm.midi_on = true;  // the app: keys sound as soon as a keyboard is there
+    // Keyboards plugged in or pulled out later are noticed by themselves.
+    auto midi_seen = std::chrono::steady_clock::now();
+    auto watch_midi = [&] {
+        const auto t = std::chrono::steady_clock::now();
+        if (t - midi_seen < std::chrono::seconds(1)) return;
+        midi_seen = t;
+        std::vector<std::string> now = MidiIn::devices();
+        if (now == midi_devs) return;
+        const std::string had = midi_idx >= 0 && midi_idx < (int)midi_devs.size() ? midi_devs[midi_idx] : std::string();
+        midi_devs = std::move(now);
+        const auto it = std::find(midi_devs.begin(), midi_devs.end(), had);
+        if (!had.empty() && it != midi_devs.end()) {
+            open_midi((int)(it - midi_devs.begin()));  // numbers may have moved
+        } else {
+            open_midi(-1);
+            auto_midi();
+        }
+    };
 
     char file_in[512] = "";
     const int block_sizes[] = {64, 128, 256, 512};
@@ -195,11 +219,20 @@ int main() {
             restart_audio();
             if (!eng.running()) painter.show_audio_window = true;
         };
+        h.keyboard.devices = [&] { return midi_devs; };
+        h.keyboard.device = [&] { return midi_idx; };
+        h.keyboard.set_device = open_midi;
+        h.midi_problem = [&] { return midi_idx < 0 ? midi_msg : std::string(); };
+        h.synth = [&] {
+            if (!eng.running()) restart_audio();
+            return &eng.key_synth();
+        };
         painter.set_home(std::move(h));
     }
 
     while (!glfwWindowShouldClose(win)) {
         glfwPollEvents();
+        watch_midi();
         // Text fields keep Ctrl+Z / Ctrl+Y for their own editing.
         if (!ImGui::GetIO().WantTextInput)
             for (int k : g_undo_keys) {
@@ -361,7 +394,7 @@ int main() {
             };
             ImGui::SameLine(0.0f, 22.0f);
             level("Input", eng.in_gain, -40.0f, 18.0f, 0.0f, "How loud your instrument goes in.");
-            if (!painter.show_front) {  // the front page has a Mix knob instead
+            {
                 KnobOpt o;
                 o.width = 80.0f;
                 float d = 100.0f * eng.dry.load(), w = 100.0f * eng.wet.load();

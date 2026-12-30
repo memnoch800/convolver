@@ -51,7 +51,7 @@ add_library(kc_core STATIC
   core/fft.cpp
   core/convolver.cpp
   core/spectral_mac.cpp
-  core/test_sound.cpp
+  core/test_sound.cpp core/key_synth.cpp
   core/ir_switcher.cpp
   core/zl_convolver.cpp
   core/zl_dual.cpp
@@ -80,6 +80,8 @@ if(KC_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   add_executable(test_model tests/test_model.cpp)
   target_link_libraries(test_model PRIVATE kc_model)
   add_executable(test_presets tests/test_presets.cpp)
+  add_executable(test_key_synth tests/test_key_synth.cpp)
+  target_link_libraries(test_key_synth PRIVATE kc_core Threads::Threads)
   add_executable(test_echo tests/test_echo.cpp)
   target_link_libraries(test_echo PRIVATE kc_core Threads::Threads)
   add_executable(test_front_model tests/test_front_model.cpp)
@@ -104,7 +106,7 @@ if(KC_BUILD_DESKTOP)
 
   # Painting UI + impulse-response worker, shared by the app and the plugin.
   add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/shared/rack_ui.cpp desktop/shared/preset_browser.cpp
-    desktop/shared/rack_board.cpp desktop/shared/front_page.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp)
+    desktop/shared/rack_board.cpp desktop/shared/sound_panel.cpp desktop/shared/keyboard_panel.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp)
   if(APPLE)
     target_sources(kc_painter PRIVATE desktop/shared/audio_clip_mac.mm)
     set_source_files_properties(desktop/shared/audio_clip_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -128,7 +130,8 @@ if(KC_BUILD_DESKTOP AND KC_BUILD_TESTS)
   target_compile_definitions(imgui_test PUBLIC IMGUI_ENABLE_TEST_ENGINE IMGUI_DISABLE_DEMO_WINDOWS
     IMGUI_DISABLE_DEBUG_TOOLS)
   target_include_directories(imgui_test PUBLIC ${IMGUI} desktop/shared)
-  foreach(t "test_preset_window;preset_browser" "test_rack_board;rack_board" "test_front_page;front_page")
+  foreach(t "test_preset_window;preset_browser" "test_rack_board;rack_board" "test_sound_panel;sound_panel"
+      "test_keyboard_panel;keyboard_panel")
     list(GET t 0 name)
     list(GET t 1 part)
     add_executable(${name} tests/${name}.cpp desktop/shared/${part}.cpp)

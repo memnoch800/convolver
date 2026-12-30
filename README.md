@@ -107,16 +107,18 @@ The ready-built Windows binaries are in the repository under
    k-space is conjugate-symmetric. For batch conversion:
    `python tools/image_to_cfl.py [--crop] [--spectrogram] a.png b.jpg ...`.
 
-### Home page and pedalboard
+### The sound panel and the pedalboard
 
-The program opens on **Home**: the name of the sound, its shape over time,
-four knobs (Mix, Length, Pre-delay, Tone), a built-in guitar chord and drum
-hit to try it with, and A / B to compare two versions. *Length* is the time
+Everything is on one screen: the canvas (or the file, or the live sound) on
+the left, and on the right **The sound**: its name, four knobs (Mix, Length,
+Pre-delay, Tone), a built-in guitar chord and drum hit to try it with, A / B
+to compare two versions, and the path from input to output. Below it are the
+MIDI keyboard and the settings of the canvas. *Guides* writes on the canvas
+where the sound starts and ends. *Length* is the time
 to fall by 60 dB (it sets *Decay*, which is the 1/e time: Length = 6.9 x
 Decay); *Tone* tilts the response up to 9 dB either way around 900 Hz. New
 instances start with dry 100 % and effect 70 % (Mix 35 %); on a send track
-turn Mix to 100 %. **Edit sound** leads to the canvas, file and sidechain
-pages described below.
+turn Mix to 100 %.
 
 **Effects** is a pedalboard: pedals in a row (drag to reorder, + to add,
 the lamp switches them off), a feedback cable from *Loop out* to *Loop in*,
@@ -134,7 +136,7 @@ musical names now:
 | Grit | Kernel |
 | Echo | new: a delay with repeats, by time or note length |
 
-*All tools* shows every pedal type and the detailed pages (modulation list,
+*Basics only* hides the less common pedals and the detailed pages (modulation list,
 Morph sounds = frames, Copy a pedal = capture, Grit shape = kernel,
 Glitches = MRI artefacts).
 
@@ -195,8 +197,19 @@ rack and the MIDI mapping.
 ### MIDI control (any instrument)
 
 Any MIDI keyboard, pad controller or knob box can drive the convolver.
-Open *MIDI control* in the right panel, tick *MIDI control on* and press
-*Mapping window...*. The window has three parts:
+The **MIDI keyboard** section on the right shows which keyboard is connected,
+lights the keys that arrive, and has keys to click without a keyboard. The
+list next to the on / off button chooses what the keys do:
+
+- *Play notes through the effect* (the default): each key plays a built-in
+  plucked string through the canvas and the pedals; sustain holds it.
+- *Paint notes on the canvas*: one mark per key. On a full background such as
+  Concert hall a mark is about 40 dB below the rest: switch on *Paint only* to hear it.
+- *Tune the canvas to the key* and *Freeze the live sound* change how other
+  sound is treated and make none themselves.
+
+In the app the keyboard is on from the start; in the plug-in it is off until
+you switch it on. *Knobs and mapping...* opens a window with three parts:
 
 - **Presets and sharing.** Load a mapping preset, rename it, and *Copy as
   text* / *Paste* a mapping as one `KSM1:` line (a few hundred characters)
@@ -275,8 +288,11 @@ KeyStep 37 mode open with the matching KeyStep preset, learned knobs kept.
   mapped with `IMidiMapping`; notes arrive as events. Start / Stop /
   Record follow the host's transport (transport buttons usually drive the
   host). MIDI is applied while the window is closed too.
-- App: choose *MIDI input* in the Audio panel (Windows; a KeyStep, else the
-  first device, is opened automatically). Start / Stop are MIDI Start /
+- App (Windows): a KeyStep, else the first device, is opened automatically,
+  also when it is plugged in later; the list in the MIDI keyboard section
+  changes it. Windows gives a MIDI input to one program at a time, so close
+  other programs that use it. `midi_check.exe` lists the inputs and prints what
+  arrives. Start / Stop are MIDI Start /
   Stop; Record (MMC) is not read by the app.
 
 ### Live impulse response (sidechain)

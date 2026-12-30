@@ -77,6 +77,9 @@ const MidiActionInfo& midi_action_info(int a) {
         {"Rack", "Feedback loop on / off", kKindTrigger, 0, 1, false, "", "Toggles the rack's feedback loop."},
         {"Rack", "Feedback amount", kKindValue, 0, 1.1f, false, "",
          "Gain around the rack's feedback loop. Above 1 it rings on its own, held back by its drive."},
+        {"Keys", "Keys: play notes through the effect", kKindKeys, 0, 0, false, "transpose",
+         "Each key plays a plucked string that goes through the canvas and the pedals like your own sound. The "
+         "sustain pedal holds the notes."},
     };
     return t[a >= 0 && a < kActCount ? a : 0];
 }
@@ -194,6 +197,7 @@ static const char* kPresetNames[] = {
     "Keyboard: play the canvas as a synth",
     "Empty",
     "Effects rack: macros and feedback (CC 20-24)",
+    "Keyboard: play notes through the effect",
 };
 static const char* kPresetHelp[] = {
     "Any MIDI keyboard. Keys paint notes or steps, velocity = level, pitch bend flicks the step cursor, mod "
@@ -213,6 +217,8 @@ static const char* kPresetHelp[] = {
     "No bindings: add your own, or learn them.",
     "Effects rack: CC 20-23 = macros 1-4, CC 24 = feedback amount, note 36 (C2) toggles the feedback loop. "
     "Route the macros to stage parameters in the rack's modulation matrix.",
+    "Any MIDI keyboard. Every key plays a plucked string through the canvas and the pedals; sustain holds it. Mod "
+    "wheel (CC 1) and volume (CC 7) = effect level, CC 74 = length, CC 71 = pre-delay.",
 };
 
 int midi_preset_count() { return (int)(sizeof kPresetNames / sizeof kPresetNames[0]); }
@@ -262,6 +268,10 @@ MidiMap midi_preset(int i) {
                    bind(kSrcCC, 23, kActMacro4), bind(kSrcCC, 24, kActFeedbackAmt, 0.0f, 1.1f),
                    bind(kSrcNote, 36, kActFeedbackOn)};
             break;
+        case 8:
+            m.b = {bind(kSrcKeys, 0, kActKeysPlay, 0), bind(kSrcCC, 1, kActWet), bind(kSrcCC, 7, kActWet),
+                   bind(kSrcCC, 74, kActDecay, 0.0f, 3.0f), bind(kSrcCC, 71, kActPredelay)};
+            break;
         default: break;
     }
     return m;
@@ -277,7 +287,7 @@ void midi_setup_steps(CanvasModel& m) {
     m.prm.note_div = 16;
 }
 
-MidiMap default_midi_map() { return midi_preset(0); }
+MidiMap default_midi_map() { return midi_preset(8); }
 
 std::string key_pitch(Params& p, int note, float fs, float host_bpm) {
     char buf[200];
@@ -527,6 +537,11 @@ void MidiMapper::keys(int i, const MidiBinding& b, const Ev& e, CanvasModel& m, 
         }
         update_freeze(h);
         res = on ? last_action : "release";
+        return;
+    }
+    if (b.action == kActKeysPlay) {  // the sound itself is made where the message arrives
+        res = on ? "plays " + midi_note_name(std::clamp(note + (int)std::lround(b.lo), 0, 127)) : "release";
+        if (on) last_action = res;
         return;
     }
     if (b.action == kActKeysPitch) {
@@ -785,6 +800,8 @@ void MidiMapper::handle(const MidiMsg& msg, CanvasModel& m, const MidiHost& h) {
         e.v = e.num / 127.0f;
         e.impulse = true;
     }
+    if (type == 0x90 || type == 0x80) down[msg.d1 & 127] = type == 0x90 && msg.d2 > 0;
+    if (type == 0xB0 && msg.d1 == 123) std::fill(std::begin(down), std::end(down), false);
     std::string result;
     if (e.src < 0) {
         result = "ignored";

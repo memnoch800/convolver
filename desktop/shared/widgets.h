@@ -123,6 +123,7 @@ inline bool knob(const char* label, float* v, float lo, float hi, const char* fm
     else std::snprintf(buf, sizeof buf, fmt, *v);
     const float vw = ImGui::CalcTextSize(buf).x;
     dl->AddText(ImVec2(p.x + 0.5f * (w - vw), c.y + r + 2.0f), active ? o.accent : col::kText, buf);
+    ImGui::LogText(" %.*s %s", (int)(end - label), label, buf);  // drawn text is not logged by itself
     return changed;
 }
 

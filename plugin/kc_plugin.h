@@ -10,6 +10,7 @@
 
 #include "../core/fx.h"
 #include "../core/levels.h"
+#include "../core/key_synth.h"
 #include "../core/test_sound.h"
 #include "../core/instant_live.h"
 #include "../core/zl_dual.h"
@@ -76,6 +77,7 @@ public:
     bool rack_fast_frames() const { return rack_.fast_frames(); }
     float sample_rate() const { return fs_.load(); }
     kc::TestSound& test_sound() { return test_; }
+    kc::KeySynth& key_synth() { return keys_; }
     float meter_in() const { return in_peak_.load(); }
     float meter_out() const { return out_peak_.load(); }
     float meter_side() const { return side_peak_.load(); }
@@ -146,6 +148,7 @@ private:
     // Effects rack around the response.
     kc::FxRack rack_;
     kc::TestSound test_;
+    kc::KeySynth keys_;
     kc::Levels lev_;
     std::vector<float> tbuf_;
     kcui::FxFeeder feeder_;

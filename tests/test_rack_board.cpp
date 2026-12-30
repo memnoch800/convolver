@@ -6,7 +6,7 @@ int main() {
     Rig::setup(); Rig r; CanvasModel m; std::string msg; RackBoard b; bool overlap_check = true; (void)overlap_check;
     b.stage_help = [](int) { return "help"; }; b.param_help = [](int, int) { return "help"; }; b.reverb_name = [] { return std::string("Concert hall"); }; b.meter = [](int s) { return s == 1 ? 0.5f : 0.0f; };
     r.draw = [&] { ImGui::SetNextWindowPos(ImVec2(0, 0)); ImGui::SetNextWindowSize(display); ImGui::Begin("w", nullptr, ImGuiWindowFlags_NoMove); b.draw(m.fx, msg); ImGui::End(); };
-    FxSettings& s = m.fx.s; r.frame(3);
+    FxSettings& s = m.fx.s; CHECK(b.advanced, "everything is shown at first"); b.advanced = false; r.frame(3);
     CHECK(s.n == 1 && r.find("##title0") && !r.find("##title1") && r.find("##loopout"), "starts with the reverb");
     CHECK(has(r.words(), "Input") && has(r.words(), "Concert hall") && has(r.words(), "Output"), "path in words: %s", r.words().c_str());
     // Add.

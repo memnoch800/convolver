@@ -129,6 +129,7 @@ enum MidiAction {
     kActMacro4,
     kActFeedbackOn,   // trigger: toggle the rack's feedback loop
     kActFeedbackAmt,  // value: feedback amount
+    kActKeysPlay,     // keys: play a plucked string through the effect (kc::KeySynth, at the host)
     kActCount
 };
 
@@ -184,6 +185,7 @@ public:
         Clock::time_point t;
         std::string text, result;
     };
+    bool down[128] = {};  // keys held now, on or off
     std::deque<Entry> monitor;  // newest first, at most 200
     bool monitor_paused = false;
     unsigned received = 0;

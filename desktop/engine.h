@@ -6,6 +6,7 @@
 
 #include "../core/fx.h"
 #include "../core/levels.h"
+#include "../core/key_synth.h"
 #include "../core/test_sound.h"
 #include "../core/zl_convolver.h"
 #include "../core/live_ir.h"
@@ -71,6 +72,7 @@ public:
     kc::FxRack& rack() { return rack_; }
     // The built-in guitar chord and drum hit, added to the input.
     kc::TestSound& test_sound() { return test_; }
+    kc::KeySynth& key_synth() { return keys_; }
     int rack_max_frame() const { return rack_max_frame_; }
 
     std::atomic<float> wet{0.7f}, dry{1.0f}, out_gain{0.7f}, in_gain{1.0f};
@@ -105,6 +107,7 @@ private:
     kc::LiveIr live_;
     kc::FxRack rack_;
     kc::TestSound test_;
+    kc::KeySynth keys_;
     kc::Levels lev_;
     int rack_max_frame_ = 0;
     static void rack_main(void* ctx, const float* in, float* out, int n, int off);

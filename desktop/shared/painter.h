@@ -20,10 +20,12 @@
 #include "canvas_model.h"
 #include "fx_model.h"
 #include "live_runner.h"
-#include "front_page.h"
+#include "../../core/key_synth.h"
+#include "keyboard_panel.h"
 #include "midi_map.h"
 #include "preset_browser.h"
 #include "rack_board.h"
+#include "sound_panel.h"
 
 struct ImDrawList;
 struct ImVec2;
@@ -135,6 +137,9 @@ public:
     // service() does the same without drawing (a plugin whose window is
     // closed).
     MidiQueue& midi_queue() { return midi_q_; }
+    // Notes that the mapping plays as strings go to the synth at once, without
+    // waiting for the window. from: 0 the MIDI thread, 1 the window.
+    void play_midi(const MidiMsg& m, kc::KeySynth& synth, int from);
     void set_mix_handler(std::function<void(int which, float value)> f) { mix_ = std::move(f); }
     // Effects rack of the host: shown (latency, modulation meters) and fed
     // through tick, which update() (ui = true) and service() (ui = false)
@@ -143,7 +148,7 @@ public:
         rack_ = rack;
         rack_tick_ = std::move(tick);
     }
-    // What the front page needs from the host; empty functions leave their controls out.
+    // What the sound panel needs from the host; empty functions leave their controls out.
     struct HomeHost {
         std::function<void(float& dry, float& wet)> get_levels;
         std::function<void(float dry, float wet)> set_levels;
@@ -151,10 +156,11 @@ public:
         std::function<void(int)> set_test;
         std::function<std::string()> audio_problem;
         std::function<void()> fix_audio;
+        KeyboardPanel::Host keyboard;  // devices; the panel's own parts are filled in here
+        std::function<std::string()> midi_problem;
+        std::function<kc::KeySynth*()> synth;
     };
     void set_home(HomeHost h) { home_ = std::move(h); }
-    // The front page (false: the canvas, file or live screen).
-    bool show_front = true;
     void service(float fs);
     const MidiMapper& midi_mapper() const { return mapper_; }
     // The floating mapping window (drawn by draw_main).
@@ -174,7 +180,7 @@ private:
     bool load_cfl_path(const std::string& path);
     // The simplified screens (widgets.h controls).
     void draw_topbar(float fs);
-    void draw_front(float fs);
+    void draw_sound_panel(float fs);
     void draw_paint_screen(float fs);
     void draw_paint_column(float fs);
     void draw_live_screen(float fs);
@@ -214,10 +220,8 @@ private:
     void draw_mod_source(int src);  // details of an LFO, envelope or macro
     RackBoard board_;
     bool rack_gesture_ = false;  // an undo step was made for the drag or click in progress
-    FrontPage front_;
+    SoundPanel sound_;
     HomeHost home_;
-    std::vector<float> front_ir_;
-    int front_ir_fs_ = 48000;
     int pending_drop_ = 0;      // the next chosen audio file: 1..8 into that frame, 100 capture
     SweepSpec sweep_;
     char sweep_path_[512] = "";
@@ -248,7 +252,10 @@ private:
     bool midi_was_on_ = false;
     std::vector<MidiBinding> midi_shape_;  // to notice a changed mapping
     std::chrono::steady_clock::time_point last_midi_;
-    int midi_preset_sel_ = 0;
+    int midi_preset_sel_ = 8;
+    KeyboardPanel keyboard_;
+    std::atomic<std::uint32_t> play_{0};  // the keys to play, packed for the MIDI thread
+    std::int16_t sounding_[2][128];       // key -> note, per sender
     bool live_synced_ = false;
     IrWorker worker_;
     unsigned posted_rev_ = 0, view_rev_ = 0;
@@ -260,6 +267,7 @@ private:
     const AudioClip* peaks_of_ = nullptr;
     std::vector<float> peaks_;
     bool advanced_ = false;      // Advanced panel shown
+    bool show_guides_ = true;
     bool show_picture_ = true;   // decoded picture beside the canvas
     std::string shown_msg_;      // message shown as a toast since msg_time_
     std::chrono::steady_clock::time_point msg_time_;
