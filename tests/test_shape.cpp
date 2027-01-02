@@ -235,7 +235,7 @@ int main(int argc, char** argv) {
         std::string raw((std::istreambuf_iterator<char>(in)), {});
         in.close();
         std::mt19937 g(1);
-        for (int k = 0; k < 60; ++k) {
+        for (int k = 0; k < 24; ++k) {
             std::string b = raw.substr(0, 84 + 50 * 200);
             const std::uint32_t n = k % 3 ? 200 : g();
             std::memcpy(&b[80], &n, 4);

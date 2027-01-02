@@ -1082,7 +1082,7 @@ void FxRack::follow(const FxRack& o) {
 
 void FxRack::find_trivial() {
     const FxSettings& s = *s_;
-    bool has_mod = false;
+    bool has_mod = s.watched;
     for (const FxMod& m : s.mod)
         if (m.active()) has_mod = true;
     const FxSlot& s0 = s.slot[0];

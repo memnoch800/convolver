@@ -384,6 +384,19 @@ impulse response) works like a room or a cabinet; a longer clip smears the
 input into its rhythm and tone. The audio is stored in the project and in
 saved presets (16-bit; shareable text presets leave it out).
 
+### Shape mode (0.16)
+
+Geometry as the response: 15 shapes (cube, torus, sphere, Möbius strip and Klein bottle
+in 2 to 8 dimensions, 24-cell and 600-cell, hyperbolic space, a fractal drum, a
+quasicrystal, knots, the Lorenz attractor, the zeta zeros and the primes), your own
+`.stl` files, and films (`.gif`; `.mp4` and `.mov` on Windows and macOS). *Ring / Room*
+goes from "the shape is struck" to "you are inside it". Grab the drawing to turn it, let
+*Speed* turn it, and make it step or jump with *Motion*, in time with the song with
+*Sync*. Right-click a knob to plug in an LFO, envelope, macro or the step sequencer; *Keys*
+tunes it from a MIDI keyboard. All 15 knobs can be automated by the host. *Starting
+points* has ready-made settings. The mathematics, and what is exact in it:
+[docs/SHAPES.md](docs/SHAPES.md).
+
 ### Effects rack (0.13)
 
 *Rack* (top bar) opens a chain of up to 8 stages around the convolution:
@@ -485,7 +498,8 @@ Layout: `desktop/shared/canvas_model.*` holds the canvas, brushes, undo,
 echo list and state without any GUI (tested by `tests/test_model.cpp`);
 `desktop/shared/painter.*` draws it with Dear ImGui for both the app and the
 plugin; `desktop/shared/image_io.*` loads pictures (stb_image, libwebp, and the system's
-decoders; tested by `tests/test_pictures.cpp`); `desktop/shared/widgets.h` and
+decoders; tested by `tests/test_pictures.cpp`); `desktop/shared/shape*.cpp` is the
+shape source (`tests/test_shape.cpp`, `tests/plugin_shape_test.cpp`); `desktop/shared/widgets.h` and
 `style.h` hold the look: every colour is named there.
 
 ## Core design (why it is shaped this way)

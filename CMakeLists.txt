@@ -254,7 +254,7 @@ if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND KC_BUILD_TESTS AND NOT WIN32 AND NOT A
     ${SDK}/public.sdk/source/common/memorystream.cpp)
   target_include_directories(plugin_native PUBLIC ${SDK} plugin desktop tests/stubs)
   target_link_libraries(plugin_native PUBLIC kc_painter imgui_core miniaudio vst3sdk Threads::Threads ${CMAKE_DL_LIBS})
-  foreach(t plugin_host plugin_stereo)
+  foreach(t plugin_host plugin_stereo plugin_shape)
     add_executable(${t}_test tests/${t}_test.cpp)
     target_link_libraries(${t}_test PRIVATE plugin_native)
     add_test(NAME ${t} COMMAND ${t}_test)

@@ -176,6 +176,8 @@ struct FxSettings {
     // Knobs of the shape whose sound is the main response, normalized. The rack does
     // not use them: they are here because hosts automate everything in this struct.
     float shape[kShapeKnobs];
+    // Something outside the rack watches mod_value(): keep the sources running. Not saved.
+    bool watched = false;
     // The writer has seen the host's automation up to this number (FxRack::automate).
     std::uint32_t auto_seq = 0;
     FxSettings();

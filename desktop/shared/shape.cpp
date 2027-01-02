@@ -957,11 +957,11 @@ void shape_response(const ShapeChoice& c, const ShapeNow& s, const ShapeMesh* me
         double e = 0.0;
         for (float v : h) e += (double)v * v;
         // A few long notes at unit energy answer their own pitch a hundred times louder
-        // than anything else: go half the way (in dB) to a gain of at most 8.
+        // than anything else: go half the way (in dB) to a gain of at most 4.
         float top = 0.0f;
         for (const Partial& p : ps) top = std::max(top, 0.5f * std::fabs(p.amp) * p.tau);
         const float unit = e > 0.0 ? (float)(1.0 / std::sqrt(e)) : 0.0f;
-        const float g = std::sqrt(unit * std::min(unit, 8.0f / std::max(top, 1e-9f)));
+        const float g = std::sqrt(unit * std::min(unit, 4.0f / std::max(top, 1e-9f)));
         const float mix = std::cos(0.5f * (float)kPi * room);
         for (float& v : h) v *= g * mix;
     }

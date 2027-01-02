@@ -507,10 +507,10 @@ void Painter::post_if_changed(float fs) {
     shape_moved_ = false;
     if (shape && auto_apply_ && std::memcmp(m_.prm.shape_at.v, posted_prm_.shape_at.v, sizeof m_.prm.shape_at.v)) {
         // A moving shape is built anew again and again: every 40 ms, or as often as
-        // keeps the worker below a quarter of one core. A key is heard at once.
+        // keeps the worker near a fifth of one core. A key is heard at once.
         const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - last_post_).count();
         shape_moved_ = true;
-        if (shape_note_new_ || ms >= std::clamp(4.0f * worker_.build_ms(), 40.0f, 400.0f)) post_now(fs);
+        if (shape_note_new_ || ms >= std::clamp(5.0f * worker_.build_ms(), 40.0f, 400.0f)) post_now(fs);
         return;
     }
     const bool changed = force_post_ || (!shape && posted_rev_ != m_.revision()) || m_.prm != posted_prm_ ||
@@ -528,7 +528,7 @@ void Painter::post_now(float fs) {
         c.film = posted_film_ = m_.cv.film;
         Params p = m_.prm;
         // While it moves, one response blends into the next all the time; jumps stay jumps.
-        const float every = std::clamp(4.0f * worker_.build_ms(), 40.0f, 400.0f);
+        const float every = std::clamp(5.0f * worker_.build_ms(), 40.0f, 400.0f);
         if (shape_moved_ && !shape_note_new_)
             p.canvas_fade_ms = std::clamp(0.9f * every * (1.0f - 0.8f * p.shape_at.v[kSkMotion]), 8.0f, kCanvasFadeMaxMs);
         worker_.post(c, p, fs);

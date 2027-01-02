@@ -15,6 +15,9 @@ void Painter::tick_shape() {
     const double dt = std::min(0.25, std::chrono::duration<double>(now - shape_time_).count());
     shape_time_ = now;
     Params& p = m_.prm;
+    bool cables = false;
+    for (int k = 0; k < kc::kShapeKnobs; ++k) cables = cables || (p.shape.src[k] != 0 && p.shape.amt[k] != 0.0f);
+    m_.fx.s.watched = cables && p.ir_source == 2;
     if (p.ir_source != 2) return;
     const ShapeChoice& c = p.shape;
     float mod[kc::kModSources] = {};
@@ -94,7 +97,7 @@ bool Painter::shape_knob_ui(int k, const char* fmt) {
     if (cable || ((k == kSkTurn || k == kSkTwist) && used)) {
         // Where the knob stands at this moment.
         const ImVec2 mid(0.5f * (a.x + b.x), a.y + ImGui::GetTextLineHeight() + 4.0f + o.radius);
-        const float now = kc::fx_to_norm(i, m_.prm.shape_at.v[k]), ang = (0.75f + 1.5f * now) * IM_PI, r = o.radius + 5.5f;
+        const float now = kc::fx_to_norm(i, m_.prm.shape_at.v[k]), ang = (0.75f + 1.5f * now) * IM_PI, r = o.radius + 4.0f;
         ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(mid.x + std::cos(ang) * r, mid.y + std::sin(ang) * r), 2.6f,
                                                     cable ? mod_source_color(c.src[k]) : col::kLive);
     }
