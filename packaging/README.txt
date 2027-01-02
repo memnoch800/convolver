@@ -1,4 +1,4 @@
-K-space Convolver 0.10.0
+K-space Convolver 0.14.0
 ========================
 
 Paint on MRI k-space and hear it as a convolution reverb, live.
@@ -28,6 +28,14 @@ Wet, Dry, Output and Bypass are automatable; the canvas and settings are
 saved with the project. Latency: none, unless the effects rack holds Spectral stages (then one
 FFT frame per stage, reported to the host).
 
+New in 0.14: LFO offset, exact cable ranges
+-------------------------------------------
+- Each LFO has an Offset (swing only up, or only down). Click the plug at
+  a driven knob to set how far its cable moves it, From and To, in Hz,
+  ms or dB.
+- Fixed: Wet, Dry, Output or Bypass changed from the DAW while no audio
+  ran, and saved at once, went back to the old value.
+
 New in 0.13: effects rack
 -------------------------
 - "Rack" button (top bar): a chain of up to 8 stages around the
@@ -40,9 +48,6 @@ New in 0.13: effects rack
 - Modulation: 2 LFOs (free or tempo-synced), 2 envelope followers, 4
   macros (MIDI mapping preset "Effects rack: macros and feedback",
   CC 20-24), 8 routing slots.
-- Each LFO has an Offset (swing only up, or only down). Click the plug at
-  a driven knob to set how far its cable moves it, From and To, in Hz,
-  ms or dB.
 - Feedback loop with delay, damping, drive and low cut; amounts above 1
   self-oscillate and are held back by saturation. Careful with levels.
 - Capture: save a sine sweep, play it through a pedal / amp / plugin,
