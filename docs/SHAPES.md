@@ -32,6 +32,30 @@ so no pitch moves; every $\varphi_m(y)$ does, so the loudness of every note and 
 loudness of every echo do. In $D \ge 4$ *Turn* rotates the planes (1,2), (3,4), ... together
 and *Twist* (1,3), (2,4), ....
 
+### Harmony and Bloom
+
+The notes of a geometric object are in tune with nothing. *Harmony* moves their energy to notes
+that fit: with $E_m$ the energy of note $m$ at pitch $x_m$ (in semitones) and $w_p \in [0, 1]$ the
+weight of pitch class $p$,
+
+$$E'_n = \sum_m E_m \frac{w_{n \bmod 12}\, e^{-(n - x_m)^2 / 4.5}}{\sum_k w_{k \bmod 12}\, e^{-(k - x_m)^2 / 4.5}}$$
+
+Each note is then five voices a few cents apart with other phases in each ear, plus a little
+air (noise above 2.5 kHz). Pitches never slide; only loudness moves. At 0 the response is the
+exact one of the table below, between it is a blend with equal power.
+
+The weights are a scale on a key, or **what you play**: every 60 ms the last third of a second of the
+input is analysed (FFT, peaks from 60 Hz to 1.8 kHz, overtones counted less). Notes of a broken chord
+stay for about half a second. Noise, drums and silence leave the last chord standing. Because the whole response changes, the tail
+of the old chord moves to the new one too. Until something with a clear pitch was heard it is the minor pentatonic scale of the key.
+
+One part of this is arrangement, not geometry: every note also has a place around the shape
+(a golden angle from the next), and each ear hears best the notes on its side. Turning sends them round
+you, and with Motion up each step picks a few: a pattern.
+
+*Bloom* lets the response swell in with a time constant of up to 0.3 x Time and spreads the voices.
+The two ears hear the shape from 7 degrees apart.
+
 ## 2. The shapes
 
 | Shape | Notes (Ring) | Echoes (Room) |
@@ -81,4 +105,5 @@ A shape at rest (Speed 0, Sync off, no cables) is an ordinary fixed response and
 
 Rooms have unit energy. A few long notes at unit energy would answer their own
 pitch a hundred times louder than anything else, so Ring goes half the way (in
-decibels) from there to a resonance gain of at most 4.
+decibels) from there to a resonance gain of at most 4 (6 when tuned). Drums and noise feed a few notes far
+less than a melody does: turn Effect up for them.

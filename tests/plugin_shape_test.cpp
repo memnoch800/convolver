@@ -1,7 +1,8 @@
 // The shape source inside the plugin, in real time: still shapes stand still, turning
 // ones move without clicks, the host's automation, cables and keys reach them.
 // plugin_shape_test clip START SOUND SECONDS FILE.f32 (START a number of shape_starts(),
-// -1 the concert hall; SOUND 1 guitar, 2 drums) writes what it sounds like, stereo.
+// -1 the concert hall; SOUND 1 guitar, 2 drums, or a mono .f32 file to loop) writes the effect
+// alone, stereo. KC_HARMONY sets that knob.
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -85,8 +86,9 @@ int main(int argc, char** argv) {
             else kcui::load_factory_preset(m, 0, 48000);
             m.fx.limiter = true;
             m.fx.s.width = 0.5f;
+            if (const char* e = std::getenv("KC_HARMONY")) m.fx.s.shape[kcui::kSkHarmony] = (float)std::atof(e);
         });
-        a.p->edit_param(kcvst::kDry, 0.55, 1);
+        a.p->edit_param(kcvst::kDry, 0.0, 1);
         a.p->edit_param(kcvst::kWet, 1.0, 1);
         std::this_thread::sleep_for(std::chrono::milliseconds(1500));
         V x((size_t)(std::atof(argv[4]) * kFs)), l, r;
@@ -95,14 +97,17 @@ int main(int argc, char** argv) {
         kc::TestSound t;
         t.init(ar, 48000);
         t.play(kind);
-        t.add(x.data(), (int)x.size());
+        if (kind > 0) t.add(x.data(), (int)x.size());
+        else if (FILE* in = std::fopen(argv[3], "rb")) {
+            V y(48000 * 60);
+            y.resize(std::fread(y.data(), 4, y.size(), in));
+            std::fclose(in);
+            for (size_t i = 0; i < x.size() && !y.empty(); ++i) x[i] = y[i % y.size()];
+        }
         a.play(x, l, r);
         FILE* f = std::fopen(argv[5], "wb");
         for (size_t i = 0; i < l.size(); ++i) { std::fwrite(&l[i], 4, 1, f); std::fwrite(&r[i], 4, 1, f); }
         std::fclose(f);
-        // The effect alone, for comparing loudness.
-        a.p->edit_param(kcvst::kDry, 0.0, 1);
-        a.play(x, l, r);
         double e = 0, ex = 0, pk = 0;
         for (size_t i = 0; i < l.size(); ++i) e += l[i] * l[i], ex += x[i] * x[i], pk = std::max<double>(pk, std::fabs(l[i]));
         printf("%-26s effect alone %.1f dB of the input, peak %.2f\n", start < 0 ? "Concert hall" : kcui::shape_starts()[(size_t)start].name, 10 * std::log10(e / ex), pk);

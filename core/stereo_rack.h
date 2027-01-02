@@ -109,10 +109,11 @@ private:
     float g_ = 0.0f, to_ = 0.0f, in_ = 0.0f, warm_ = 0.0f;  // warm_: in lengths of the fade
 };
 
-// One IrTarget for both sides: they get the same response at the same time.
+// One IrTarget for both sides: they get their responses at the same time.
 class PairTarget : public IrTarget {
 public:
-    PairTarget(IrTarget& l, IrTarget* r) : l_(l), r_(r) {}
+    // hr: the right side's own response, as long as the left one (null: the same).
+    PairTarget(IrTarget& l, IrTarget* r, const float* hr = nullptr) : l_(l), r_(r), hr_(hr) {}
     void set_fade(int blocks, FadeShape shape) override {
         l_.set_fade(blocks, shape);
         if (r_) r_->set_fade(blocks, shape);
@@ -120,7 +121,7 @@ public:
     bool try_load(const float* h, int n) override {
         if (busy()) return false;
         const bool ok = l_.try_load(h, n);
-        if (ok && r_) r_->try_load(h, n);
+        if (ok && r_) r_->try_load(hr_ ? hr_ : h, n);
         return ok;
     }
     bool busy() const override { return l_.busy() || (r_ && r_->busy()); }
@@ -128,6 +129,7 @@ public:
 private:
     IrTarget& l_;
     IrTarget* r_;
+    const float* hr_;
 };
 
 }  // namespace kc

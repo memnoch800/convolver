@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "chord_ear.h"
 #include "canvas_model.h"
 #include "fx_model.h"
 #include "live_runner.h"
@@ -41,7 +42,10 @@ public:
     explicit IrWorker(Sink sink);
     ~IrWorker();
     void post(const Canvas& c, const Params& p, float fs);
-    std::vector<float> last_ir();
+    std::vector<float> last_ir(bool right = false);
+    // Worker thread, inside the sink: the right side's response, as long as the left one
+    // that the sink was given; null when both are the same.
+    const float* right_ir() const { return right_; }
     int last_fs();
     // Resend the last response to the sink (e.g. after an audio restart).
     void resend();
@@ -65,7 +69,8 @@ private:
     Canvas job_c_;
     Params job_p_;
     float job_fs_ = 48000.0f;
-    std::vector<float> ir_;
+    std::vector<float> ir_, ir_r_;  // ir_r_ empty: as ir_
+    const float* right_ = nullptr;
     int ir_fs_ = 48000;
     std::atomic<float> host_bpm_{0.0f};
     std::atomic<float> fade_ms_{15.0f}, build_ms_{0.0f};
@@ -213,6 +218,7 @@ private:
     std::chrono::steady_clock::time_point shape_time_;
     std::atomic<double> song_beats_{0.0};
     std::atomic<bool> song_on_{false};
+    ChordEar shape_ear_;
     int shape_note_ = -1;          // the last key
     bool shape_moved_ = false, shape_gesture_ = false, shape_note_new_ = false;
     int shape_drag_ = 0;           // 1 turning, 2 strike point, 3 listening point

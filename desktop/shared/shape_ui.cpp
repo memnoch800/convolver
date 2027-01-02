@@ -18,7 +18,10 @@ void Painter::tick_shape() {
     bool cables = false;
     for (int k = 0; k < kc::kShapeKnobs; ++k) cables = cables || (p.shape.src[k] != 0 && p.shape.amt[k] != 0.0f);
     m_.fx.s.watched = cables && p.ir_source == 2;
+    const bool listen = p.ir_source == 2 && p.shape.scale == kScFollow && m_.fx.s.shape[kSkHarmony] + (p.shape.src[kSkHarmony] ? 1.0f : 0.0f) > 0.0f;
+    m_.fx.s.listen = listen;
     if (p.ir_source != 2) return;
+    const bool heard = listen && rack_ && rack_->ready() && shape_ear_.tick(rack_->tap, m_.fs, (float)dt);
     const ShapeChoice& c = p.shape;
     float mod[kc::kModSources] = {};
     if (rack_ && rack_->ready())
@@ -29,7 +32,7 @@ void Painter::tick_shape() {
     if (!c.sync && std::fabs(shape_turns_) > 1e6) shape_turns_ = 0.0;
     // At rest the knobs alone say where it stands, so that a saved sound comes back exactly.
     if (!c.sync && !(m_.fx.s.shape[kSkSpeed] > 0.0f) && c.src[kSkSpeed] == 0) shape_turns_ = 0.0;
-    p.shape_at = shape_now(c, m_.fx.s.shape, mod, shape_turns_, shape_note_);
+    p.shape_at = shape_now(c, m_.fx.s.shape, mod, shape_turns_, shape_note_, heard ? shape_ear_.heard() : nullptr);
 }
 
 void Painter::shape_edit() {
@@ -300,9 +303,9 @@ void Painter::draw_shape_screen(float fs) {
     tip("A .gif or .mp4: each row of pixels is a note, or each pixel an echo, while the film runs.");
 
     // ---- drawing, response
-    const int n_knobs = 11;
+    const int n_knobs = 13;
     const int per = std::max(1, (int)((avail_w + st.ItemSpacing.x) / (76.0f + st.ItemSpacing.x)));
-    const int rows = (n_knobs + 1 + per - 1) / per;
+    const int rows = (n_knobs + 3 + per - 1) / per;  // the scale is two knobs wide
     const float below = rows * (knob_cell_height() + st.ItemSpacing.y) + ImGui::GetTextLineHeightWithSpacing() + 14.0f;
     const float rest = std::max(200.0f, ImGui::GetContentRegionAvail().y - below);
     const float resp = std::clamp(0.22f * rest, 50.0f, 110.0f);
@@ -322,6 +325,9 @@ void Painter::draw_shape_screen(float fs) {
     show(kSkRoom, "%.2f", "0: the shape rings, like something you strike. 1: you are inside it and hear its echoes. Between: both.");
     show(kSkSize, "%.0f Hz", "How large it is, as the pitch of its lowest note. Low is large: below about 30 Hz the echoes of a room come apart.");
     show(kSkDim, "%.2f D", "The number of dimensions, 2 to 8. Values between are real: the next dimension starts infinitely thin and grows.");
+    show(kSkHarmony, "%.2f", "0: the notes the geometry gives, in tune with nothing. 1: only notes that fit what you play (or the scale below); "
+                             "the shape decides which of them are loud.");
+    show(kSkBloom, "%.2f", "0: struck. Up: it swells in behind your playing, wide and soft.");
     show(kSkStiff, "%.2f", "0: a skin or a string. 1: a stiff plate, whose overtones spread apart like those of metal.");
     show(kSkTime, "%.2f s", "How long it sounds after a short hit.");
     show(kSkMaterial, "%.2f", "How much sooner high notes die than low ones: 0 is glass, 1 is wood and cloth.");
@@ -363,6 +369,44 @@ void Painter::draw_shape_screen(float fs) {
         c.keys = keys;
     }
     tip("The last key played on a MIDI keyboard (or on the keyboard panel) tunes the shape's lowest note.");
+    ImGui::EndGroup();
+    next();
+    ImGui::BeginGroup();
+    static const char* const notes[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    ImGui::BeginDisabled(!(m_.fx.s.shape[kSkHarmony] > 0.0f) && !c.src[kSkHarmony]);
+    ImGui::SetNextItemWidth(150.0f);
+    if (ImGui::BeginCombo("##scale", shape_scale_name(c.scale), ImGuiComboFlags_HeightLargest)) {
+        for (int k = 0; k < kShapeScales; ++k)
+            if (ImGui::Selectable(shape_scale_name(k), k == c.scale) && k != c.scale) {
+                m_.push_undo_all();
+                c.scale = k;
+            }
+        ImGui::EndCombo();
+    }
+    tip("Harmony's notes. What you play: it listens to the input, and the whole sound moves to your new chord when you change it, "
+        "also what is still ringing.");
+    if (c.scale != kScFollow) {
+        ImGui::SetNextItemWidth(70.0f);
+        if (ImGui::BeginCombo("##key", notes[((c.key % 12) + 12) % 12], ImGuiComboFlags_HeightLargest)) {
+            for (int k = 0; k < 12; ++k)
+                if (ImGui::Selectable(notes[k], k == c.key) && k != c.key) {
+                    m_.push_undo_all();
+                    c.key = k;
+                }
+            ImGui::EndCombo();
+        }
+    } else {
+        // What it hears: twelve lamps, C first.
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 o = ImGui::GetCursorScreenPos();
+        for (int k = 0; k < 12; ++k) {
+            const ImVec2 q(o.x + 6.0f + 12.4f * (float)k, o.y + 8.0f);
+            dl->AddCircleFilled(q, 4.2f, col::mix(col::kFilmLine, col::kTrace, std::clamp(p.shape_at.pc[k], 0.0f, 1.0f)));
+        }
+        ImGui::Dummy(ImVec2(150.0f, 16.0f));
+        tip("The notes it hears, from C to B.");
+    }
+    ImGui::EndDisabled();
     ImGui::EndGroup();
 }
 

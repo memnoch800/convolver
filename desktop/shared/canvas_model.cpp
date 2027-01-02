@@ -1300,6 +1300,7 @@ static void put_shape(Writer& w, const CanvasModel& m) {
         name(f->name);
         b.insert(b.end(), f->px.begin(), f->px.end());
     }
+    s.put(std::int32_t(c.scale)); s.put(std::int32_t(c.key));
     w.put(std::uint32_t(0x31504853));
     w.put(std::uint32_t(b.size()));
     w.o.insert(w.o.end(), b.begin(), b.end());
@@ -1331,6 +1332,7 @@ static bool get_shape(Reader& r, Params& p, FxState& f, Canvas& c) {
         q.src[k] = src >= 0 && src < kc::kModSources ? src : 0;
         q.amt[k] = clean(amt, -1.0f, 1.0f, 0.0f);
     }
+    if (nk <= (std::uint32_t)kSkHarmony) f.s.shape[kSkHarmony] = f.s.shape[kSkBloom] = 0.0f;  // as it was
     auto name = [&](std::string& n) {
         std::uint32_t l = 0;
         if (!s.get(l) || l > 255 || l > s.n - s.at) return false;
@@ -1355,6 +1357,11 @@ static bool get_shape(Reader& r, Params& p, FxState& f, Canvas& c) {
         m->frames = (int)nf;
         m->px.assign(s.p + s.at, s.p + s.at + (std::size_t)nf * kFilmW * kFilmH);
         c.film = std::move(m);
+    }
+    std::int32_t scale = 0, key = 0;  // (not in the first files)
+    if (s.get(scale) && s.get(key)) {
+        q.scale = scale >= 0 && scale < kShapeScales ? scale : d.scale;
+        q.key = key >= 0 && key < 12 ? key : d.key;
     }
     return true;
 }
@@ -1696,9 +1703,9 @@ static void apply_tone(std::vector<float>& h, float tone, float fs, float predel
 
 // A shape, then the same Length, Pre-delay and Tone as everywhere. Its loudness is kept,
 // not raised to unit energy: shape_response holds single long notes back.
-static int build_shape_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& h) {
+static int build_shape_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& h, int ear) {
     const int pre = std::clamp((int)(p.predelay_ms * 0.001f * fs + 0.5f), 0, kMaxIrSamples / 2);
-    shape_response(p.shape, p.shape_at, c.mesh.get(), c.film.get(), fs, std::min(max_ir_len(p, fs), kMaxIrSamples - pre), h);
+    shape_response(p.shape, p.shape_at, c.mesh.get(), c.film.get(), fs, std::min(max_ir_len(p, fs), kMaxIrSamples - pre), h, ear);
     if (p.decay_s > 0.0f && h.size() > 1) {
         double a = 0.0, b = 0.0;
         for (float v : h) a += (double)v * v;
@@ -1721,9 +1728,9 @@ static int build_shape_ir(const Canvas& c, const Params& p, float fs, std::vecto
     return (int)h.size();
 }
 
-int build_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& h, float host_bpm) {
+int build_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& h, float host_bpm, int ear) {
     if (p.ir_source == 1) return build_file_ir(c, p, fs, h);
-    if (p.ir_source == 2) return build_shape_ir(c, p, fs, h);
+    if (p.ir_source == 2) return build_shape_ir(c, p, fs, h, ear);
     std::vector<int> order(NY);
     std::vector<float> re, im;
     composite(c, p, re, im);

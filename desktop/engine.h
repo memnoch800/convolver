@@ -61,7 +61,7 @@ public:
     std::string status() const;
 
     // Writer side (one thread only): returns false if a fade is in progress.
-    bool try_load_ir(const float* h, int len);
+    bool try_load_ir(const float* h, int len, const float* hr = nullptr);
 
     int sample_rate() const { return (int)sample_rate_.load(); }
     int block_size() const { return B_; }
@@ -73,7 +73,7 @@ public:
     kc::FxRack& rack() { return rack_; }
     // Stereo: the right side. A new response goes to both (both_sides).
     kc::StereoRight<kc::ZlConvolver>& right() { return right_; }
-    kc::PairTarget both_sides() { return kc::PairTarget(sw_, right_.on() && can_stereo() ? &right_.conv : nullptr); }
+    kc::PairTarget both_sides(const float* hr = nullptr) { return kc::PairTarget(sw_, right_.on() && can_stereo() ? &right_.conv : nullptr, hr); }
     bool can_stereo() const { return play_channels_ > 1; }
     std::atomic<bool> limiter{true};
     // The built-in guitar chord and drum hit, added to the input.

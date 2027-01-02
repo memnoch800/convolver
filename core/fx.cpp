@@ -203,7 +203,7 @@ FxSettings::FxSettings() {
         for (int i = 0; i < kFxMapT * kFxMapF; ++i) map[k][i] = 0.0f;
     // The defaults of desktop/shared/shape.cpp, normalized.
     static const float sh[kShapeKnobs] = {0.400219f, 1.0f / 6.0f, 0.0f, 0.0f, 0.05f, 0.0f, 0.0f, 0.0f,
-                                          0.64193f, 0.3f, 0.0f, 0.3f, 0.4f, 0.62f, 0.57f};
+                                          0.64193f, 0.3f, 0.0f, 0.3f, 0.4f, 0.62f, 0.57f, 1.0f, 0.35f};
     for (int k = 0; k < kShapeKnobs; ++k) shape[k] = sh[k];
 }
 
@@ -1493,6 +1493,7 @@ void FxRack::run(const float* x, const float* side, float* y, int n, const float
     const bool restructure = s_ && mail_.structure() != structure_;
     if (!restructure || duck_ <= 0.0f)
         if (FxSettings* ns = mail_.fetch()) apply(*ns);
+    if (s_ && s_->listen && side_ <= 0.0f) tap.push(x, n);
     const float to = s_ && mail_.structure() != structure_ ? 0.0f : 1.0f;
     if (!s_ || (trivial_ && settled_ && wide_ == 0.0f && side_ * s_->width == 0.0f && to == 1.0f && duck_ == 1.0f)) {
         main_(ctx_, x, y, n, 0);

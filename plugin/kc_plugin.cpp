@@ -163,7 +163,7 @@ bool KspacePlugin::sink(const float* h, int n) {
     std::lock_guard<std::mutex> l(dsp_mu_);
     if (!active_) return true;  // kept by the worker; loaded on activation
     if (runner_ && runner_->enabled()) return true;  // live mode: resent when it ends
-    kc::PairTarget both(sw_, right_target());
+    kc::PairTarget both(sw_, right_target(), painter_->worker().right_ir());
     kcui::LiveRunner::canvas_fade(both, fs_.load(), kBlock, painter_->worker().fade_ms());
     if (!both.try_load(h, n)) return false;
     ir_len_ = n;
@@ -226,7 +226,7 @@ void KspacePlugin::manage_stereo() {
     std::vector<float> ir;
     if (runner_ && runner_->enabled()) ir = runner_->snapshot(&ir_fs);
     if (ir.empty()) {
-        ir = painter_->worker().last_ir();
+        ir = painter_->worker().last_ir(true);
         ir_fs = painter_->worker().last_fs();
     }
     if (ir_fs != (int)fs_.load()) ir.clear();

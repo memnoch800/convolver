@@ -138,7 +138,7 @@ struct FxMod {
     bool active() const { return src > kModNone && src < kModSources && (amount != 0.0f || offset != 0.0f); }
 };
 
-constexpr int kShapeKnobs = 15;  // knobs of a shape (desktop/shared/shape.h)
+constexpr int kShapeKnobs = 17;  // knobs of a shape (desktop/shared/shape.h)
 constexpr int kFxScenes = 4;
 // What a scene remembers. Index kFxSlots of `slot` is the feedback loop.
 // Curves, painted maps, responses and the order of the pedals are not part of it.
@@ -178,6 +178,7 @@ struct FxSettings {
     float shape[kShapeKnobs];
     // Something outside the rack watches mod_value(): keep the sources running. Not saved.
     bool watched = false;
+    bool listen = false;  // fill FxRack::tap with the input (not saved)
     // The writer has seen the host's automation up to this number (FxRack::automate).
     std::uint32_t auto_seq = 0;
     FxSettings();
@@ -369,6 +370,37 @@ private:
     float zero_[1] = {0.0f};
 };
 
+// The latest input at a quarter of the sample rate, written by the audio thread and
+// read by any other. A reader may catch the writer at work: fine for listening.
+class InputTap {
+public:
+    static constexpr int kEvery = 4, kLen = 16384;
+    void push(const float* x, int n) {
+        std::uint32_t w = w_.load(std::memory_order_relaxed);
+        for (int i = 0; i < n; ++i) {
+            sum_ += x[i];
+            if (++k_ == kEvery) {
+                buf_[w++ & (kLen - 1)].store(sum_ / kEvery, std::memory_order_relaxed);
+                sum_ = 0.0f;
+                k_ = 0;
+            }
+        }
+        w_.store(w, std::memory_order_release);
+    }
+    // The last n samples, oldest first; false before that many have come.
+    bool last(float* out, int n) const {
+        const std::uint32_t w = w_.load(std::memory_order_acquire);
+        if (n > kLen || w < (std::uint32_t)n) return false;
+        for (int i = 0; i < n; ++i) out[i] = buf_[(w - (std::uint32_t)n + (std::uint32_t)i) & (kLen - 1)].load(std::memory_order_relaxed);
+        return true;
+    }
+private:
+    std::atomic<float> buf_[kLen] = {};
+    std::atomic<std::uint32_t> w_{0};
+    float sum_ = 0.0f;  // audio side
+    int k_ = 0;
+};
+
 // ------------------------------------------------------------------ rack
 class FxRack {
 public:
@@ -418,6 +450,7 @@ public:
     // Latency of the chain in samples (spectral stages), for the host.
     int latency() const { return latency_.load(std::memory_order_relaxed); }
     FxMailbox& mailbox() { return mail_; }
+    InputTap tap;  // the input, for whoever wants to know what is played
     // Another core: run convolution units of the frame banks ahead of time;
     // returns how many ran. Not while process() takes new settings that add,
     // remove or move a stage (it clears the stage's history).

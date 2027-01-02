@@ -32,11 +32,21 @@ const kc::FxParamInfo kKnobs[kc::kShapeKnobs] = {
     {"Strike Y", 0.0f, 1.0f, 0.4f, 0, "", nullptr},
     {"Listen X", 0.0f, 1.0f, 0.62f, 0, "", nullptr},
     {"Listen Y", 0.0f, 1.0f, 0.57f, 0, "", nullptr},
+    {"Harmony", 0.0f, 1.0f, 1.0f, 0, "", nullptr},
+    {"Bloom", 0.0f, 1.0f, 0.35f, 0, "", nullptr},
 };
 
 std::uint32_t hash(std::uint32_t x) {
     x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
     return x;
+}
+
+void scale_weights(int scale, int key, float* pc) {
+    // Steps above the key, one bit each.
+    static const int bits[kShapeScales] = {0b010010101001, 0b101010110101, 0b010110101101, 0b001010010101, 0b010010101001,
+                                           0b000010000001, 0b011010101101, 0b010101010101, 0b111111111111};
+    const int b = bits[std::clamp(scale, 0, (int)kShapeScales - 1)];
+    for (int i = 0; i < 12; ++i) pc[((key + i) % 12 + 12) % 12] = b >> i & 1 ? 1.0f : 0.0f;
 }
 
 // Rotates the coordinate pairs (a, b), (a + 4, b + 4).
@@ -706,40 +716,43 @@ bool shape_uses(int kind, int k) {
 const std::vector<ShapeStart>& shape_starts() {
     //                                                 size  dim   turn twist speed motion room morph time damp stiff
     static const std::vector<ShapeStart> s = {
-        {"Turning cube", "A cube of sound, slowly turning.", kShCube, kShTorus, 0, {110, 3, 0, 0, 0.1f, 0, 0, 0, 1.5f, 0.3f, 0}},
-        {"Hypercube cloud", "Five dimensions: so many notes that they blur into a shimmer.", kShCube, kShKlein, 0, {82, 5, 0, 0, 0.15f, 0, 0, 0, 3.0f, 0.2f, 0}},
-        {"Klein drone", "A low bottle with no inside, gliding.", kShKlein, kShTorus, 0, {55, 2, 0, 0, 0.08f, 0, 0.15f, 0, 5.0f, 0.35f, 0}},
-        {"4D bells", "The 600-cell, struck like metal.", kSh600Cell, kSh24Cell, 0, {330, 3, 0, 0, 0.2f, 0, 0, 0, 3.0f, 0.25f, 0.6f}},
-        {"Stepping torus", "Sixteen steps a turn, one turn every four beats.", kShTorus, kShCube, 4, {147, 3, 0, 0, 0.1f, 0.5f, 0, 0, 0.5f, 0.3f, 0}},
-        {"Glitch crystal", "A quasicrystal that jumps in time with the beat.", kShQuasi, kSh24Cell, 2, {196, 3, 0, 0, 0.1f, 1.0f, 0.25f, 0, 0.35f, 0.2f, 0}},
-        {"Hyperbolic cavern", "A room that gets roomier the further the sound goes.", kShHyperbolic, kShSphere, 0, {45, 3, 0, 0, 0.05f, 0, 1.0f, 0, 4.0f, 0.5f, 0}},
-        {"Cube room", "An ordinary room, to compare.", kShCube, kShSphere, 0, {17, 3, 0, 0, 0, 0, 1.0f, 0, 1.2f, 0.5f, 0}},
-        {"Room in six dimensions", "Six walls more than usual.", kShCube, kShSphere, 0, {17, 6, 0, 0, 0.05f, 0, 1.0f, 0, 2.5f, 0.4f, 0}},
-        {"Butterfly echoes", "Lorenz's chaos as an echo that never repeats.", kShAttractor, kShQuasi, 0, {12, 3, 0, 0, 0.05f, 0, 1.0f, 0, 3.0f, 0.3f, 0}},
-        {"Prime echoes", "An echo at the logarithm of every prime.", kShZeta, kShQuasi, 0, {20, 3, 0, 0, 0.1f, 0, 1.0f, 0, 3.0f, 0.4f, 0}},
-        {"Zeta choir", "The zeros of the zeta function, singing.", kShZeta, kShKnot, 0, {110, 3, 0, 0, 0.08f, 0, 0, 0, 3.0f, 0.3f, 0}},
-        {"Snowflake drum", "A drum with an endless rim.", kShFractal, kShHyperbolic, 0, {90, 3, 0, 0, 0.12f, 0, 0.1f, 0, 0.8f, 0.5f, 0}},
-        {"Sphere into Klein bottle", "Turn Morph, or plug an LFO into it.", kShSphere, kShKlein, 0, {110, 3, 0, 0, 0.1f, 0, 0, 0.5f, 2.0f, 0.3f, 0}},
+        {"Turning cube", "A cube of sound, slowly turning.", kShCube, kShTorus, 0, {110, 3, 0, 0, 0.1f, 0, 0, 0, 1.5f, 0.3f, 0}, 1.00f, 0.35f, kScFollow},
+        {"Hypercube cloud", "Five dimensions: so many notes that they blur into a shimmer.", kShCube, kShKlein, 0, {82, 5, 0, 0, 0.15f, 0, 0, 0, 3.0f, 0.2f, 0}, 1.00f, 0.60f, kScFollow},
+        {"Klein drone", "A low bottle with no inside, gliding.", kShKlein, kShTorus, 0, {55, 2, 0, 0, 0.08f, 0, 0.15f, 0, 5.0f, 0.35f, 0}, 1.00f, 0.50f, kScFollow},
+        {"4D bells", "The 600-cell, struck like metal.", kSh600Cell, kSh24Cell, 0, {330, 3, 0, 0, 0.2f, 0, 0, 0, 3.0f, 0.25f, 0.6f}, 1.00f, 0.00f, kScFollow},
+        {"Stepping torus", "Sixteen steps a turn, one turn every four beats.", kShTorus, kShCube, 4, {147, 3, 0, 0, 0.1f, 0.5f, 0, 0, 2.0f, 0.2f, 0}, 1.00f, 0.00f, kScMinorPenta},
+        {"Glitch crystal", "A quasicrystal that jumps in time with the beat.", kShQuasi, kSh24Cell, 2, {196, 3, 0, 0, 0.1f, 1.0f, 0, 0, 1.6f, 0.15f, 0}, 1.00f, 0.00f, kScMinorPenta},
+        {"Hyperbolic cavern", "A room that gets roomier the further the sound goes.", kShHyperbolic, kShSphere, 0, {45, 3, 0, 0, 0.05f, 0, 0.6f, 0, 4.0f, 0.4f, 0}, 1.00f, 0.20f, kScFollow},
+        {"Cube room", "An ordinary room, to compare.", kShCube, kShSphere, 0, {17, 3, 0, 0, 0, 0, 1.0f, 0, 1.2f, 0.5f, 0}, 0.00f, 0.00f, kScFollow},
+        {"Room in six dimensions", "Six walls more than usual.", kShCube, kShSphere, 0, {17, 6, 0, 0, 0.05f, 0, 1.0f, 0, 2.5f, 0.4f, 0}, 0.00f, 0.10f, kScFollow},
+        {"Butterfly echoes", "Lorenz's chaos as an echo that never repeats.", kShAttractor, kShQuasi, 0, {12, 3, 0, 0, 0.05f, 0, 1.0f, 0, 3.0f, 0.3f, 0}, 0.00f, 0.00f, kScFollow},
+        {"Prime echoes", "An echo at the logarithm of every prime.", kShZeta, kShQuasi, 0, {20, 3, 0, 0, 0.1f, 0, 1.0f, 0, 3.0f, 0.4f, 0}, 0.00f, 0.00f, kScFollow},
+        {"Zeta choir", "The zeros of the zeta function, singing.", kShZeta, kShKnot, 0, {110, 3, 0, 0, 0.08f, 0, 0, 0, 3.0f, 0.3f, 0}, 1.00f, 0.50f, kScFollow},
+        {"Snowflake drum", "A drum with an endless rim.", kShFractal, kShHyperbolic, 0, {90, 3, 0, 0, 0.12f, 0, 0, 0, 1.5f, 0.3f, 0}, 1.00f, 0.00f, kScMinorPenta},
+        {"Sphere into Klein bottle", "Turn Morph, or plug an LFO into it.", kShSphere, kShKlein, 0, {110, 3, 0, 0, 0.1f, 0, 0, 0.5f, 2.0f, 0.3f, 0}, 1.00f, 0.30f, kScFollow},
     };
     return s;
 }
 void apply_shape_start(const ShapeStart& s, ShapeChoice& c, float* knobs) {
-    const bool keys = c.keys;
+    const ShapeChoice was = c;
     c = ShapeChoice();
-    c.keys = keys;
+    c.keys = was.keys;
+    c.scale = s.scale;
+    c.key = was.key;
     c.a = s.a;
     c.b = s.b;
     c.sync = s.beats > 0.0f;
     if (c.sync) c.beats = s.beats;
     for (int k = 0; k < kc::kShapeKnobs; ++k)
-        knobs[k] = kc::fx_to_norm(kKnobs[k], k < kSkStrikeX ? s.v[k] : kKnobs[k].def);
+        knobs[k] = kc::fx_to_norm(kKnobs[k], k < kSkStrikeX ? s.v[k] : k == kSkHarmony ? s.harmony : k == kSkBloom ? s.bloom : kKnobs[k].def);
 }
 bool ShapeChoice::operator==(const ShapeChoice& o) const {
-    return a == o.a && b == o.b && sync == o.sync && beats == o.beats && keys == o.keys &&
+    return a == o.a && b == o.b && sync == o.sync && beats == o.beats && keys == o.keys && scale == o.scale && key == o.key &&
            std::equal(src, src + kc::kShapeKnobs, o.src) && std::equal(amt, amt + kc::kShapeKnobs, o.amt);
 }
 ShapeNow::ShapeNow() {
     for (int k = 0; k < kc::kShapeKnobs; ++k) v[k] = kKnobs[k].def;
+    scale_weights(kScMinorPenta, 9, pc);
 }
 double shape_motion(double turns, float m) {
     if (!(m > 0.01f)) return turns;
@@ -752,6 +765,12 @@ double shape_motion(double turns, float m) {
         return (h & 1023) / 1024.0 < jump ? k / 16.0 + (double)(h >> 12 & 15) / 16.0 : k / 16.0;
     };
     return place(i) * (1.0 - g) + place(i + 1.0) * g;
+}
+
+const char* shape_scale_name(int s) {
+    static const char* const n[kShapeScales] = {"What you play", "Major", "Minor", "Major pentatonic", "Minor pentatonic", "Fifths",
+                                                "Dorian", "Whole tones", "Every semitone"};
+    return n[std::clamp(s, 0, (int)kShapeScales - 1)];
 }
 
 // ------------------------------------------------------------------ both ways
@@ -854,7 +873,7 @@ void shape_echoes(int kind, const ShapeNow& s, const ShapeMesh* mesh, const Shap
 // ------------------------------------------------------------------ rendering
 namespace {
 // Sum of decaying sines, eight at a time: amp sin(w n) e^(-n / tau).
-struct Partial { float w, tau, amp; };
+struct Partial { float w, tau, amp, phase = 0.0f; };
 void render_partials(const std::vector<Partial>& ps, std::vector<float>& h) {
     const int N = (int)h.size();
     constexpr int kLanes = 8, kRun = 256;
@@ -874,7 +893,7 @@ void render_partials(const std::vector<Partial>& ps, std::vector<float>& h) {
             for (int l = 0; l < lanes; ++l) {  // exact again at every run
                 const Partial& q = p[at + (std::size_t)l];
                 const float e = q.amp * std::exp(-(float)n0 / q.tau);
-                const double ph = (double)q.w * n0;
+                const double ph = (double)q.w * n0 + q.phase;
                 re[l] = e * (float)std::cos(ph);
                 im[l] = e * (float)std::sin(ph);
             }
@@ -892,9 +911,57 @@ void render_partials(const std::vector<Partial>& ps, std::vector<float>& h) {
         }
     }
 }
+
+// Harmony: the energy of the shape's notes goes to the nearest notes that may ring. Which
+// of them are loud is still the shape's doing, and changes as it turns; their pitches stay
+// put, so that a moving shape never slides out of tune. Each becomes five voices a few cents
+// apart, with other phases in each ear: a choir instead of a whistle.
+void tune(const std::vector<Partial>& ps, const ShapeNow& s, float f0, float tau0, float dd, float fs, int ear, std::vector<Partial>& out) {
+    constexpr int kLo = 24, kHi = 117, kN = kHi - kLo + 1;
+    double e[kN] = {};
+    for (const Partial& p : ps) {
+        const float x = 69.0f + 12.0f * std::log2(p.w * fs / 6.2831853f / 440.0f) - kLo;
+        if (x < -6.0f || x > kN + 5.0f) continue;
+        float g[13], sum = 0.0f;
+        const int c = (int)std::lround(x);
+        for (int i = -6; i <= 6; ++i) {
+            const int n = c + i;
+            const float d = (float)n - x;
+            g[i + 6] = n >= 0 && n < kN ? s.pc[(n + kLo) % 12] * std::exp(-d * d / 4.5f) : 0.0f;
+            sum += g[i + 6];
+        }
+        if (!(sum > 1e-12f)) continue;
+        for (int i = -6; i <= 6; ++i)
+            if (g[i + 6] > 0.0f) e[c + i] += (double)p.amp * p.amp * g[i + 6] / sum;
+    }
+    const double top = *std::max_element(e, e + kN);
+    if (!(top > 0.0)) return;
+    const float bloom = std::clamp(s.v[kSkBloom], 0.0f, 1.0f), motion = std::clamp(s.v[kSkMotion], 0.0f, 1.0f);
+    const float contrast = 0.6f + 0.3f * motion;
+    // Every note also has its place around the shape, and each ear hears best those on its
+    // side: turning sends them round the listener. (Arrangement, not geometry.) Steps play a few
+    // notes at a time, a glide most of them.
+    const float focus = 0.65f + 2.6f * motion, look = (float)(kPi / 180.0) * (s.v[kSkTurn] + (ear ? 48.0f : -55.0f)),
+                tilted = (float)(kPi / 180.0) * s.v[kSkTwist];
+    for (int n = 0; n < kN; ++n) {
+        if (!(e[n] > 1e-9 * top)) continue;
+        const float f = 440.0f * std::pow(2.0f, (float)(n + kLo - 69) / 12.0f), q = f / f0;
+        if (f > 0.45f * fs) continue;
+        // Warm: every octave above 200 Hz 2 dB softer, and nothing muddy below 60 Hz.
+        const float tilt = std::pow(std::max(1.0f, f / 200.0f), -0.35f) * std::min(1.0f, f / 60.0f);
+        const float amp = (float)std::pow(e[n] / top, contrast) * tilt * std::min(1.0f, s.pc[(n + kLo) % 12] * 4.0f) *
+                          std::exp(focus * (std::cos(look - 2.3999632f * (float)n) - 1.0f) + 0.5f * focus * (std::cos(tilted - 3.883222f * (float)n) - 1.0f));
+        const float tau = tau0 * fs / (1.0f + 0.35f * dd * std::max(0.0f, q - 1.0f));
+        for (int k = 0; k < 5; ++k) {
+            const std::uint32_t a = hash((std::uint32_t)(n * 16 + k + 1)), b = hash((std::uint32_t)(n * 16 + k + 1 + 4096 * (ear + 1)));
+            const float cents = ((float)k - 2.0f) * (1.5f + 3.5f * bloom) + 2.0f * ((float)(a & 1023) / 1023.0f - 0.5f);
+            out.push_back({6.2831853f * f * std::pow(2.0f, cents / 1200.0f) / fs, tau, amp * (k == 2 ? 1.0f : 0.6f), 6.2831853f * (float)(b & 4095) / 4096.0f});
+        }
+    }
+}
 }  // namespace
 
-ShapeNow shape_now(const ShapeChoice& c, const float* knobs, const float* mod, double turns, int note) {
+ShapeNow shape_now(const ShapeChoice& c, const float* knobs, const float* mod, double turns, int note, const float* heard) {
     ShapeNow s;
     float n[kc::kShapeKnobs];
     for (int k = 0; k < kc::kShapeKnobs; ++k) {
@@ -908,11 +975,19 @@ ShapeNow shape_now(const ShapeChoice& c, const float* knobs, const float* mod, d
     auto wrap = [](double t) { return (float)(360.0 * (t - std::floor(t))); };
     s.v[kSkTurn] = wrap(n[kSkTurn] + p);
     s.v[kSkTwist] = wrap(n[kSkTwist] + p * (kPhi - 1.0) * 0.618);  // never the same picture twice
+    if (c.scale != kScFollow) scale_weights(c.scale, c.key, s.pc);
+    else if (heard) std::copy(heard, heard + 12, s.pc);
+    else scale_weights(kScMinorPenta, c.key, s.pc);
     return s;
 }
 
-void shape_response(const ShapeChoice& c, const ShapeNow& s, const ShapeMesh* mesh, const ShapeFilm* film, float fs,
-                    int max_len, std::vector<float>& h) {
+void shape_response(const ShapeChoice& c, const ShapeNow& now, const ShapeMesh* mesh, const ShapeFilm* film, float fs,
+                    int max_len, std::vector<float>& h, int ear) {
+    ShapeNow s = now;
+    if (ear) {
+        s.v[kSkTurn] = std::fmod(s.v[kSkTurn] + 7.0f, 360.0f);
+        s.v[kSkListenX] += s.v[kSkListenX] < 0.5f ? 0.05f : -0.05f;
+    }
     auto there = [&](int k) { return (k != kShMesh || mesh) && (k != kShFilm || (film && film->frames > 0)); };
     const float morph = std::clamp(s.v[kSkMorph], 0.0f, 1.0f), room = std::clamp(s.v[kSkRoom], 0.0f, 1.0f);
     const int A = c.a, B = c.b;
@@ -925,6 +1000,7 @@ void shape_response(const ShapeChoice& c, const ShapeNow& s, const ShapeMesh* me
     const float tau0 = T / 6.9078f, damp = std::clamp(s.v[kSkMaterial], 0.0f, 1.0f);
     h.assign((std::size_t)N, 0.0f);
 
+    const float harmony = std::clamp(s.v[kSkHarmony], 0.0f, 1.0f), bloom = std::clamp(s.v[kSkBloom], 0.0f, 1.0f);
     if (room < 0.999f) {
         std::vector<ShapeTone> a, b;
         if (morph < 0.999f) shape_tones(A, s, mesh, film, a);
@@ -953,15 +1029,52 @@ void shape_response(const ShapeChoice& c, const ShapeNow& s, const ShapeMesh* me
             const float edge = std::min(1.0f, (0.47f * fs - f) / (0.07f * fs));
             ps.push_back({6.2831853f * f / fs, tau0 * fs / (1.0f + dd * std::max(0.0f, q - 1.0f)), amp * edge});
         }
-        render_partials(ps, h);
+        std::vector<Partial> tuned;
+        if (harmony > 0.0f) tune(ps, s, f0, tau0, dd, fs, ear, tuned);
+        if (harmony < 1.0f) render_partials(ps, h);
+        if (!tuned.empty()) {
+            // Both equally loud, then from the shape's own notes to the tuned ones.
+            std::vector<float> t(h.size(), 0.0f);
+            render_partials(tuned, t);
+            double eh = 0.0, et = 0.0;
+            for (float v : h) eh += (double)v * v;
+            for (float v : t) et += (double)v * v;
+            // A little air above the notes: noise over 2.5 kHz, of its own in each ear.
+            {
+                const float k = std::exp(-6.2831853f * 2500.0f / fs), d = std::exp(-1.0f / (0.35f * tau0 * fs));
+                const int len = std::min((int)t.size(), (int)(2.5f * tau0 * fs));
+                std::uint32_t r = 0x9E3779B9u * (std::uint32_t)(ear + 1);
+                float x0 = 0.0f, y0 = 0.0f, y1 = 0.0f, env = 1.0f;
+                std::vector<float> air((std::size_t)len);
+                double ea = 0.0;
+                for (float& v : air) {
+                    r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+                    const float x = (float)(std::int32_t)r * 4.6e-10f, a = k * (y0 + x - x0), b = k * (y1 + a - y0);
+                    x0 = x; y0 = a; y1 = b;
+                    v = env * b;
+                    env *= d;
+                    ea += (double)v * v;
+                }
+                const float g = ea > 0.0 ? (float)std::sqrt(0.06 * et / ea) : 0.0f;
+                for (int i = 0; i < len; ++i) t[(std::size_t)i] += g * air[(std::size_t)i];
+                et *= 1.06;
+            }
+            const float gh = eh > 0.0 ? std::cos(0.5f * (float)kPi * harmony) / (float)std::sqrt(eh) : 0.0f;
+            const float gt = et > 0.0 ? std::sin(0.5f * (float)kPi * harmony) / (float)std::sqrt(et) : 0.0f;
+            for (std::size_t i = 0; i < h.size(); ++i) h[i] = gh * h[i] + gt * t[i];
+            for (Partial& p : ps) p.amp *= gh;
+            for (Partial& p : tuned) p.amp *= gt * 2.0f;  // the voices of a note add up
+            ps.insert(ps.end(), tuned.begin(), tuned.end());
+        }
         double e = 0.0;
         for (float v : h) e += (double)v * v;
         // A few long notes at unit energy answer their own pitch a hundred times louder
-        // than anything else: go half the way (in dB) to a gain of at most 4.
+        // than anything else: go half the way (in dB) to a gain of at most 4 (6 when tuned, which
+        // sets what you play against fewer notes).
         float top = 0.0f;
         for (const Partial& p : ps) top = std::max(top, 0.5f * std::fabs(p.amp) * p.tau);
-        const float unit = e > 0.0 ? (float)(1.0 / std::sqrt(e)) : 0.0f;
-        const float g = std::sqrt(unit * std::min(unit, 4.0f / std::max(top, 1e-9f)));
+        const float cap = harmony > 0.0f ? 6.0f : 4.0f, unit = e > 0.0 ? (float)(1.0 / std::sqrt(e)) : 0.0f;
+        const float g = std::sqrt(unit * std::min(unit, cap / std::max(top, 1e-9f)));
         const float mix = std::cos(0.5f * (float)kPi * room);
         for (float& v : h) v *= g * mix;
     }
@@ -1014,6 +1127,21 @@ void shape_response(const ShapeChoice& c, const ShapeNow& s, const ShapeMesh* me
         }
         const float g = e > 0.0 ? (float)(std::sin(0.5 * kPi * room) / std::sqrt(e)) : 0.0f;
         for (int i = 0; i < N; ++i) h[(std::size_t)i] += g * r[(std::size_t)i];
+    }
+    if (bloom > 0.0f) {
+        // Swells instead of striking; as loud as before.
+        const float ta = bloom * bloom * 0.3f * T * fs + 1.0f;
+        double e0 = 0.0, e1 = 0.0;
+        float g = 1.0f;
+        const float k = std::exp(-1.0f / ta);
+        for (float& v : h) {
+            e0 += (double)v * v;
+            v *= 1.0f - g;
+            g *= k;
+            e1 += (double)v * v;
+        }
+        const float up = e1 > 0.0 ? (float)std::min(8.0, std::sqrt(e0 / e1)) : 1.0f;
+        for (float& v : h) v *= up;
     }
     const int fade = std::min(N / 8, (int)(0.01f * fs));
     for (int i = 0; i < fade; ++i) h[(std::size_t)(N - 1 - i)] *= (float)i / fade;

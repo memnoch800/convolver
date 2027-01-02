@@ -92,7 +92,7 @@ int main() {
         auto both = eng.both_sides();
         kcui::LiveRunner::canvas_fade(both, (float)eng.sample_rate(), Engine::kConvBlock,
                                       self ? self->worker().fade_ms() : 15.0f);
-        return eng.try_load_ir(h, n);
+        return eng.try_load_ir(h, n, self ? self->worker().right_ir() : nullptr);
     });
     self = &painter;
     // Live mode: the second sound (a capture channel or the audio file) as
@@ -128,7 +128,7 @@ int main() {
             if (right.on()) right.stop();
         } else if (!right.on() && right.idle()) {
             int ir_fs = painter.worker().last_fs();
-            std::vector<float> ir = painter.worker().last_ir();
+            std::vector<float> ir = painter.worker().last_ir(true);
             if (live && live->enabled()) {
                 int lf = 0;
                 std::vector<float> snap = live->snapshot(&lf);

@@ -175,9 +175,9 @@ void Engine::stop() {
     running_ = false;
 }
 
-bool Engine::try_load_ir(const float* h, int len) {
+bool Engine::try_load_ir(const float* h, int len, const float* hr) {
     if (!running_) return false;
-    return both_sides().try_load(h, len);
+    return both_sides(hr).try_load(h, len);
 }
 
 // One frame of the latency measurement: x = input, y = output (replaced).

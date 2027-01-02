@@ -67,9 +67,9 @@ void IrWorker::resend() {
     cv_.notify_all();
 }
 
-std::vector<float> IrWorker::last_ir() {
+std::vector<float> IrWorker::last_ir(bool right) {
     std::lock_guard<std::mutex> l(res_mu_);
-    return ir_;
+    return right && !ir_r_.empty() ? ir_r_ : ir_;
 }
 
 int IrWorker::last_fs() {
@@ -110,12 +110,16 @@ void IrWorker::run() {
             pending_ = false;
             resend_ = false;
         }
-        std::vector<float> h;
+        std::vector<float> h, hr;
         std::chrono::steady_clock::time_point t0;
         if (build) {
             const float hb = host_bpm();
             t0 = std::chrono::steady_clock::now();
             build_ir(c, p, fs, h, hb);
+            if (p.ir_source == 2) {
+                build_ir(c, p, fs, hr, hb, 1);
+                hr.resize(h.size(), 0.0f);
+            }
             built_bpm = effective_bpm(p, hb);
             fade_ms_.store(p.canvas_fade_ms, std::memory_order_relaxed);
             last_c = std::move(c);
@@ -124,11 +128,15 @@ void IrWorker::run() {
             have_last = true;
             std::lock_guard<std::mutex> l(res_mu_);
             ir_ = h;
+            ir_r_ = hr;
             ir_fs_ = (int)fs;
         } else {
-            h = last_ir();
+            std::lock_guard<std::mutex> l(res_mu_);
+            h = ir_;
+            hr = ir_r_;
             if (h.empty()) continue;
         }
+        right_ = hr.empty() ? nullptr : hr.data();
         bool first = true;
         std::chrono::steady_clock::duration built{};
         // Hand over; retry while a crossfade is running, unless newer work arrives.
@@ -502,10 +510,12 @@ void Painter::update(float fs) {
 }
 
 void Painter::post_if_changed(float fs) {
+    m_.fs = fs;
     tick_shape();
     const bool shape = m_.prm.ir_source == 2;
     shape_moved_ = false;
-    if (shape && auto_apply_ && std::memcmp(m_.prm.shape_at.v, posted_prm_.shape_at.v, sizeof m_.prm.shape_at.v)) {
+    if (shape && auto_apply_ && (std::memcmp(m_.prm.shape_at.v, posted_prm_.shape_at.v, sizeof m_.prm.shape_at.v) ||
+                                  std::memcmp(m_.prm.shape_at.pc, posted_prm_.shape_at.pc, sizeof m_.prm.shape_at.pc))) {
         // A moving shape is built anew again and again: every 40 ms, or as often as
         // keeps the worker near a fifth of one core. A key is heard at once.
         const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - last_post_).count();

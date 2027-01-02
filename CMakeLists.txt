@@ -82,7 +82,8 @@ endif()
 add_library(kc_model STATIC desktop/shared/canvas_model.cpp desktop/shared/image_io.cpp
   desktop/shared/live_runner.cpp desktop/shared/midi_map.cpp desktop/shared/presets.cpp
   desktop/shared/fx_model.cpp desktop/shared/front_model.cpp desktop/shared/shape.cpp desktop/shared/shape_solve.cpp
-  desktop/shared/shape_film.cpp)
+  desktop/shared/shape_film.cpp
+  desktop/shared/chord_ear.cpp)
 if(APPLE)
   target_sources(kc_model PRIVATE desktop/shared/shape_film_mac.mm)
   set_source_files_properties(desktop/shared/shape_film_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

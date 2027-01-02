@@ -11,6 +11,7 @@
 #include <string>
 
 #include "canvas_model.h"
+#include "chord_ear.h"
 #include "shape.h"
 using namespace kcui;
 static int fails = 0;
@@ -279,7 +280,9 @@ int main(int argc, char** argv) {
             CHECK(k > 1 || en > 1e-3, "%s %d is silent: %g", shape_name(kind), k, en);
         }
         // Turning is smooth: a degree changes little, 40 degrees changes something.
-        ShapeNow a, b; b.v[kSkTurn] = 1; 
+        for (float tuned : {0.0f, 1.0f}) {
+        ShapeNow a, b; b.v[kSkTurn] = 1;
+        a.v[kSkHarmony] = b.v[kSkHarmony] = tuned; a.v[kSkBloom] = b.v[kSkBloom] = 0;
         std::vector<float> x, y, z;
         shape_response(c, a, &m, &film, 48000, 1 << 18, x);
         shape_response(c, b, &m, &film, 48000, 1 << 18, y);
@@ -287,7 +290,8 @@ int main(int argc, char** argv) {
         shape_response(c, b, &m, &film, 48000, 1 << 18, z);
         auto alike = [](const std::vector<float>& p, const std::vector<float>& q) { double i = 0, j = 0, k = 0; for (size_t n = 0; n < p.size(); ++n) i += p[n] * q[n], j += p[n] * p[n], k += q[n] * q[n]; return i / std::sqrt(j * k + 1e-30); };
         CHECK(alike(x, y) > 0.8, "%s jumps when turned a little: %.3f", shape_name(kind), alike(x, y));
-        CHECK(alike(x, z) < 0.995, "%s does not notice turning: %.4f", shape_name(kind), alike(x, z));
+        CHECK(kind == kShFilm && tuned > 0 ? true : alike(x, z) < 0.995, "%s does not notice turning: %.4f", shape_name(kind), alike(x, z));
+        }  // (the film here is noise: every chord of it is the same)
         ShapeWire w; std::vector<float> pr;
         shape_wire(kind, 3.5f, &m, w);
         shape_project(w, 30, 50, pr);
@@ -385,6 +389,39 @@ int main(int argc, char** argv) {
             double e = 0, pk = 0; for (float x : h) e += x * x, pk = std::max<double>(pk, std::fabs(x));
             std::printf("%-26s %6.1f ms, %5.2f s, energy %.3f, peak %.3f\n", q.name, ms_since(t0), h.size() / 48000.0, e, pk);
         }
+    }
+    // ---- Harmony: only notes of the scale, two different ears; the chord ear
+    {
+        ShapeChoice c; c.scale = kScMajor; c.key = 2;
+        kc::FxSettings fs; fs.shape[kSkBloom] = 0;
+        ShapeNow n = shape_now(c, fs.shape, nullptr, 0, -1);
+        CHECK(n.pc[2] == 1 && n.pc[6] == 1 && n.pc[9] == 1 && n.pc[5] == 0 && n.pc[0] == 0, "D major");
+        std::vector<float> l, r;
+        shape_response(c, n, nullptr, nullptr, 48000, 1 << 17, l);
+        shape_response(c, n, nullptr, nullptr, 48000, 1 << 17, r, 1);
+        auto at = [&](double f) { double a = 0, b = 0; for (size_t i = 0; i < l.size(); ++i) a += l[i] * std::cos(6.283185307 * f * i / 48000), b += l[i] * std::sin(6.283185307 * f * i / 48000); return std::hypot(a, b); };
+        double in = 0, off = 0;
+        for (int k = 50; k < 86; ++k) { const double v = at(440 * std::pow(2.0, (k - 69) / 12.0)); (n.pc[k % 12] > 0 ? in : off) += v * v; }
+        CHECK(off < 0.01 * in, "outside the scale: %g of %g", off, in);
+        double a = 0, b = 0, d = 0;
+        for (size_t i = 0; i < std::min(l.size(), r.size()); ++i) a += l[i] * r[i], b += l[i] * l[i], d += r[i] * r[i];
+        CHECK(std::fabs(a) < 0.8 * std::sqrt(b * d) && d > 0.5 * b && d < 2 * b, "ears: %g, %g, %g", a, b, d);
+        // A chord of plucked-like notes, then noise, then silence, through the tap.
+        static kc::InputTap tap;
+        ChordEar ear;
+        std::vector<float> x(48000);
+        auto feed = [&] { for (size_t i = 0; i < x.size(); i += 480) { tap.push(&x[i], 480); ear.tick(tap, 48000, 0.01f); } };
+        auto chord = [&](std::vector<int> notes) { for (size_t i = 0; i < x.size(); ++i) { x[i] = 0; for (int q : notes) for (int h = 1; h < 7; ++h) x[i] += (float)(0.1 / h * std::sin(6.283185307 * h * 440 * std::pow(2.0, (q - 69) / 12.0) * i / 48000)); } };
+        auto is = [&](std::vector<int> want, const char* what) {
+            const float* w = ear.heard();
+            for (int k = 0; k < 12; ++k) { const bool on = std::find(want.begin(), want.end(), k) != want.end(); CHECK(on ? w[k] > 0.4f : w[k] < 0.3f, "%s: note %d %.2f", what, k, w[k]); }
+        };
+        CHECK(!ear.tick(tap, 48000, 0.1f), "hears nothing yet");
+        chord({57, 60, 64}); feed(); is({9, 0, 4}, "A minor");
+        chord({53, 57, 60}); feed(); is({5, 9, 0}, "F major");
+        for (float& v : x) v = (float)((int)(g() % 2001) - 1000) * 3e-4f;
+        feed(); is({5, 9, 0}, "noise changes nothing");
+        std::fill(x.begin(), x.end(), 0.0f); feed(); is({5, 9, 0}, "silence changes nothing");
     }
     std::printf(fails ? "%d FAILED\n" : "SHAPES PASSED\n", fails);
     return fails != 0;

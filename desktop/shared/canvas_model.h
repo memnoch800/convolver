@@ -362,7 +362,8 @@ private:
 };
 
 // Impulse response for the canvas: returns the length written to out.
+// ear: 1 = the right one, which hears a shape from a little further round (else the same).
 int build_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& out,
-             float host_bpm = 0.0f);
+             float host_bpm = 0.0f, int ear = 0);
 
 }  // namespace kcui

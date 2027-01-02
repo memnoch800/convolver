@@ -40,7 +40,7 @@ const char* shape_help(int kind);
 // automate them. Saved by number: add at the end (and raise kc::kShapeKnobs).
 enum ShapeKnob {
     kSkSize = 0, kSkDim, kSkTurn, kSkTwist, kSkSpeed, kSkMotion, kSkRoom, kSkMorph, kSkTime, kSkMaterial,
-    kSkStiff, kSkStrikeX, kSkStrikeY, kSkListenX, kSkListenY
+    kSkStiff, kSkStrikeX, kSkStrikeY, kSkListenX, kSkListenY, kSkHarmony, kSkBloom
 };
 const kc::FxParamInfo& shape_knob(int k);
 // Does this knob do anything for this shape?
@@ -79,12 +79,18 @@ bool decode_gif(const std::vector<unsigned char>& file, FilmMaker& out);  // ima
 bool load_film(const std::string& path, ShapeFilm& out, std::string& error);
 bool is_film_file(const std::string& path);  // .gif .mp4 .mov .m4v
 
+// Which notes Harmony lets ring. Saved by number: add at the end.
+enum ShapeScale { kScFollow = 0, kScMajor, kScMinor, kScMajorPenta, kScMinorPenta, kScFifths, kScDorian, kScWhole, kScChromatic, kShapeScales };
+const char* shape_scale_name(int s);
+
 // Choices that are not knobs (part of Params).
 struct ShapeChoice {
     int a = kShCube, b = kShKlein;  // Morph goes from a to b
     bool sync = false;      // one turn every `beats` instead of Speed
     float beats = 4.0f;
     bool keys = false;      // the last played key sets the size
+    int scale = kScFollow;  // Harmony: what you play, or a scale on `key` (0 = C)
+    int key = 9;
     int src[kc::kShapeKnobs] = {};    // kc::FxModSource moving each knob
     float amt[kc::kShapeKnobs] = {};  // -1..1 of its range
     bool operator==(const ShapeChoice& o) const;
@@ -93,14 +99,16 @@ struct ShapeChoice {
 // One moment: every knob in plain units, cables and motion added.
 struct ShapeNow {
     float v[kc::kShapeKnobs];
+    float pc[12];  // how much each of the twelve notes may ring, C first
     ShapeNow();  // the defaults
 };
 // Position in the turn (in turns) after the Motion knob: 0 smooth, then steps
 // (16 per turn), then jumps to places that depend only on the step's number.
 double shape_motion(double turns, float motion);
 // Knobs (normalized) + cables (mod: one value per kc::FxModSource, may be null) + motion
-// + the last key (-1 none) -> the moment to build. turns: time as turns of the shape.
-ShapeNow shape_now(const ShapeChoice& c, const float* knobs, const float* mod, double turns, int note);
+// + the last key (-1 none) + the twelve notes heard (ChordEar; null: nothing yet) -> the moment to build. turns: time as turns of the shape.
+ShapeNow shape_now(const ShapeChoice& c, const float* knobs, const float* mod, double turns, int note,
+                   const float* heard = nullptr);
 
 // Ready-made settings to start from.
 struct ShapeStart {
@@ -108,6 +116,8 @@ struct ShapeStart {
     int a, b;
     float beats;          // > 0: one turn every so many beats
     float v[kSkStrikeX];  // Size .. Stiffness, plain units
+    float harmony, bloom;
+    int scale;  // ShapeScale; the key stays as it is
 };
 const std::vector<ShapeStart>& shape_starts();
 void apply_shape_start(const ShapeStart& s, ShapeChoice& c, float* knobs);
@@ -121,9 +131,10 @@ void shape_tones(int kind, const ShapeNow& s, const ShapeMesh* mesh, const Shape
 void shape_echoes(int kind, const ShapeNow& s, const ShapeMesh* mesh, const ShapeFilm* film, float t_max, float rate,
                   std::vector<ShapeEcho>& out);
 
-// The response at sample rate fs, at most max_len samples, unit energy or less.
+// The response at sample rate fs, at most max_len samples, unit energy or less. ear: 0 left,
+// 1 right, which hears the shape from a few degrees further round.
 void shape_response(const ShapeChoice& c, const ShapeNow& s, const ShapeMesh* mesh, const ShapeFilm* film, float fs,
-                    int max_len, std::vector<float>& h);
+                    int max_len, std::vector<float>& h, int ear = 0);
 
 // Lines to draw, in 3 to 8 dimensions, each about 1 in size.
 struct ShapeWire {
