@@ -386,6 +386,7 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
 
 void KspacePlugin::apply_param(ParamID id, double n) {
     const double p = to_plain(id, n);
+    if (id <= kBypass) held_[id] = -1.0f;
     switch (id) {
         case kWet: wet_ = (float)p; break;
         case kDry: dry_ = (float)p; break;
@@ -393,6 +394,14 @@ void KspacePlugin::apply_param(ParamID id, double n) {
         case kBypass: bypass_ = p >= 0.5; break;
         default: break;
     }
+}
+
+// The host moved a knob. The audio gets the value through process(), in time
+// with its automation, so it is not applied here, only kept for getState().
+tresult PLUGIN_API KspacePlugin::setParamNormalized(ParamID id, ParamValue value) {
+    const tresult r = SingleComponentEffect::setParamNormalized(id, value);
+    if (r == kResultOk && id <= kBypass) held_[id] = (float)std::clamp(value, 0.0, 1.0);
+    return r;
 }
 
 tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
@@ -573,7 +582,11 @@ tresult PLUGIN_API KspacePlugin::getState(IBStream* s) {
     std::vector<std::uint8_t> blob;
     painter_->serialize(blob);
     const std::uint32_t magic = 0x5056434B, ver = 1, n = (std::uint32_t)blob.size();
-    const double p[4] = {wet_.load(), dry_.load(), out_.load(), bypass_.load() ? 1.0 : 0.0};
+    double p[4] = {wet_.load(), dry_.load(), out_.load(), bypass_.load() ? 1.0 : 0.0};
+    for (int i = 0; i < 4; ++i) {  // ids 0..3 are wet, dry, out, bypass
+        const float h = held_[i].load();
+        if (h >= 0.0f) p[i] = to_plain((ParamID)i, h);
+    }
     int32 w = 0;
     s->write((void*)&magic, 4, &w);
     s->write((void*)&ver, 4, &w);

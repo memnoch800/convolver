@@ -40,6 +40,9 @@ New in 0.13: effects rack
 - Modulation: 2 LFOs (free or tempo-synced), 2 envelope followers, 4
   macros (MIDI mapping preset "Effects rack: macros and feedback",
   CC 20-24), 8 routing slots.
+- Each LFO has an Offset (swing only up, or only down). Click the plug at
+  a driven knob to set how far its cable moves it, From and To, in Hz,
+  ms or dB.
 - Feedback loop with delay, damping, drive and low cut; amounts above 1
   self-oscillate and are held back by saturation. Careful with levels.
 - Capture: save a sine sweep, play it through a pedal / amp / plugin,

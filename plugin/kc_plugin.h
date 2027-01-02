@@ -59,6 +59,7 @@ public:
     uint32 PLUGIN_API getTailSamples() SMTG_OVERRIDE { return (uint32)ir_len_.load(); }
     tresult PLUGIN_API setState(IBStream* state) SMTG_OVERRIDE;
     tresult PLUGIN_API getState(IBStream* state) SMTG_OVERRIDE;
+    tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue value) SMTG_OVERRIDE;
     IPlugView* PLUGIN_API createView(FIDString name) SMTG_OVERRIDE;
 
     // IMidiMapping: CCs, aftertouch and pitch bend on any channel of the
@@ -167,6 +168,9 @@ private:
 
     std::atomic<float> wet_{0.7f}, dry_{1.0f}, out_{0.7f};
     std::atomic<bool> bypass_{false};
+    // Values the host set (normalized) that process() has not been given yet,
+    // e.g. while no audio runs; < 0: none. getState() saves these.
+    std::atomic<float> held_[4] = {{-1.0f}, {-1.0f}, {-1.0f}, {-1.0f}};
     std::atomic<float> in_peak_{0.0f}, out_peak_{0.0f}, side_peak_{0.0f};
 };
 
