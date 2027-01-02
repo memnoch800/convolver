@@ -366,9 +366,9 @@ std::string knob_target_name(const kc::FxSettings& s, int slot, int param) {
     return tname;
 }
 
-// Compute current normalized modulation value (typically -1..1 for LFOs, 0..1 for Env/Macro).
+// Compute current normalized modulation value (-1..1 plus its offset for LFOs, 0..1 for Env/Macro).
 float source_meter_value(const RackBoard& b, const kc::FxSettings& s, int src) {
-    if (b.meter) return std::clamp(b.meter(src), -1.0f, 1.0f);
+    if (b.meter) return std::clamp(b.meter(src), -2.0f, 2.0f);  // an LFO with its offset
     if (src >= kc::kModMacro1 && src <= kc::kModMacro4)
         return std::clamp(s.macro[src - kc::kModMacro1], 0.0f, 1.0f);
     return 0.0f;
@@ -596,6 +596,35 @@ void add_menu_entry(kc::FxSettings& s, int type, int& sel, const RackBoard& b) {
 }
 
 }  // namespace
+
+bool mod_range_field(const char* label, const kc::FxSettings& s, kc::FxMod& m, int end) {
+    float r[2];
+    fx_mod_range(s, m, r[0], r[1]);
+    const int type = m.slot >= kFbSlot ? (int)kc::kFxFeedback : s.slot[std::max(m.slot, 0)].type;
+    const kc::FxParamInfo mix{"Mix", 0.0f, 100.0f, 100.0f, 0, "%", nullptr};
+    const kc::FxParamInfo* p = m.param < 0 ? &mix : kc::fx_params(type);
+    if (!p || (m.param >= 0 && m.param >= kc::fx_param_count(type))) {
+        ImGui::TextDisabled("-");
+        return false;
+    }
+    if (m.param >= 0) p += m.param;
+    // Whole-number knobs keep their fractions here, or a slow drag would stick.
+    float v = p->scale == 1 ? kc::fx_to_plain(*p, r[end]) : p->lo + r[end] * (p->hi - p->lo);
+    std::string fmt = p->hi - p->lo >= 50.0f ? "%.1f" : "%.2f";
+    if (p->unit && p->unit[0]) fmt += std::string(" ") + (p->unit[0] == '%' ? "%%" : p->unit);
+    const bool changed = ImGui::DragFloat(label, &v, (p->hi - p->lo) * 0.002f, p->lo, p->hi, fmt.c_str(),
+                                          ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoRoundToFormat |
+                                              (p->scale == 1 ? ImGuiSliderFlags_Logarithmic : 0));
+    if (changed) {
+        r[end] = kc::fx_to_norm(*p, v);
+        fx_mod_set_range(s, m, r[0], r[1]);
+    }
+    show_tip(end == 0 ? "Where the knob is when the source is at its lowest. Drag (Alt: finer, Shift: faster), or "
+                        "Ctrl+click to type. Turning the knob itself moves the whole range."
+                      : "Where the knob is when the source is at its highest. Set it below From to turn the "
+                        "movement around. Drag (Alt: finer, Shift: faster), or Ctrl+click to type.");
+    return changed;
+}
 
 void RackBoard::draw(FxState& f, std::string& message, float height) {
     kc::FxSettings& s = f.s;
@@ -1355,9 +1384,18 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
             ImVec2 kc_pt;
             bool khov = false;
             if (board_knob(id_buf, "Rate", vbuf, &norm, def_norm, 12.0f, scol, false,
-                           "Speed of this wave.", ImVec2(mbb.Min.x + 42.0f, mbb.Min.y + 24.0f),
-                           56.0f, kc_pt, khov, child_clip)) {
+                           "Speed of this wave.", ImVec2(mbb.Min.x + 35.0f, mbb.Min.y + 24.0f),
+                           34.0f, kc_pt, khov, child_clip)) {
                 lfo.rate_hz = std::exp(lo_log + norm * (hi_log - lo_log));
+            }
+            norm = 0.5f + 0.5f * lfo.offset;
+            std::snprintf(vbuf, sizeof vbuf, "%+.2f", lfo.offset);
+            std::snprintf(id_buf, sizeof id_buf, "##srcoff%d", src);
+            if (board_knob(id_buf, "Offset", vbuf, &norm, 0.5f, 12.0f, scol, false,
+                           "Shifts the whole wave. 0: it swings both ways around the knob. +1: only upwards. "
+                           "-1: only downwards. Double-click: back to 0.",
+                           ImVec2(mbb.Min.x + 69.0f, mbb.Min.y + 24.0f), 34.0f, kc_pt, khov, child_clip)) {
+                lfo.offset = std::clamp(2.0f * norm - 1.0f, -1.0f, 1.0f);
             }
         } else if (src >= kc::kModMacro1 && src <= kc::kModMacro4) {
             float& macro = s.macro[src - kc::kModMacro1];
@@ -1433,14 +1471,15 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
                 dot_col = mod_source_color(m.src);
             }
             const ImU32 mc = mod_source_color(m.src);
-            const float n_end = std::clamp(g.base_norm + m.amount, 0.0f, 1.0f);
-            const float seg_a = a0 + std::min(g.base_norm, n_end) * (a1 - a0);
-            const float seg_b = a0 + std::max(g.base_norm, n_end) * (a1 - a0);
+            float from, to;
+            fx_mod_range(s, m, from, to);
+            const float seg_a = a0 + std::min(from, to) * (a1 - a0);
+            const float seg_b = a0 + std::max(from, to) * (a1 - a0);
             if (seg_b - seg_a > 1e-3f) {
                 dl->PathArcTo(g.center, g.radius + 3.5f, seg_a, seg_b, 28);
                 dl->PathStroke(with_alpha(mc, 0.85f), 0, 2.2f);
             }
-            sum_offset += m.amount * source_meter_value(*this, s, m.src);
+            sum_offset += m.amount * source_meter_value(*this, s, m.src) + m.offset;
         }
         if (first_link < 0) continue;
 
@@ -1502,6 +1541,7 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
                         s.mod[free_idx].slot = g.slot;
                         s.mod[free_idx].param = g.param;
                         s.mod[free_idx].amount = 0.30f;
+                        s.mod[free_idx].offset = 0.0f;
                         st.selected_mod_idx = free_idx;
                     } else {
                         message = "All 8 modulation links are in use. Unplug one first.";
@@ -1546,8 +1586,17 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
 
             kc::FxMod& cur = s.mod[st.popup_mod_idx];
             ImGui::SetNextItemWidth(160.0f);
-            ImGui::SliderFloat("Amount", &cur.amount, -1.0f, 1.0f, "%+.2f");
-            show_tip("How far this source moves the knob. Negative turns it the other way.");
+            mod_range_field("From", s, cur, 0);
+            ImGui::SetNextItemWidth(160.0f);
+            mod_range_field("To", s, cur, 1);
+            ImGui::Separator();
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::DragFloat("Amount", &cur.amount, 0.002f, -1.0f, 1.0f, "%+.3f", ImGuiSliderFlags_AlwaysClamp);
+            show_tip("How far this source moves the knob, as a share of its travel. Negative turns it the other way. "
+                     "Ctrl+click to type.");
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::DragFloat("Offset", &cur.offset, 0.002f, -1.0f, 1.0f, "%+.3f", ImGuiSliderFlags_AlwaysClamp);
+            show_tip("Shifts the range of this cable only, as a share of the knob's travel. Ctrl+click to type.");
             if (ImGui::Button("Unplug")) {
                 cur = kc::FxMod();
                 if (st.selected_mod_idx == st.popup_mod_idx) st.selected_mod_idx = -1;

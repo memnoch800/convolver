@@ -482,6 +482,24 @@ static void test_fx_feedback_mods() {
                   std::fabs(env - 0.5f) < 0.01f,
               "modulation");
     }
+    // Offsets: LFO offset +1 swings 0..2; a cable's offset shifts it, also at amount 0.
+    for (int mode = 0; mode < 3; ++mode) {
+        FxRig r;
+        FxSettings s;
+        s.lfo[0].rate_hz = 4.0f;
+        s.lfo[0].offset = mode == 0 ? 1.0f : 0.0f;
+        s.mod[0].src = kModLfo1;
+        s.mod[0].amount = mode == 2 ? 0.0f : 0.125f;
+        s.mod[0].offset = mode == 0 ? 0.0f : -0.125f;
+        r.rack.mailbox().publish(s);
+        std::vector<float> x(48000, 0.5f), y(x.size());
+        for (size_t i = 0; i < x.size(); i += 64) r.rack.process(&x[i], nullptr, &y[i], 64);
+        const auto mm = std::minmax_element(y.begin() + 24000, y.end());
+        // The response gain's whole travel is 48 dB.
+        const float lo = mode == 0 ? 0.5f : mode == 1 ? 0.1259f : 0.2506f, hi = mode == 0 ? 1.9905f : mode == 1 ? 0.5f : 0.2506f;
+        CHECK(std::fabs(*mm.first - lo) < 0.01f && std::fabs(*mm.second - hi) < 0.03f, "offset %d: %.3f .. %.3f", mode,
+              *mm.first, *mm.second);
+    }
 }
 
 static void test_fx() {

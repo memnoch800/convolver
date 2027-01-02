@@ -123,7 +123,9 @@ turn Mix to 100 %.
 **Effects** is a pedalboard: pedals in a row (drag to reorder, + to add,
 the lamp switches them off), a feedback cable from *Loop out* to *Loop in*,
 and cables from LFOs, envelopes and macros to any knob. The audio path is
-always one line; up to 8 pedals and 8 modulation cables. The stages have
+always one line; up to 8 pedals and 8 modulation cables. Click the plug at a
+driven knob to set how far its cable moves it, *From* and *To*, in Hz, ms or dB;
+each LFO has an *Offset* to swing only up or only down. The stages have
 musical names now:
 
 | Pedal | Name in docs/EFFECTS.md |

@@ -337,14 +337,21 @@ live level and use the crossfade to tame it.
 
 * **2 LFOs**: sine, triangle, saw up/down, square, sample-and-hold and drift
   (smoothed random). Free rate in Hz, or tempo-synced (one cycle every N
-  beats).
+  beats). **Offset** (−1..1) is added to the wave: 0 swings both ways around
+  the knob, +1 only upwards (0..2), −1 only downwards (−2..0).
 * **2 envelope followers**: on the input, the sidechain or the output, with
   attack, release and sensitivity. The envelope reaches 1 at `−gain_db` dBFS.
 * **4 macros**: plain 0..1 knobs. They can be MIDI-mapped (mapping preset
   "Effects rack: macros and feedback", CC 20 to 23).
 * **8 routing slots**: source → (stage, parameter), with an amount of −1..1 of
   that parameter's range. Several slots on one parameter add up. A stage's Mix
-  and the feedback loop's parameters can be targets too.
+  and the feedback loop's parameters can be targets too. Each slot also has an
+  offset of −1..1: it adds `amount · source + offset`.
+* **From / To**: the same two numbers in the knob's own units (Hz, ms, dB):
+  where this cable alone takes the knob at the source's lowest and highest
+  value. Click the plug at a driven knob to set them; drag (Alt: finer) or
+  Ctrl+click to type. To below From inverts the movement. Both move along when
+  the knob or the LFO's Offset is turned.
 
 Modulation is applied to the normalized value (so a log-scaled cutoff sweeps
 musically) and updated every 32 samples. When stages are moved, routing slots

@@ -264,6 +264,39 @@ static void test_fx_editing() {
         for (int i = 0; i < f.s.n; ++i) has_resp |= f.s.slot[i].type == kc::kFxResponse;
         CHECK(f.s.n >= 1 && has_resp, "rack preset %d has the response", k);
     }
+    // A cable's range: any two ends, from any knob position and LFO offset.
+    for (int src : {(int)kc::kModLfo1, (int)kc::kModEnv1})
+        for (float off : {-1.0f, 0.0f, 0.4f, 1.0f})
+            for (float knob : {0.0f, 0.3f, 1.0f})
+                for (float from : {0.0f, 0.25f, 1.0f})
+                    for (float to : {0.0f, 0.6f, 1.0f}) {
+                        kc::FxSettings q;
+                        q.lfo[0].offset = off;
+                        q.slot[0].p[0] = knob;
+                        q.mod[0].src = src;
+                        kcui::fx_mod_set_range(q, q.mod[0], from, to);
+                        float a1, b1;
+                        kcui::fx_mod_range(q, q.mod[0], a1, b1);
+                        CHECK(std::fabs(a1 - from) < 1e-5f && std::fabs(b1 - to) < 1e-5f &&
+                                  std::fabs(q.mod[0].amount) <= 1.0f,
+                              "range %g..%g came back as %g..%g", from, to, a1, b1);
+                    }
+    {
+        kcui::FxState o, back;
+        std::vector<std::uint8_t> plain, blob;
+        kcui::serialize_fx(o, plain);
+        o.s.lfo[1].offset = -0.5f;
+        o.s.mod[7].offset = 0.25f;
+        kcui::serialize_fx(o, blob);
+        std::size_t used = 0;
+        CHECK(blob.size() == plain.size() + 44, "offsets are only written when set");
+        CHECK(kcui::deserialize_fx(blob.data(), blob.size(), &used, back) && used == blob.size() &&
+                  back.s.lfo[1].offset == -0.5f && back.s.mod[7].offset == 0.25f,
+              "offsets saved and loaded");
+        CHECK(kcui::deserialize_fx(plain.data(), plain.size(), &used, back) && back.s.lfo[1].offset == 0.0f &&
+                  back.s.mod[7].offset == 0.0f,
+              "older state: no offsets");
+    }
     // Kernel from a shape and its matrix.
     kcui::FxState f;
     kcui::fx_kernel_shape(0, 8, 1, f);

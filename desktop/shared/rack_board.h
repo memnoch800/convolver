@@ -13,6 +13,10 @@
 
 namespace kcui {
 
+// A field with one end of a modulation cable's range in the knob's own units
+// (end 0: source lowest, 1: source highest). Drag, or Ctrl+click to type.
+bool mod_range_field(const char* label, const kc::FxSettings& s, kc::FxMod& m, int end);
+
 class RackBoard {
 public:
     // Set once by the host.

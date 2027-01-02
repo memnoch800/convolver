@@ -94,6 +94,7 @@ struct FxLfo {
     float rate_hz = 0.5f;
     bool sync = false;      // rate from the tempo: one cycle every `beats`
     float beats = 4.0f;
+    float offset = 0.0f;    // -1..1, added to the wave: +1 swings 0..2, -1 swings -2..0
 };
 enum FxEnvSource { kEnvInput = 0, kEnvSidechain, kEnvOutput };
 struct FxEnv {
@@ -118,6 +119,8 @@ struct FxMod {
     int slot = 0;   // 0..kFxSlots-1, or kFxSlots for the feedback loop
     int param = 0;  // -1 = the stage's mix
     float amount = 0.0f;  // -1..1 of the parameter's range
+    float offset = 0.0f;  // -1..1, a constant shift: adds amount * source + offset
+    bool active() const { return src > kModNone && src < kModSources && (amount != 0.0f || offset != 0.0f); }
 };
 
 struct FxSettings {

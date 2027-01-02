@@ -174,7 +174,7 @@ void fx_remove_stage(kc::FxSettings& s, int idx) {
     follow_tables(s, old, old_n, order);
     for (kc::FxMod& m : s.mod) {
         if (m.slot == kc::kFxSlots) continue;
-        if (m.slot == idx) m.src = kc::kModNone;
+        if (m.slot == idx) m = kc::FxMod();
         else if (m.slot > idx) --m.slot;
     }
 }
@@ -198,6 +198,41 @@ void fx_move_stage(kc::FxSettings& s, int from, int to) {
     for (int j = 0; j < s.n; ++j) where[order[j]] = j;
     for (kc::FxMod& m : s.mod)
         if (m.slot < s.n) m.slot = where[m.slot];
+}
+
+// ---------------------------------------------------------------- modulation range
+namespace {
+// Lowest and highest value of a modulation source.
+void source_range(const kc::FxSettings& s, int src, float& lo, float& hi) {
+    lo = 0.0f;
+    hi = 1.0f;
+    if (src == kc::kModLfo1 || src == kc::kModLfo2) {
+        const float o = s.lfo[src - kc::kModLfo1].offset;
+        lo = o - 1.0f;
+        hi = o + 1.0f;
+    }
+}
+float knob_norm(const kc::FxSettings& s, const kc::FxMod& m) {
+    const kc::FxSlot& sl = m.slot >= kc::kFxSlots ? s.feedback : s.slot[std::max(m.slot, 0)];
+    return m.param < 0 ? sl.mix : sl.p[std::min(m.param, kc::kFxParams - 1)];
+}
+}  // namespace
+
+void fx_mod_range(const kc::FxSettings& s, const kc::FxMod& m, float& from, float& to) {
+    float lo, hi;
+    source_range(s, m.src, lo, hi);
+    const float base = knob_norm(s, m) + m.offset;
+    from = std::clamp(base + m.amount * lo, 0.0f, 1.0f);
+    to = std::clamp(base + m.amount * hi, 0.0f, 1.0f);
+}
+
+void fx_mod_set_range(const kc::FxSettings& s, kc::FxMod& m, float from, float to) {
+    float lo, hi;
+    source_range(s, m.src, lo, hi);
+    from = std::clamp(from, 0.0f, 1.0f);
+    to = std::clamp(to, 0.0f, 1.0f);
+    m.amount = (to - from) / (hi - lo);  // never beyond -1..1, nor is the offset
+    m.offset = std::clamp(from - knob_norm(s, m) - m.amount * lo, -1.0f, 1.0f);
 }
 
 // ---------------------------------------------------------------- rack presets

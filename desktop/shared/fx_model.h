@@ -38,6 +38,12 @@ int fx_add_stage(kc::FxSettings& s, int type);
 void fx_remove_stage(kc::FxSettings& s, int index);
 // Moves a stage; modulation slots that point at stages follow them.
 void fx_move_stage(kc::FxSettings& s, int from, int to);
+// Where one modulation cable takes its knob (normalized 0..1, held at the
+// knob's ends): from = with the source at its lowest, to = at its highest.
+// The knob's own setting is included; other cables on the knob are not.
+void fx_mod_range(const kc::FxSettings& s, const kc::FxMod& m, float& from, float& to);
+// Sets amount and offset so that the cable sweeps exactly from..to (from > to: inverted).
+void fx_mod_set_range(const kc::FxSettings& s, kc::FxMod& m, float from, float to);
 // Latency the chain adds (its spectral stages), in samples.
 int fx_latency(const kc::FxSettings& s);
 // How many more stages of this type the chain can take.
