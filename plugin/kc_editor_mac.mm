@@ -258,11 +258,11 @@ using kcvst::KspaceEditor;
     editor->render_frame((int)px.width, (int)px.height);
     [[self openGLContext] flushBuffer];
     // "Choose audio file": the modal panel runs after this draw, not inside it.
-    if (editor->open_requested()) {
+    if (const int kind = editor->open_requested()) {
         __weak KCEditorView* weak = self;
         dispatch_async(dispatch_get_main_queue(), ^{
             std::string path;
-            if (!kcui::open_audio_file_dialog(nullptr, path)) return;
+            if (!kcui::open_file_dialog(nullptr, path, kind == 2)) return;
             KCEditorView* v = weak;
             if (v && v->editor) v->editor->drop_file(path.c_str());
         });
@@ -468,12 +468,12 @@ void KspaceEditor::render_frame(int fb_w, int fb_h) {
     draw();
     ImGui::Render();
     glViewport(0, 0, fb_w, fb_h);
-    glClearColor(0.05f, 0.06f, 0.07f, 1.0f);
+    glClearColor(0.106f, 0.114f, 0.129f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
 
-bool KspaceEditor::open_requested() { return plugin_->painter().take_open_request(); }
+int KspaceEditor::open_requested() { return plugin_->painter().take_open_request(); }
 
 void KspaceEditor::undo_key(bool redo) {
     if (redo) plugin_->painter().key_redo();

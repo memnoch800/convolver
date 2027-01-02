@@ -147,10 +147,11 @@ static void kspace_pixels(const std::vector<float>& re, const std::vector<float>
         const float m = std::hypot(re[i], im[i]) / peak;
         const float db = m > 0.0f ? 20.0f * std::log10(m) : -1000.0f;
         const float v = std::clamp(1.0f + db / floor_db, 0.0f, 1.0f);
-        // black -> teal -> white
-        px[4 * i + 0] = (unsigned char)(255 * std::clamp(2.0f * v - 1.0f, 0.0f, 1.0f));
-        px[4 * i + 1] = (unsigned char)(255 * std::clamp(1.6f * v, 0.0f, 1.0f));
-        px[4 * i + 2] = (unsigned char)(255 * std::clamp(1.3f * v, 0.0f, 1.0f));
+        // black -> teal -> white; the curve keeps full, noisy canvases from glaring.
+        static const float ramp[5][3] = {{10, 12, 15}, {12, 62, 70}, {28, 128, 140}, {80, 204, 216}, {236, 252, 253}};
+        const float u = 4.0f * std::pow(v, 3.2f);
+        const int k = std::min(3, (int)u);
+        for (int c = 0; c < 3; ++c) px[4 * i + c] = (unsigned char)(ramp[k][c] + (u - (float)k) * (ramp[k + 1][c] - ramp[k][c]));
         px[4 * i + 3] = 255;
     }
 }
@@ -162,8 +163,10 @@ static void image_pixels(const std::vector<float>& mag, std::vector<unsigned cha
     std::nth_element(s.begin(), s.begin() + k, s.end());
     const float ref = s[k] > 0.0f ? s[k] : 1.0f;
     for (int i = 0; i < NX * NY; ++i) {
-        const unsigned char v = (unsigned char)(255.0f * std::clamp(mag[i] / ref, 0.0f, 1.0f));
-        px[4 * i + 0] = px[4 * i + 1] = px[4 * i + 2] = v;
+        const float v = std::clamp(mag[i] / ref, 0.0f, 1.0f);
+        px[4 * i + 0] = (unsigned char)(10.0f + 205.0f * v);
+        px[4 * i + 1] = (unsigned char)(12.0f + 205.0f * v);
+        px[4 * i + 2] = (unsigned char)(15.0f + 205.0f * v);
         px[4 * i + 3] = 255;
     }
 }
@@ -269,6 +272,8 @@ bool Painter::load_image_as(const std::string& path, int what) {
         m_.push_undo();
         m_.set_background(fit, std::vector<float>((size_t)NX * NY, 0.0f));
         m_.prm.mapping = 2;
+        m_.prm.ir_source = 0;  // from any screen: now the picture sounds
+        m_.prm.live_on = false;
         message = std::string("image loaded as a spectrogram") + info;
         return true;
     }
@@ -281,6 +286,8 @@ bool Painter::load_image_as(const std::string& path, int what) {
     }
     m_.push_undo();
     m_.set_background(re, im);
+    m_.prm.ir_source = 0;
+    m_.prm.live_on = false;
     message = std::string("image k-space loaded as the background") + info +
               ". A photo has no phase, so its k-space is conjugate-symmetric.";
     return true;
@@ -298,6 +305,10 @@ void Painter::handle_drop(const std::string& p) {
         std::snprintf(image_path_, sizeof image_path_, "%s", p.c_str());
         // In the spectrogram mapping a dropped picture becomes the spectrogram.
         load_image_as(p, m_.prm.mapping == 2 ? 1 : 0);
+    } else {
+        const std::size_t slash = p.find_last_of("/\\");
+        message = "Cannot use " + (slash == std::string::npos ? p : p.substr(slash + 1)) +
+                  ". Drop a picture (png, jpg, webp, gif, tiff ...), a sound (wav, mp3, flac), a preset or a .cfl scan.";
     }
 }
 
@@ -584,7 +595,9 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel, cons
         // The same sound panel as beside the canvas (Advanced has it in its own panel).
         const float all = ImGui::GetContentRegionAvail().x;
         const float col_w = advanced_ ? 0.0f : std::clamp(all * 0.36f, 300.0f, 440.0f);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
         ImGui::BeginChild("screen", ImVec2(advanced_ ? 0.0f : all - col_w - st.ItemSpacing.x, 0.0f), ImGuiChildFlags_None);
+        ImGui::PopStyleColor();
         if (live_mode) draw_live_screen(fs);
         else draw_file_screen(fs);
         ImGui::EndChild();
@@ -609,8 +622,7 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel, cons
         const ImVec2 ts = ImGui::CalcTextSize(shown_msg_.c_str(), nullptr, false, ssz.x - 40.0f);
         const ImVec2 b0(s0.x + 8.0f, s0.y + ssz.y - ts.y - 22.0f);
         const ImVec2 b1(b0.x + ts.x + 20.0f, b0.y + ts.y + 14.0f);
-        dl->AddRectFilled(b0, b1, IM_COL32(30, 34, 40, (int)(235 * a)), 6.0f);
-        dl->AddRect(b0, b1, IM_COL32(56, 209, 224, (int)(160 * a)), 6.0f);
+        dl->AddRectFilled(b0, b1, IM_COL32(68, 73, 83, (int)(245 * a)), 6.0f);
         dl->AddText(nullptr, 0.0f, ImVec2(b0.x + 10.0f, b0.y + 7.0f), IM_COL32(225, 228, 232, (int)(255 * a)),
                     shown_msg_.c_str(), nullptr, ssz.x - 40.0f);
     }
@@ -789,7 +801,7 @@ void Painter::draw_topbar(float fs) {
         const kc::FxSettings& fs_ = m_.fx.s;
         bool busy = fs_.n != 1 || fs_.slot[0].type != kc::kFxResponse || fs_.feedback.on || m_.prm.artefacts_on();
         bool on = show_rack_window;
-        if (toggle_button("Effects", &on, ImVec2(0, 0), busy ? col::kLive : col::kAccent)) show_rack_window = on;
+        if (toggle_button("Effects", &on, ImVec2(0, 0), col::kAccent)) show_rack_window = on;
         if (busy && !show_rack_window) {
             const ImVec2 a = ImGui::GetItemRectMax();
             ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(a.x - 5.0f, ImGui::GetItemRectMin().y + 5.0f), 3.0f, col::kLive);
@@ -850,7 +862,7 @@ void Painter::draw_file_screen(float fs) {
     // ---- file row
     {
         FontScope f(true);
-        if (ImGui::Button(a ? "Choose another file..." : "Choose audio file...", ImVec2(0.0f, 30.0f))) want_open_ = true;
+        if (ImGui::Button(a ? "Choose another file..." : "Choose audio file...", ImVec2(0.0f, 30.0f))) want_open_ = 1;
     }
     tip("Pick a recording (wav, mp3 or flac) to use as the effect. You can also drag a file onto the window.");
     ImGui::SameLine();
@@ -874,8 +886,8 @@ void Painter::draw_file_screen(float fs) {
     const float wave_h = std::max(70.0f, 0.45f * rest - ImGui::GetTextLineHeightWithSpacing());
     const float resp_h = std::max(60.0f, rest - wave_h - 2.0f * ImGui::GetTextLineHeightWithSpacing());
     {
-        FontScope f(true, 0.85f);
-        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col::kAccent), "THE SOUND USED AS THE ROOM");
+        FontScope f(true);
+        ImGui::TextUnformatted("The sound used as the room");
     }
     if (a) {
         ImGui::SameLine();
@@ -887,12 +899,11 @@ void Painter::draw_file_screen(float fs) {
     ImGui::InvisibleButton("##wave", wsz);
     const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(w0, ImVec2(w0.x + wsz.x, w0.y + wsz.y), IM_COL32(18, 20, 24, 255), 6.0f);
+    dl->AddRectFilled(w0, ImVec2(w0.x + wsz.x, w0.y + wsz.y), col::kFilm, col::kRound);
     if (!a) {
         const char* t = "Drop a .wav, .mp3 or .flac file here, or press Choose audio file";
         const ImVec2 ts = ImGui::CalcTextSize(t);
-        dl->AddRect(w0, ImVec2(w0.x + wsz.x, w0.y + wsz.y), col::kDim, 6.0f, 0, 1.0f);
-        dl->AddText(ImVec2(w0.x + 0.5f * (wsz.x - ts.x), w0.y + 0.5f * (wsz.y - ts.y)), col::kDim, t);
+        dl->AddText(ImVec2(w0.x + 0.5f * (wsz.x - ts.x), w0.y + 0.5f * (wsz.y - ts.y)), col::kFilmDim, t);
     } else {
         // Peaks: 2048 bins over the clip, rebuilt when the clip changes.
         const int bins = 2048;
@@ -917,7 +928,7 @@ void Painter::draw_file_screen(float fs) {
         const float sx0 = w0.x + p.file_start_s * x_of;
         const float sx1 = std::min(w0.x + wsz.x, sx0 + p.file_len_s * x_of);
         dl->AddRectFilled(ImVec2(sx0, w0.y), ImVec2(std::max(sx1, sx0 + 2.0f), w0.y + wsz.y),
-                          (col::kAccent & 0x00FFFFFF) | 0x30000000, 4.0f);
+                          col::kFilmLine);
         const float mid = w0.y + 0.5f * wsz.y, amp = 0.46f * wsz.y / pk;
         const int cols = std::max(1, (int)wsz.x);
         for (int xcol = 0; xcol < cols; ++xcol) {
@@ -929,7 +940,7 @@ void Painter::draw_file_screen(float fs) {
             }
             const float x = w0.x + xcol + 0.5f;
             const bool in = x >= sx0 && x <= sx1;
-            dl->AddLine(ImVec2(x, mid - hi * amp), ImVec2(x, mid - lo * amp + 1.0f), in ? col::kAccent : col::kDim);
+            dl->AddLine(ImVec2(x, mid - hi * amp), ImVec2(x, mid - lo * amp + 1.0f), in ? col::kTrace : IM_COL32(74, 80, 90, 255));
         }
         dl->AddLine(ImVec2(sx0, w0.y), ImVec2(sx0, w0.y + wsz.y), col::kText, 2.0f);
         // Click or drag on the waveform: the used part starts there.
@@ -992,11 +1003,11 @@ void Painter::draw_response(float fs, float height, bool live) {
     }
     const float secs = ir.size() / (float)std::max(1, irfs);
     {
-        FontScope f(true, 0.85f);
-        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(live ? col::kLive : col::kAccent), "WHAT YOU HEAR");
+        FontScope f(true);
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(live ? col::kLive : col::kText), "What you hear");
     }
     ImGui::SameLine();
-    if (!ir.empty()) ImGui::TextDisabled("%.2f s long", secs);
+    if (secs >= 0.001f) ImGui::TextDisabled("%.2f s long", secs);
     else ImGui::TextDisabled("(nothing yet)");
     tip("The effect's response: how one short click on your input would come out. Tall at the start "
         "means a strong, early effect; a long low tail means a long reverb or echo trail.");
@@ -1013,9 +1024,11 @@ void Painter::draw_paint_screen(float fs) {
     const float col_w = advanced_ ? 0.0f : std::clamp(avail.x * 0.36f, 300.0f, 440.0f);
     const float resp_h = std::clamp(avail.y * 0.15f, 56.0f, 110.0f);
 
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::BeginChild("paintleft", ImVec2(advanced_ ? 0.0f : avail.x - col_w - st.ItemSpacing.x, 0.0f),
                       ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleColor();
     // ---- tools
     int tool = tool_ == 1 ? 1 : (brush_mode_ == 1 ? 2 : 0);
     const char* tn[3] = {"Brush", "Pencil", "Eraser"};
@@ -1048,16 +1061,28 @@ void Painter::draw_paint_screen(float fs) {
     toggle_button("Picture", &show_picture_);
     tip("Show the picture the canvas decodes to, next to it. The canvas is the raw 'scan' (MRI "
         "k-space); the picture is what that scan shows.");
-    auto same_line_if_room = [](const char* label) {
-        const float w = ImGui::CalcTextSize(label).x + 2.0f * ImGui::GetStyle().FramePadding.x + ImGui::GetStyle().ItemSpacing.x;
-        if (ImGui::GetItemRectMax().x + w <= ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x) ImGui::SameLine();
+    // All three beside the tools, with short names where space is short.
+    const char* long_names[3] = {"Open picture...", "Random sound", "Clear paint"};
+    const char* short_names[3] = {"Open...###Open picture...", "Random###Random sound", "Clear###Clear paint"};
+    float need = 0.0f;
+    for (const char* l : long_names) need += ImGui::CalcTextSize(l).x + 2.0f * st.FramePadding.x + st.ItemSpacing.x;
+    const bool roomy = ImGui::GetItemRectMax().x + need + 8.0f <= ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    const char* const* names = roomy ? long_names : short_names;
+    auto same_line_if_room = [&](const char* label, float gap) {
+        const float w = gap + ImGui::CalcTextSize(label, nullptr, true).x + 2.0f * st.FramePadding.x;
+        if (ImGui::GetItemRectMax().x + w <= ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x) ImGui::SameLine(0.0f, gap);
     };
-    same_line_if_room("Random sound");
-    if (ImGui::Button("Random sound")) new_random_scan();
+    same_line_if_room(names[0], 16.0f);
+    if (ImGui::Button(names[0])) want_open_ = 2;
+    tip("Turn a picture into sound: png, jpg, webp, gif, tiff, bmp, and heic where the system can read it. Or drop one "
+        "on the window. With Tones it is read as notes, left to right; otherwise it becomes the scan under your paint. "
+        "Undo goes back.");
+    same_line_if_room(names[1], st.ItemSpacing.x);
+    if (ImGui::Button(names[1])) new_random_scan();
     tip("Replace the background with a new randomly generated scan: a different texture to hear and "
         "paint over every time. Undo goes back.");
-    same_line_if_room("Clear paint");
-    if (ImGui::Button("Clear paint")) {
+    same_line_if_room(names[2], st.ItemSpacing.x);
+    if (ImGui::Button(names[2])) {
         m_.push_undo();
         m_.clear_paint();
         message = "Cleared your paint (Undo brings it back)";
@@ -1080,8 +1105,8 @@ void Painter::draw_paint_screen(float fs) {
         ImGui::Image((ImTextureID)(intptr_t)tex_i_, ImVec2(side, side));
         tip("The picture this canvas decodes to (inverse 2-D Fourier transform).");
     }
-    ImGui::TextDisabled("Drag to paint  \xc2\xb7  right-drag erases  \xc2\xb7  wheel zooms  \xc2\xb7  "
-                        "middle-drag pans  \xc2\xb7  hover a spot to see when it sounds");
+    ImGui::TextDisabled("%s", rest.x > 620.0f ? "Drag to paint, right-drag to erase, wheel to zoom, middle-drag to move. Hover to see when a spot sounds."
+                                              : "Drag to paint, right-drag to erase, wheel to zoom.");
     // ---- response
     draw_response(fs, std::max(40.0f, ImGui::GetContentRegionAvail().y - lh), false);
     ImGui::EndChild();
@@ -1102,7 +1127,7 @@ void Painter::draw_paint_column(float fs) {
     draw_sound_panel(fs);
 
     // ---- how the canvas becomes sound
-    section("HOW THE PICTURE BECOMES SOUND");
+    section("How the picture becomes sound");
     {
         const float bw = 0.5f * (ImGui::GetContentRegionAvail().x - st.ItemSpacing.x);
         for (int i = 0; i < 4; ++i) {
@@ -1143,7 +1168,7 @@ void Painter::draw_paint_column(float fs) {
         }
     };
     if (prm.mapping == 2) {
-        section("TIME AND PITCH");
+        section("Time and pitch");
         hint("What the edges of the picture mean: left to right in time, bottom to top in pitch.");
         Row r;
         r.next();
@@ -1165,7 +1190,7 @@ void Painter::draw_paint_column(float fs) {
         tip("Painted strokes start and stop exactly on the beat grid, like quantising.");
         tempo_row();
     } else {
-        section("TIMING");
+        section("Timing");
         hint("How fast the picture is read: close together it is a reverb, further apart you hear single echoes.");
         const int cprs[5] = {16, 32, 64, 128, 256};
         const char* cn[5] = {"16", "32", "64", "128", "256"};
@@ -1217,7 +1242,7 @@ void Painter::draw_paint_column(float fs) {
     }
 
     // ---- overall shape
-    section("LAYERS");
+    section("Layers");
     hint("The background picture and your own paint sound together.");
     {
         Row r;
@@ -1237,14 +1262,14 @@ void Painter::draw_paint_column(float fs) {
 
     // ---- brush
     if (tool_ == 1) {
-        section("PENCIL");
+        section("Pencil");
         Row r;
         r.next();
         knob("Level", &br.level_db, -80.0f, 0.0f, "%.0f dB", kopt(-20.0f));
         tip("How loud each placed cell is, relative to the loudest point (0 dB). -6 dB is about half.");
         return;
     }
-    section(brush_mode_ == 1 ? "ERASER" : "BRUSH");
+    section(brush_mode_ == 1 ? "Eraser" : "Brush");
     hint("Paint on the canvas to add echoes and tones. Every stroke is heard at once.");
     Row r;
     r.next();
@@ -1367,8 +1392,8 @@ void Painter::draw_live_screen(float fs) {
     const float plot_h = disp_h - ImGui::GetTextLineHeightWithSpacing();
     ImGui::BeginGroup();
     {
-        FontScope f(true, 0.85f);
-        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col::kLive), "THE SOUND USED AS THE ROOM");
+        FontScope f(true);
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col::kLive), "The sound used as the room");
     }
     if (!snap.empty()) {
         ImGui::SameLine();
@@ -1392,7 +1417,7 @@ void Painter::draw_live_screen(float fs) {
     ImGui::Dummy(ImVec2(0.0f, ImGui::GetTextLineHeight()));
     if (instant_ok) {
         FontScope f(true);
-        toggle_button("INSTANT", &p.live_instant, bs, col::kLive);
+        toggle_button("Instant", &p.live_instant, bs, col::kLive);
         tip("Follows the sidechain within about 1 ms, so every hit is heard straight away: tight, "
             "rhythmic cross-synthesis. Uses more CPU, growing with Length.");
         ImGui::SameLine();
@@ -1400,11 +1425,11 @@ void Painter::draw_live_screen(float fs) {
     {
         FontScope f(true);
         bool fr = mapper_.frozen();
-        if (toggle_button("FREEZE", &fr, bs, col::kAccent)) mapper_.set_latch(fr, h);
+        if (toggle_button("Freeze", &fr, bs, col::kAccent)) mapper_.set_latch(fr, h);
         tip("Hold the current sound as the room and stop following the sidechain. Press again to follow "
             "it again.");
         ImGui::SameLine();
-        if (ImGui::Button("GRAB", bs)) mapper_.grab_now(h);
+        if (ImGui::Button("Grab", bs)) mapper_.grab_now(h);
         tip("Take a fresh slice of the sidechain right now. While frozen, the new slice replaces the "
             "frozen one.");
     }
@@ -1628,8 +1653,8 @@ void Painter::draw_canvas_overlays(ImDrawList* dl, const ImVec2& p0, float side)
             const ImVec2 ts = ImGui::CalcTextSize(t.c_str());
             const ImVec2 q(p0.x + 6.0f + ax * (side - ts.x - 12.0f), p0.y + 5.0f + ay * (side - ts.y - 10.0f));
             dl->AddRectFilled(ImVec2(q.x - 4.0f, q.y - 2.0f), ImVec2(q.x + ts.x + 4.0f, q.y + ts.y + 2.0f),
-                              IM_COL32(12, 14, 18, 185), 3.0f);
-            dl->AddText(q, IM_COL32(235, 238, 242, 235), t.c_str());
+                              IM_COL32(18, 20, 24, 200), 4.0f);
+            dl->AddText(q, col::kText, t.c_str());
         };
         switch (prm.mapping) {
             case 0:
@@ -1790,12 +1815,12 @@ void Painter::draw_midi_monitor(int lines) {
         if (shown++ >= lines) break;
         const float age = std::chrono::duration<float>(now - e.t).count();
         const bool unmapped = e.result == "unmapped" || e.result == "MIDI control is off";
-        ImGui::PushStyleColor(ImGuiCol_Text, age < 0.6f ? ImVec4(0.2f, 0.9f, 0.8f, 1.0f)
+        ImGui::PushStyleColor(ImGuiCol_Text, age < 0.6f ? ImGui::ColorConvertU32ToFloat4(col::kAccent)
                                                         : ImGui::GetStyleColorVec4(ImGuiCol_Text));
         ImGui::TextUnformatted(e.text.c_str());
         ImGui::PopStyleColor();
         ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, unmapped ? ImVec4(0.95f, 0.6f, 0.3f, 1.0f)
+        ImGui::PushStyleColor(ImGuiCol_Text, unmapped ? ImGui::ColorConvertU32ToFloat4(col::kWarn)
                                                       : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         ImGui::TextWrapped("-> %s", e.result.c_str());
         ImGui::PopStyleColor();
@@ -1968,7 +1993,7 @@ void Painter::draw_midi_window() {
         ImGui::TableSetupColumn("On");
         ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, 118);
         ImGui::TableSetupColumn("Number / keys", ImGuiTableColumnFlags_WidthFixed, 130);
-        ImGui::TableSetupColumn("Ch", ImGuiTableColumnFlags_WidthFixed, 52);
+        ImGui::TableSetupColumn("Ch", ImGuiTableColumnFlags_WidthFixed, 68);
         ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("Range / root", ImGuiTableColumnFlags_WidthFixed, 160);
         ImGui::TableSetupColumn("Inv");
@@ -1985,9 +2010,9 @@ void Painter::draw_midi_window() {
                 val = mapper_.value[i];
             }
             if (mapper_.learn == i)
-                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(120, 90, 20, 160));
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(92, 74, 28, 255));
             else if (act > 0.0f)
-                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(30, 160, 140, (int)(40 + 120 * act)));
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(56, 209, 224, (int)(20 + 70 * act)));
             // #
             ImGui::TableNextColumn();
             ImGui::Text("%d", i + 1);
@@ -2142,9 +2167,9 @@ void Painter::draw_midi_window() {
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 const ImVec2 q = ImGui::GetCursorScreenPos();
                 const float bw = 26.0f, bh = ImGui::GetFrameHeight();
-                dl->AddRectFilled(q, ImVec2(q.x + bw, q.y + bh), IM_COL32(40, 40, 46, 255));
+                dl->AddRectFilled(q, ImVec2(q.x + bw, q.y + bh), col::kFilm);
                 dl->AddRectFilled(ImVec2(q.x, q.y + bh * (1.0f - val)), ImVec2(q.x + bw, q.y + bh),
-                                  IM_COL32(30, (int)(120 + 100 * act), 170, 255));
+                                  col::mix(col::kFilmDim, col::kTrace, act));
                 ImGui::Dummy(ImVec2(bw, bh));
                 tip("The last value this control sent: a quick check that the right knob or key is bound.");
             }
@@ -2652,10 +2677,10 @@ void Painter::draw_panels(float fs) {
             "load (0 = the first).");
         if (ImGui::Button("Load .cfl as background")) load_cfl_path(cfl_path_);
         tip("Load the .cfl file above into the background layer.");
-        ImGui::SeparatorText("Image (PNG / JPEG / BMP)");
+        ImGui::SeparatorText("Image");
         ImGui::InputText("Image file", image_path_, sizeof image_path_);
-        tip("Path to a PNG, JPEG or BMP picture, used by the buttons below. You can also drop an "
-            "image onto the window.");
+        tip("Path to a picture (png, jpg, webp, gif, tiff, bmp, heic ...), used by the buttons below. You can "
+            "also drop a picture onto the window.");
         ImGui::Checkbox("Crop to fill (else letterbox)", &image_crop_);
         tip("For pictures that aren't square: crop the edges so the picture fills the square canvas. "
             "Off: fit the whole picture and pad the rest with black.");

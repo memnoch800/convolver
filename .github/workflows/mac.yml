@@ -57,7 +57,7 @@ jobs:
       - name: Core tests
         run: |
           set -o pipefail
-          (./build/test_core && ./build/test_model) 2>&1 | tee logs/tests.log
+          (./build/test_core && ./build/test_model && ./build/test_pictures tests/data) 2>&1 | tee logs/tests.log
 
       - name: Bundle info
         continue-on-error: true

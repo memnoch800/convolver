@@ -6,15 +6,16 @@
 
 namespace kcui {
 
-bool open_audio_file_dialog(void* owner, std::string& path) {
+bool open_file_dialog(void* owner, std::string& path, bool picture) {
     (void)owner;
     NSOpenPanel* panel = [NSOpenPanel openPanel];
     panel.canChooseFiles = YES;
     panel.canChooseDirectories = NO;
     panel.allowsMultipleSelection = NO;
-    panel.message = @"Choose a sound to use as the effect (wav, mp3 or flac)";
+    panel.message = picture ? @"Choose a picture to hear" : @"Choose a sound to use as the effect (wav, mp3 or flac)";
     NSMutableArray* types = [NSMutableArray array];
-    for (NSString* ext in @[ @"wav", @"mp3", @"flac" ]) {
+    if (picture) [types addObject:UTTypeImage];
+    else for (NSString* ext in @[ @"wav", @"mp3", @"flac" ]) {
         UTType* t = [UTType typeWithFilenameExtension:ext];
         if (t) [types addObject:t];
     }

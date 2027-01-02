@@ -16,6 +16,7 @@ bool load_audio_clip(const std::string& path, AudioClip& out, bool* truncated, s
 // Modal "choose an audio file" dialog (Windows, macOS). owner: the
 // editor's window (HWND) or null. Call outside an ImGui frame. False if
 // cancelled or not available on this platform.
-bool open_audio_file_dialog(void* owner, std::string& path);
+// (picture: for image files instead)
+bool open_file_dialog(void* owner, std::string& path, bool picture);
 
 }  // namespace kcui

@@ -23,6 +23,8 @@ sed 's/$/\r/' packaging/README.txt > "$STAGE/README.txt"
            "Dear ImGui:third_party/imgui/LICENSE.txt" \
            "GLFW:third_party/glfw/LICENSE.md" \
            "miniaudio:third_party/miniaudio/LICENSE" \
+           "libwebp (WebP pictures):third_party/libwebp/COPYING" \
+           "Barlow (typeface):third_party/barlow/OFL.txt" \
            "VST 3 SDK (Steinberg):third_party/vst3sdk/LICENSE.txt"; do
     echo; echo "=============================================================================="
     echo "${p%%:*}"; echo "=============================================================================="

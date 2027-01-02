@@ -88,22 +88,23 @@ bool load_audio_clip(const std::string& path, AudioClip& out, bool* truncated, s
 }
 
 #ifdef _WIN32
-bool open_audio_file_dialog(void* owner, std::string& path) {
+bool open_file_dialog(void* owner, std::string& path, bool picture) {
     wchar_t file[2048] = L"";
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof ofn;
     ofn.hwndOwner = (HWND)owner;
-    ofn.lpstrFilter = L"Audio files (wav, mp3, flac)\0*.wav;*.mp3;*.flac\0All files\0*.*\0";
+    ofn.lpstrFilter = picture ? L"Pictures\0*.png;*.jpg;*.jpeg;*.jfif;*.webp;*.gif;*.bmp;*.tif;*.tiff;*.heic;*.heif;*.avif;*.tga;*.psd;*.pgm;*.ppm;*.pnm\0All files\0*.*\0"
+                              : L"Audio files (wav, mp3, flac)\0*.wav;*.mp3;*.flac\0All files\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = 2048;
-    ofn.lpstrTitle = L"Choose a sound to use as the effect";
+    ofn.lpstrTitle = picture ? L"Choose a picture to hear" : L"Choose a sound to use as the effect";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     if (!GetOpenFileNameW(&ofn)) return false;
     path = narrow(file);
     return true;
 }
 #elif !defined(__APPLE__)
-bool open_audio_file_dialog(void*, std::string&) { return false; }
+bool open_file_dialog(void*, std::string&, bool) { return false; }
 #endif  // macOS: audio_clip_mac.mm
 
 }  // namespace kcui

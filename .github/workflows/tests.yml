@@ -37,7 +37,7 @@ jobs:
       matrix:
         include:
           - kind: address,undefined
-            tests: robust|plugin_stereo|talkbox|scenes
+            tests: pictures|robust|plugin_stereo|talkbox|scenes
           - kind: thread
             tests: plugin_stereo
     steps:
@@ -48,7 +48,7 @@ jobs:
           sudo sysctl vm.mmap_rnd_bits=28
           cmake -S . -B build -DKC_BUILD_APP=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_CXX_FLAGS="-I$PWD/tests/stubs -fsanitize=${{ matrix.kind }} -fno-omit-frame-pointer"
-          cmake --build build -j 4 --target test_robust test_talkbox test_scenes plugin_stereo_test
+          cmake --build build -j 4 --target test_pictures test_robust test_talkbox test_scenes plugin_stereo_test
       - name: Test
         run: ctest --test-dir build -R '^(${{ matrix.tests }})$' --output-on-failure --timeout 600
 

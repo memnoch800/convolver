@@ -99,11 +99,11 @@ public:
     // (.wav/.mp3/.flac: becomes the response, Audio file mode).
     void handle_drop(const std::string& path);
     // True once after "Choose audio file" was pressed: the host then runs
-    // open_audio_file_dialog (audio_clip.h) outside the ImGui frame and
+    // open_file_dialog (audio_clip.h) outside the ImGui frame and
     // passes the result to handle_drop.
-    bool take_open_request() {
-        const bool r = want_open_;
-        want_open_ = false;
+    int take_open_request() {  // 0 none, 1 a sound, 2 a picture
+        const int r = want_open_;
+        want_open_ = 0;
         return r;
     }
 
@@ -278,7 +278,7 @@ private:
     bool force_post_ = true, view_dirty_ = true, auto_apply_ = true;
     std::chrono::steady_clock::time_point last_post_, last_key_;
 
-    bool want_open_ = false;     // "Choose audio file" pressed (take_open_request)
+    int want_open_ = 0;     // "Choose audio file" pressed (take_open_request)
     // Waveform of the loaded clip, min/max per bin (rebuilt when it changes).
     const AudioClip* peaks_of_ = nullptr;
     std::vector<float> peaks_;

@@ -70,6 +70,8 @@ ImU32 with_alpha(ImU32 c, float a) {
     return ImGui::ColorConvertFloat4ToU32(v);
 }
 
+constexpr ImU32 kBoard = col::kTrack;  // the surface the pedals stand on
+
 ImU32 pedal_color(int type) {
     switch (type) {
         case kc::kFxResponse: return IM_COL32(56, 209, 224, 255);   // teal
@@ -385,7 +387,7 @@ void draw_audio_cable(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 core_col, float 
     const float dy = std::fabs(b.y - a.y);
     ImVec2 c1, c2;
     if (b.x >= a.x - 10.0f && dy < 40.0f) {
-        const float s = std::max(sag, dx * 0.16f);
+        const float s = std::clamp(dx * 0.16f, sag, 26.0f);
         c1 = ImVec2(a.x + dx * 0.30f, a.y + s);
         c2 = ImVec2(b.x - dx * 0.30f, b.y + s);
     } else if (dy >= 40.0f) {
@@ -398,36 +400,21 @@ void draw_audio_cable(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 core_col, float 
         c1 = ImVec2(a.x + 24.0f, a.y + s);
         c2 = ImVec2(b.x - 24.0f, b.y + s);
     }
-    // Shadow
-    dl->AddBezierCubic(ImVec2(a.x, a.y + 3.0f), ImVec2(c1.x, c1.y + 3.0f),
-                       ImVec2(c2.x, c2.y + 3.0f), ImVec2(b.x, b.y + 3.0f),
-                       IM_COL32(0, 0, 0, 80), thickness + 2.0f);
-    // Outer jacket
-    dl->AddBezierCubic(a, c1, c2, b, IM_COL32(18, 20, 24, 255), thickness + 2.2f);
-    // Inner sheath
+    // A gap in the board's colour, then the cable: crossings read as over and under.
+    dl->AddBezierCubic(a, c1, c2, b, kBoard, thickness + 3.0f);
     dl->AddBezierCubic(a, c1, c2, b, core_col, thickness);
-    // Subtle specular line
-    dl->AddBezierCubic(ImVec2(a.x, a.y - 0.8f), ImVec2(c1.x, c1.y - 0.8f),
-                       ImVec2(c2.x, c2.y - 0.8f), ImVec2(b.x, b.y - 0.8f),
-                       IM_COL32(255, 255, 255, 42), 1.0f);
 }
 
 void draw_plug_cap(ImDrawList* dl, ImVec2 center, ImU32 ring_col, float r = 5.5f) {
-    dl->AddCircleFilled(center, r + 2.0f, IM_COL32(14, 16, 20, 255), 16);
-    dl->AddCircleFilled(center, r, IM_COL32(165, 172, 184, 255), 16);
-    dl->AddCircle(center, r, ring_col, 16, 1.8f);
-    dl->AddCircleFilled(center, r * 0.36f, IM_COL32(30, 32, 38, 255), 12);
+    dl->AddCircleFilled(center, r + 0.5f, ring_col, 16);
+    dl->AddCircleFilled(center, r * 0.42f, kBoard, 12);
 }
 
 // Draw a rounded jack socket.
 void draw_jack_socket(ImDrawList* dl, ImVec2 c, ImU32 accent, bool plugged, bool hovered, float r = 8.5f) {
-    dl->AddCircleFilled(c, r + 3.0f, IM_COL32(16, 18, 22, 230), 20);
-    dl->AddCircleFilled(c, r + 1.0f, hovered ? IM_COL32(190, 196, 206, 255) : IM_COL32(128, 134, 145, 255), 20);
-    dl->AddCircle(c, r + 1.0f, plugged || hovered ? accent : IM_COL32(70, 74, 82, 255), 20, hovered ? 2.0f : 1.2f);
-    dl->AddCircleFilled(c, r * 0.56f, IM_COL32(10, 12, 16, 255), 16);
-    if (plugged) {
-        dl->AddCircleFilled(c, r * 0.38f, accent, 14);
-    }
+    dl->AddCircleFilled(c, r + 2.0f, hovered ? col::kHover : col::kKey, 24);
+    dl->AddCircle(c, r + 2.0f, plugged || hovered ? accent : col::kDim, 24, plugged || hovered ? 2.5f : 1.5f);
+    dl->AddCircleFilled(c, r * 0.5f, plugged ? accent : col::kFilm, 16);
 }
 
 // Emit text via ImGui (so LogToClipboard / screen readers capture it) at an explicit position.
@@ -536,28 +523,10 @@ bool board_knob(const char* id, const char* label, const char* value_text, float
     };
     fitted(label, pos.y, with_alpha(col::kDim, alpha));
 
-    // Track & active arc
-    const float a0 = 0.75f * IM_PI, a1 = 2.25f * IM_PI, an = a0 + n * (a1 - a0);
-    dl->PathArcTo(c, radius, a0, a1, 32);
-    dl->PathStroke(with_alpha(col::kTrack, alpha), 0, 3.2f);
-    if (an > a0 + 1e-3f) {
-        dl->PathArcTo(c, radius, a0, an, 32);
-        dl->PathStroke(with_alpha(accent, alpha), 0, 3.2f);
-    }
-
-    // Body
-    const float body_r = radius - 4.5f;
-    dl->AddCircleFilled(c, body_r, with_alpha(hovered || active ? col::kBodyHover : col::kBody, alpha), 24);
-    dl->AddCircle(c, body_r, with_alpha(IM_COL32(0, 0, 0, 140), alpha), 24, 1.0f);
-
-    // Pointer tick
-    const ImVec2 dir(std::cos(an), std::sin(an));
-    dl->AddLine(ImVec2(c.x + dir.x * (body_r * 0.30f), c.y + dir.y * (body_r * 0.30f)),
-                ImVec2(c.x + dir.x * (body_r - 1.5f), c.y + dir.y * (body_r - 1.5f)),
-                with_alpha(col::kText, alpha), 2.0f);
+    dial(dl, c, radius, n, false, accent, hovered || active, alpha);
 
     // Value below
-    fitted(value_text, c.y + radius + 2.0f, with_alpha(active ? accent : col::kText, alpha));
+    fitted(value_text, c.y + radius + 2.0f, with_alpha(col::kText, alpha));
 
     return changed;
 }
@@ -667,11 +636,10 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
                                   : ImGui::GetContentRegionAvail().y;
     child_h = std::max(120.0f, child_h);
 
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.085f, 0.092f, 0.106f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1.0f, 1.0f, 1.0f, 0.07f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kBoard);
     ImGui::BeginChild("##rack_board", ImVec2(avail_w, child_h), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_HorizontalScrollbar);
-    ImGui::PopStyleColor(2);
+    ImGui::PopStyleColor();
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -749,7 +717,7 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
     // Modulation row at the bottom.
     const float mod_top_y = s.feedback.on ? (fb_lane_y + fb_block_h + 20.0f) : (chain_bottom_y + 22.0f);
     const float mod_w = 104.0f;
-    const float mod_h = 88.0f;
+    const float mod_h = 94.0f;
     const float mod_gap_x = 8.0f;
     const float mod_gap_y = 10.0f;
     const float mod_usable_w = std::max(mod_w, board_w - 2.0f * pad);
@@ -787,20 +755,9 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
         const bool phov = ImGui::IsItemHovered();
         show_tip(link_count > 1 ? "Click to adjust or unplug modulation links on this knob."
                                 : "Click to adjust or unplug this modulation cable.");
-        dl->AddCircleFilled(plug_pos, phov ? 5.2f : 4.2f, IM_COL32(14, 16, 20, 255), 12);
+        dl->AddCircleFilled(plug_pos, phov ? 5.6f : 4.6f, col::kText, 12);
         dl->AddCircleFilled(plug_pos, phov ? 3.8f : 3.0f, dot_col, 12);
     };
-
-    // Board subtle rails behind each pedal row.
-    for (int r = 0; r < total_chain_rows; ++r) {
-        const float ry = origin.y + pad + 2.0f + r * (block_h + row_gap_y);
-        dl->AddRectFilled(ImVec2(origin.x + 6.0f, ry + 14.0f),
-                          ImVec2(origin.x + board_w - 6.0f, ry + 20.0f),
-                          IM_COL32(255, 255, 255, 10), 3.0f);
-        dl->AddRectFilled(ImVec2(origin.x + 6.0f, ry + block_h - 20.0f),
-                          ImVec2(origin.x + board_w - 6.0f, ry + block_h - 14.0f),
-                          IM_COL32(255, 255, 255, 10), 3.0f);
-    }
 
     // Track geometry for overlays and hit-testing.
     std::vector<KnobGeom> knob_geoms;
@@ -813,8 +770,8 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
     const ImRect child_clip = ImGui::GetCurrentWindow()->ClipRect;
 
     // ---------------------------------------------------------------- audio cables (behind blocks)
-    const ImU32 audio_col = IM_COL32(68, 76, 92, 255);
-    const ImU32 bypass_col = IM_COL32(110, 120, 134, 200);
+    const ImU32 audio_col = col::kDim;
+    const ImU32 bypass_col = col::kDim;
     if (n == 0) {
         draw_audio_cable(dl, in_jack_c, ImVec2(add_pos.x, add_pos.y + add_h * 0.5f), bypass_col, 4.0f, 16.0f);
         draw_audio_cable(dl, ImVec2(add_pos.x + add_w, add_pos.y + add_h * 0.5f), out_jack_c, bypass_col, 4.0f, 16.0f);
@@ -830,11 +787,11 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
                 const ImVec2 p2(prev.x + 20.0f, mid_y);
                 const ImVec2 p3(left_port.x - 20.0f, mid_y);
                 const ImVec2 p4(left_port.x - 20.0f, left_port.y);
-                dl->AddLine(prev, p1, IM_COL32(18, 20, 24, 255), 6.2f);
-                dl->AddLine(p1, p2, IM_COL32(18, 20, 24, 255), 6.2f);
-                dl->AddLine(p2, p3, IM_COL32(18, 20, 24, 255), 6.2f);
-                dl->AddLine(p3, p4, IM_COL32(18, 20, 24, 255), 6.2f);
-                dl->AddLine(p4, left_port, IM_COL32(18, 20, 24, 255), 6.2f);
+                dl->AddLine(prev, p1, kBoard, 6.2f);
+                dl->AddLine(p1, p2, kBoard, 6.2f);
+                dl->AddLine(p2, p3, kBoard, 6.2f);
+                dl->AddLine(p3, p4, kBoard, 6.2f);
+                dl->AddLine(p4, left_port, kBoard, 6.2f);
                 dl->AddLine(prev, p1, audio_col, 3.8f);
                 dl->AddLine(p1, p2, audio_col, 3.8f);
                 dl->AddLine(p2, p3, audio_col, 3.8f);
@@ -867,35 +824,29 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
         const bool on = slot.on;
         const float alpha = on ? 1.0f : 0.48f;
         const ImU32 accent = pedal_color(slot.type);
-        const ImU32 bg = on ? IM_COL32(34, 38, 46, 255) : IM_COL32(25, 28, 34, 240);
-
-        // Drop shadow
-        dl->AddRectFilled(ImVec2(bb.Min.x + 2.0f, bb.Min.y + 4.0f),
-                          ImVec2(bb.Max.x + 2.0f, bb.Max.y + 4.0f),
-                          IM_COL32(0, 0, 0, on ? 110 : 60), 8.0f);
+        const ImU32 bg = on ? col::kPaper : col::kPanel;
 
         // Enclosure
-        dl->AddRectFilled(bb.Min, bb.Max, bg, 8.0f);
+        dl->AddRectFilled(bb.Min, bb.Max, bg, col::kRound);
 
-        // Top coloured stripe
+        // Name plate: enamel in the pedal's colour, bare when switched off
         dl->AddRectFilled(bb.Min, ImVec2(bb.Max.x, bb.Min.y + block_header_h),
-                          with_alpha(accent, on ? 0.24f : 0.08f), 8.0f, ImDrawFlags_RoundCornersTop);
+                          on ? col::mix(col::kPaper, accent, 0.18f) : col::kCard, col::kRound, ImDrawFlags_RoundCornersTop);
 
         // Bypass cable drawn visibly across off blocks
         if (!on) {
             const float cy = bb.Min.y + block_h * 0.5f;
-            dl->AddLine(ImVec2(bb.Min.x, cy), ImVec2(bb.Max.x, cy), IM_COL32(14, 16, 20, 220), 6.0f);
-            dl->AddLine(ImVec2(bb.Min.x, cy), ImVec2(bb.Max.x, cy), IM_COL32(120, 130, 145, 220), 3.4f);
+            dl->AddLine(ImVec2(bb.Min.x, cy), ImVec2(bb.Max.x, cy), with_alpha(col::kDim, 0.35f), 3.0f);
         }
 
         // Frame border (bright when selected)
         dl->AddRect(bb.Min, bb.Max,
-                    is_sel ? col::kAccent : with_alpha(accent, on ? 0.48f : 0.20f),
-                    8.0f, 0, is_sel ? 2.4f : 1.2f);
+                    is_sel ? col::kAccent : with_alpha(col::kText, 0.10f),
+                    col::kRound, 0, is_sel ? 2.0f : 1.0f);
 
         // Side plugs
-        draw_plug_cap(dl, ImVec2(bb.Min.x, bb.Min.y + block_h * 0.5f), with_alpha(accent, alpha), 4.8f);
-        draw_plug_cap(dl, ImVec2(bb.Max.x, bb.Min.y + block_h * 0.5f), with_alpha(accent, alpha), 4.8f);
+        draw_plug_cap(dl, ImVec2(bb.Min.x, bb.Min.y + block_h * 0.5f), on ? accent : col::kDim, 4.8f);
+        draw_plug_cap(dl, ImVec2(bb.Max.x, bb.Min.y + block_h * 0.5f), on ? accent : col::kDim, 4.8f);
 
         // Lamp (on/off toggle)
         char id_buf[32];
@@ -909,12 +860,9 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
         show_tip(slot.on ? "Switch this pedal off (bypass it)." : "Switch this pedal on.");
         const ImVec2 lamp_c(lamp_pos.x + 9.0f, lamp_pos.y + 9.0f);
         if (slot.on) {
-            dl->AddCircleFilled(lamp_c, 7.5f, with_alpha(accent, 0.28f), 16);
-            dl->AddCircleFilled(lamp_c, 5.0f, accent, 16);
-            dl->AddCircleFilled(ImVec2(lamp_c.x - 1.5f, lamp_c.y - 1.5f), 1.8f, IM_COL32(255, 255, 255, 190), 10);
+            dl->AddCircleFilled(lamp_c, lamp_hov ? 5.5f : 4.5f, accent, 16);
         } else {
-            dl->AddCircleFilled(lamp_c, 5.0f, IM_COL32(48, 52, 60, 255), 16);
-            dl->AddCircle(lamp_c, 5.0f, lamp_hov ? col::kDim : IM_COL32(80, 84, 92, 255), 16, 1.2f);
+            dl->AddCircle(lamp_c, 4.5f, lamp_hov ? col::kText : col::kDim, 16, 1.4f);
         }
 
         // Remove button 'x'
@@ -927,7 +875,7 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
         const bool x_hov = ImGui::IsItemHovered();
         show_tip("Remove this pedal from the board.");
         const ImVec2 xc(x_pos.x + 9.0f, x_pos.y + 9.0f);
-        const ImU32 xcol = x_hov ? col::kHot : with_alpha(col::kDim, alpha);
+        const ImU32 xcol = on ? with_alpha(col::kText, x_hov ? 1.0f : 0.6f) : x_hov ? col::kHot : col::kDim;
         dl->AddLine(ImVec2(xc.x - 3.5f, xc.y - 3.5f), ImVec2(xc.x + 3.5f, xc.y + 3.5f), xcol, 1.6f);
         dl->AddLine(ImVec2(xc.x - 3.5f, xc.y + 3.5f), ImVec2(xc.x + 3.5f, xc.y - 3.5f), xcol, 1.6f);
 
@@ -962,7 +910,7 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
             const ImVec2 tsz = ImGui::CalcTextSize(tname);
             dl->AddText(ImVec2(title_pos.x + 0.5f * std::max(0.0f, title_w - tsz.x),
                                bb.Min.y + 0.5f * (block_header_h - tsz.y)),
-                        with_alpha(col::kText, alpha), tname);
+                        on ? col::kText : col::kDim, tname);
         }
 
         // Subtitle (Reverb shows reverb_name() underneath)
@@ -1098,10 +1046,10 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
         }
         const bool hov = ImGui::IsItemHovered();
         const ImRect abb(add_pos, ImVec2(add_pos.x + add_w, add_pos.y + add_h));
-        dl->AddRectFilled(abb.Min, abb.Max, hov ? IM_COL32(42, 48, 58, 255) : IM_COL32(28, 32, 38, 220), 8.0f);
-        dl->AddRect(abb.Min, abb.Max, hov ? col::kAccent : IM_COL32(255, 255, 255, 40), 8.0f, 0, hov ? 1.8f : 1.2f);
+        dl->AddRectFilled(abb.Min, abb.Max, hov ? col::kPaper : col::kPanel, col::kRound);
+        dl->AddRect(abb.Min, abb.Max, with_alpha(col::kText, hov ? 0.4f : 0.12f), col::kRound, 0, 1.0f);
         const ImVec2 ac = abb.GetCenter();
-        const ImU32 pc = hov ? col::kAccent : col::kDim;
+        const ImU32 pc = hov ? col::kText : col::kDim;
         dl->AddLine(ImVec2(ac.x - 10.0f, ac.y), ImVec2(ac.x + 10.0f, ac.y), pc, 2.6f);
         dl->AddLine(ImVec2(ac.x, ac.y - 10.0f), ImVec2(ac.x, ac.y + 10.0f), pc, 2.6f);
         show_tip("Add another pedal to the end of the board.");
@@ -1211,7 +1159,7 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
         const float rail_r_x = loopout_c.x;
         const float rail_l_x = loopin_c.x;
         auto seg = [&](ImVec2 a, ImVec2 b) {
-            dl->AddLine(a, b, IM_COL32(16, 18, 22, 255), 6.2f);
+            dl->AddLine(a, b, kBoard, 6.2f);
             dl->AddLine(a, b, fb_col, 3.6f);
         };
         seg(loopout_c, ImVec2(rail_r_x, fb_cable_y));
@@ -1225,12 +1173,10 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
         const ImRect fbb(fb_block_pos, ImVec2(fb_block_pos.x + fb_block_w, fb_block_pos.y + fb_block_h));
         fb_hovered = fbb.Contains(io.MousePos) && child_clip.Contains(io.MousePos);
         const bool fb_sel = (sel_ == kFbSlot);
-        dl->AddRectFilled(ImVec2(fbb.Min.x + 2.0f, fbb.Min.y + 4.0f),
-                          ImVec2(fbb.Max.x + 2.0f, fbb.Max.y + 4.0f), IM_COL32(0, 0, 0, 100), 8.0f);
-        dl->AddRectFilled(fbb.Min, fbb.Max, IM_COL32(36, 35, 32, 255), 8.0f);
+        dl->AddRectFilled(fbb.Min, fbb.Max, col::kPaper, col::kRound);
         dl->AddRectFilled(fbb.Min, ImVec2(fbb.Max.x, fbb.Min.y + block_header_h),
-                          with_alpha(fb_col, 0.24f), 8.0f, ImDrawFlags_RoundCornersTop);
-        dl->AddRect(fbb.Min, fbb.Max, fb_sel ? col::kAccent : with_alpha(fb_col, 0.7f), 8.0f, 0, fb_sel ? 2.4f : 1.4f);
+                          col::mix(col::kPaper, fb_col, 0.18f), col::kRound, ImDrawFlags_RoundCornersTop);
+        dl->AddRect(fbb.Min, fbb.Max, fb_sel ? col::kAccent : with_alpha(col::kText, 0.10f), col::kRound, 0, fb_sel ? 2.0f : 1.0f);
 
         // Feedback unplug button 'x'
         const ImVec2 fx_pos(fbb.Max.x - 21.0f, fbb.Min.y + 2.0f);
@@ -1242,9 +1188,9 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
         show_tip("Unplug the feedback loop.");
         const ImVec2 fxc(fx_pos.x + 9.0f, fx_pos.y + 9.0f);
         dl->AddLine(ImVec2(fxc.x - 3.5f, fxc.y - 3.5f), ImVec2(fxc.x + 3.5f, fxc.y + 3.5f),
-                    fx_hov ? col::kHot : col::kDim, 1.6f);
+                    with_alpha(col::kText, fx_hov ? 1.0f : 0.6f), 1.6f);
         dl->AddLine(ImVec2(fxc.x - 3.5f, fxc.y + 3.5f), ImVec2(fxc.x + 3.5f, fxc.y - 3.5f),
-                    fx_hov ? col::kHot : col::kDim, 1.6f);
+                    with_alpha(col::kText, fx_hov ? 1.0f : 0.6f), 1.6f);
 
         // Feedback title handle
         const ImVec2 ft_pos(fbb.Min.x + 8.0f, fbb.Min.y + 1.0f);
@@ -1321,7 +1267,7 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
     // ---------------------------------------------------------------- modulation sources row
     dl->AddLine(ImVec2(origin.x + pad, mod_top_y - 12.0f),
                 ImVec2(origin.x + board_w - pad, mod_top_y - 12.0f),
-                IM_COL32(255, 255, 255, 22), 1.0f);
+                with_alpha(col::kText, 0.10f), 1.0f);
 
     for (int src = 1; src < kc::kModSources; ++src) {
         const int idx = src - 1;
@@ -1333,8 +1279,8 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
         const ImU32 scol = mod_source_color(src);
         const bool msel = (sel_ == -2 - src);
 
-        dl->AddRectFilled(mbb.Min, mbb.Max, IM_COL32(30, 34, 42, 255), 6.0f);
-        dl->AddRect(mbb.Min, mbb.Max, msel ? scol : with_alpha(scol, 0.35f), 6.0f, 0, msel ? 2.0f : 1.0f);
+        dl->AddRectFilled(mbb.Min, mbb.Max, col::kCard, col::kRound);
+        if (msel) dl->AddRect(mbb.Min, mbb.Max, scol, col::kRound, 0, 2.0f);
 
         // Source body (click to select)
         char id_buf[32];
@@ -1425,10 +1371,10 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
             show_tip("Click to draw the pattern below.");
             const int ns = std::clamp(s.steps.n, 1, kc::kFxSteps);
             const float cw = qw / (float)ns, my = q0.y + 0.5f * qh;
-            dl->AddRectFilled(q0, ImVec2(q0.x + qw, q0.y + qh), IM_COL32(18, 20, 24, 255), 3.0f);
+            dl->AddRectFilled(q0, ImVec2(q0.x + qw, q0.y + qh), col::kFilm, 3.0f);
             for (int i = 0; i < ns; ++i) {
                 const float y = my - 0.5f * qh * s.steps.v[i], x = q0.x + cw * (float)i;
-                dl->AddRectFilled(ImVec2(x + 0.5f, std::min(y, my) - 0.5f), ImVec2(x + cw - 0.5f, std::max(y, my) + 0.5f), scol);
+                dl->AddRectFilled(ImVec2(x + 0.5f, std::min(y, my) - 0.5f), ImVec2(x + cw - 0.5f, std::max(y, my) + 0.5f), col::kTrace);
             }
         } else {
             dl->AddText(ImVec2(mbb.Min.x + 40.0f, mbb.Min.y + 45.0f), col::kDim, "Level");
@@ -1466,13 +1412,13 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
         const bool near = full && child_clip.Contains(io.MousePos) &&
                           dist_to_bezier(io.MousePos, a, c1, c2, b) < 7.0f;
         if (full) {
-            dl->AddBezierCubic(a, c1, c2, b, IM_COL32(14, 16, 20, 200), near ? 5.2f : 4.2f);
-            dl->AddBezierCubic(a, c1, c2, b, with_alpha(c, near ? 1.0f : 0.88f), near ? 3.2f : 2.2f);
+            dl->AddBezierCubic(a, c1, c2, b, kBoard, near ? 6.2f : 5.2f);
+            dl->AddBezierCubic(a, c1, c2, b, c, near ? 3.4f : 2.4f);
             if (near && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsAnyItemHovered()) {
                 clicked_mod_cable = k;
             }
         } else {
-            dl->AddBezierCubic(a, c1, c2, b, with_alpha(c, 0.22f), 1.2f);
+            dl->AddBezierCubic(a, c1, c2, b, with_alpha(c, 0.45f), 1.4f);
         }
     }
 
@@ -1508,11 +1454,11 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
         const float cur_a = a0 + cur_n * (a1 - a0);
         const ImVec2 dot(g.center.x + std::cos(cur_a) * (g.radius + 3.5f),
                          g.center.y + std::sin(cur_a) * (g.radius + 3.5f));
-        dl->AddCircleFilled(dot, 3.2f, IM_COL32(14, 16, 20, 255), 12);
+        dl->AddCircleFilled(dot, 3.6f, col::kText, 12);
         dl->AddCircleFilled(dot, 2.2f, dot_col, 12);
 
         // Redraw plug dot on top of cables so it stays crisp visually
-        dl->AddCircleFilled(g.plug_pos, 4.2f, IM_COL32(14, 16, 20, 255), 12);
+        dl->AddCircleFilled(g.plug_pos, 4.6f, col::kText, 12);
         dl->AddCircleFilled(g.plug_pos, 3.0f, dot_col, 12);
     }
 
@@ -1529,7 +1475,7 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
         const ImU32 c = mod_source_color(st.drag_mod_src);
         ImVec2 c1, c2;
         mod_cable_pts(a, io.MousePos, c1, c2);
-        dl->AddBezierCubic(a, c1, c2, io.MousePos, IM_COL32(14, 16, 20, 220), 4.6f);
+        dl->AddBezierCubic(a, c1, c2, io.MousePos, kBoard, 5.6f);
         dl->AddBezierCubic(a, c1, c2, io.MousePos, c, 2.6f);
         dl->AddCircleFilled(io.MousePos, 4.5f, c, 14);
 

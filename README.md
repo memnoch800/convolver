@@ -11,7 +11,7 @@ The repository has two halves:
 | `plugin/` | VST3 effect (VST 3 SDK, MIT): the same painter in the plugin window, convolution in the host's audio thread | Windows |
 | `tests/` | Core checks against direct convolution and reference DFTs; canvas-model, plugin-host and Windows load tests | Any host |
 | `tools/` | Helper scripts (example k-space download, image → `.cfl` converter, sound demo) | Python 3 |
-| `third_party/` | Dear ImGui, GLFW, miniaudio, stb_image, stb_image_write, VST 3 SDK subset (vendored, see their licences) | |
+| `third_party/` | Dear ImGui, GLFW, miniaudio, stb_image, stb_image_write, libwebp (decoder), Barlow (typeface), VST 3 SDK subset (vendored, see their licences) | |
 
 ## Running the app (Windows)
 
@@ -98,7 +98,8 @@ The ready-built Windows binaries are in the repository under
 7. **Files:** load real k-space (`.cfl`/`.hdr`, BART format; drag and drop
    works) into the background, save the canvas as `.cfl`, export the
    impulse response as `.wav` for use in any convolution plug-in.
-8. **Images** (PNG, JPEG, BMP; drag and drop works): greyscale → fit into
+8. **Images** (*Open picture...* or drag and drop; PNG, JPEG, WebP, GIF, BMP, TGA, PSD, PNM, and TIFF, HEIC and AVIF
+   through Windows or macOS; animations give their first frame): greyscale → fit into
    256 × 256, letterboxed or cropped → centred 2-D FFT
    $S = \mathcal{F}\{\rho\}$ with $k = 0$ at (128, 128) → the background
    layer. *As spectrogram* skips the FFT and uses the brightness as the
@@ -483,7 +484,9 @@ On Windows with Visual Studio, plain
 Layout: `desktop/shared/canvas_model.*` holds the canvas, brushes, undo,
 echo list and state without any GUI (tested by `tests/test_model.cpp`);
 `desktop/shared/painter.*` draws it with Dear ImGui for both the app and the
-plugin; `desktop/shared/image_io.*` loads pictures (stb_image).
+plugin; `desktop/shared/image_io.*` loads pictures (stb_image, libwebp, and the system's
+decoders; tested by `tests/test_pictures.cpp`); `desktop/shared/widgets.h` and
+`style.h` hold the look: every colour is named there.
 
 ## Core design (why it is shaped this way)
 

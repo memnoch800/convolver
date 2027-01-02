@@ -290,6 +290,8 @@ int main() {
             if (is_kspace(p) || kcui::is_image_file(p) || is_preset(p) ||
                 (kcui::is_audio_file(p) && painter.model().prm.ir_source == 1 && !painter.model().prm.live_on)) {
                 painter.handle_drop(p);
+            } else if (!kcui::is_audio_file(p)) {
+                painter.handle_drop(p);  // says that it cannot be used
             } else {
                 std::snprintf(file_in, sizeof file_in, "%s", p.c_str());
                 audio_msg = "audio file set; choose File input and Start";
@@ -426,8 +428,8 @@ int main() {
                 tip("%s", help);
                 ImGui::SameLine();
             };
-            vmeter("IN", eng.in_peak.load(), "Level coming in. Green is healthy, red is very hot.");
-            vmeter("OUT", eng.out_peak.load(), "Level going out. Keep it out of the red.");
+            vmeter("In", eng.in_peak.load(), "Level coming in. Green is healthy, red is very hot.");
+            vmeter("Out", eng.out_peak.load(), "Level going out. Keep it out of the red.");
             auto level = [&](const char* label, std::atomic<float>& a, float lo_db, float hi_db, float def_db, const char* help) {
                 KnobOpt o;
                 o.def = def_db;
@@ -458,22 +460,26 @@ int main() {
             ImGui::BeginGroup();
             ImGui::Dummy(ImVec2(0.0f, 0.5f * (kh - 34.0f) - 2.0f));
             bool b = eng.bypass.load();
-            if (toggle_button("BYPASS", &b, ImVec2(100.0f, 34.0f), col::kHot)) eng.bypass = b;
+            if (toggle_button("Bypass", &b, ImVec2(100.0f, 34.0f), col::kHot)) eng.bypass = b;
             tip("Hear your instrument without the effect, for comparison.");
             ImGui::EndGroup();
+            char info[96];
+            if (eng.running()) std::snprintf(info, sizeof info, "%.1f kHz, zero latency", eng.sample_rate() / 1000.0f);
+            else std::snprintf(info, sizeof info, "Audio is off");
+            nameplate(info, ImGui::GetCursorStartPos().y, kh);
         });
 
         ImGui::Render();
         int w, h;
         glfwGetFramebufferSize(win, &w, &h);
         glViewport(0, 0, w, h);
-        glClearColor(0.05f, 0.06f, 0.07f, 1.0f);
+        glClearColor(0.106f, 0.114f, 0.129f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(win);
-        if (painter.take_open_request()) {
+        if (const int kind = painter.take_open_request()) {
             std::string path;
-            if (kcui::open_audio_file_dialog(nullptr, path)) painter.handle_drop(path);
+            if (kcui::open_file_dialog(nullptr, path, kind == 2)) painter.handle_drop(path);
         }
     }
 

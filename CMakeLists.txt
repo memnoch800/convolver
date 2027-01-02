@@ -70,6 +70,15 @@ target_compile_definitions(kc_core PRIVATE PFFFT_NO_MALLOC)
 
 # ---------------------------------------------------------------- canvas model
 # Painter data and editing logic without GUI (shared by app, plugin, tests).
+# WebP pictures: the decoder half of libwebp.
+file(GLOB KC_WEBP CONFIGURE_DEPENDS third_party/libwebp/src/*/*.c)
+add_library(webpdec STATIC ${KC_WEBP})
+target_include_directories(webpdec PUBLIC third_party/libwebp)
+set_target_properties(webpdec PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(NOT MSVC)
+  target_compile_options(webpdec PRIVATE -w)
+endif()
+
 add_library(kc_model STATIC desktop/shared/canvas_model.cpp desktop/shared/image_io.cpp
   desktop/shared/live_runner.cpp desktop/shared/midi_map.cpp desktop/shared/presets.cpp
   desktop/shared/fx_model.cpp desktop/shared/front_model.cpp)
@@ -77,6 +86,13 @@ find_package(Threads REQUIRED)
 target_include_directories(kc_model PUBLIC desktop/shared)
 target_include_directories(kc_model PRIVATE third_party/stb)
 target_link_libraries(kc_model PUBLIC kc_core Threads::Threads)
+target_link_libraries(kc_model PRIVATE webpdec)
+# TIFF, HEIC and AVIF pictures: the system's own decoders.
+if(WIN32)
+  target_link_libraries(kc_model PUBLIC windowscodecs ole32)
+elseif(APPLE)
+  target_link_libraries(kc_model PUBLIC "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
+endif()
 
 # ---------------------------------------------------------------- tests
 if(KC_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
@@ -99,10 +115,13 @@ if(KC_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   add_executable(test_scenes tests/test_scenes.cpp core/fx_scenes.cpp)
   add_executable(test_robust tests/test_robust.cpp)
   target_link_libraries(test_robust PRIVATE kc_model Threads::Threads)
+  add_executable(test_pictures tests/test_pictures.cpp)
+  target_link_libraries(test_pictures PRIVATE kc_model)
   enable_testing()
   foreach(t core model key_synth echo front_model clicks talkbox scenes robust)
     add_test(NAME ${t} COMMAND test_${t})
   endforeach()
+  add_test(NAME pictures COMMAND test_pictures ${CMAKE_SOURCE_DIR}/tests/data)
   add_test(NAME presets COMMAND test_presets ${CMAKE_SOURCE_DIR}/tests/data)
 endif()
 
@@ -121,7 +140,8 @@ if(KC_BUILD_DESKTOP)
 
   # Painting UI + impulse-response worker, shared by the app and the plugin.
   add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/shared/rack_ui.cpp desktop/shared/preset_browser.cpp
-    desktop/shared/rack_board.cpp desktop/shared/sound_panel.cpp desktop/shared/keyboard_panel.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp)
+    desktop/shared/rack_board.cpp desktop/shared/sound_panel.cpp desktop/shared/keyboard_panel.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp
+    third_party/barlow/barlow.cpp)
   if(APPLE)
     target_sources(kc_painter PRIVATE desktop/shared/audio_clip_mac.mm)
     set_source_files_properties(desktop/shared/audio_clip_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
