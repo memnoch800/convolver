@@ -166,6 +166,9 @@ if(KC_BUILD_DESKTOP AND KC_BUILD_APP)
   target_link_libraries(imgui PUBLIC imgui_core glfw)
 
   add_executable(kspace_convolver WIN32 desktop/main.cpp desktop/engine.cpp desktop/midi_in.cpp)
+  if(MSVC)
+    target_link_options(kspace_convolver PRIVATE /ENTRY:mainCRTStartup)  # a window program with main()
+  endif()
   target_link_libraries(kspace_convolver PRIVATE kc_painter imgui miniaudio glfw)
   if(WIN32)
     kc_add_version_resource(kspace_convolver VFT_APP kspace_convolver.exe
