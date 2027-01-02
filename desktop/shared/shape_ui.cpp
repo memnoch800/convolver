@@ -179,13 +179,14 @@ void Painter::draw_shape_view(float w, float h) {
             shape_wire_dim_[which] = dim;
             if (kind == kShMesh) shape_wire_mesh_ = m_.cv.mesh.get();
         }
+        const float R1 = g.dims > 4 ? R * std::pow(0.87f, (float)(g.dims - 4)) : R;  // perspective makes the near ones large
         shape_project(g, s.v[kSkTurn], s.v[kSkTwist], shape_xyz_);
         const std::size_t lines = g.line.size() / 2, step = 1 + lines / 3000;
         for (std::size_t k = 0; k < lines; k += step) {
             const float *a = &shape_xyz_[3 * (std::size_t)g.line[2 * k]], *b = &shape_xyz_[3 * (std::size_t)g.line[2 * k + 1]];
             const float near = 0.5f + 0.25f * (a[2] + b[2]);  // 0 far .. 1 near
             const ImU32 q = col::mix(col::kFilmLine, ink, 0.25f + 0.75f * near);
-            dl->AddLine(ImVec2(mid.x + R * a[0], mid.y + R * a[1]), ImVec2(mid.x + R * b[0], mid.y + R * b[1]),
+            dl->AddLine(ImVec2(mid.x + R1 * a[0], mid.y + R1 * a[1]), ImVec2(mid.x + R1 * b[0], mid.y + R1 * b[1]),
                         (q & ~IM_COL32_A_MASK) | (ImU32)(255.0f * seen * (lines > 1500 ? 0.55f : 0.9f)) << IM_COL32_A_SHIFT, 1.0f + 0.7f * near);
         }
     }
