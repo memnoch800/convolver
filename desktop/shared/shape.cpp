@@ -974,7 +974,9 @@ ShapeNow shape_now(const ShapeChoice& c, const float* knobs, const float* mod, d
     const double p = shape_motion(turns, s.v[kSkMotion]);
     auto wrap = [](double t) { return (float)(360.0 * (t - std::floor(t))); };
     s.v[kSkTurn] = wrap(n[kSkTurn] + p);
-    s.v[kSkTwist] = wrap(n[kSkTwist] + p * (kPhi - 1.0) * 0.618);  // never the same picture twice
+    // Never the same picture twice; but what somebody modelled stays on its feet.
+    const bool stands = c.a == kShMesh || c.b == kShMesh;
+    s.v[kSkTwist] = wrap(n[kSkTwist] + (stands ? 0.0 : p * (kPhi - 1.0) * 0.618));
     if (c.scale != kScFollow) scale_weights(c.scale, c.key, s.pc);
     else if (heard) std::copy(heard, heard + 12, s.pc);
     else scale_weights(kScMinorPenta, c.key, s.pc);

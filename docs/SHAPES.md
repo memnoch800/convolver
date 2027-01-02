@@ -85,7 +85,7 @@ note, each 280th of an octave keeps its strongest note with the energy of all.
 
 ## 3. Movement
 
-Speed turns the shape; *Sync* ties one turn to a number of beats of the song.
+Speed turns the shape (your own 3D files about their upright axis, z); *Sync* ties one turn to a number of beats of the song.
 Motion 0 glides, 0.5 makes 16 steps a turn, and above that more and more steps jump to a place
 that depends only on the step's number, so a passage repeats the same way.
 Right-click a knob to let an LFO, envelope, macro or the step sequencer of the
