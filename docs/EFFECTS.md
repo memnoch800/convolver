@@ -407,7 +407,7 @@ and then fades in. Instant live mode and mono outputs run in mono.
 maps, frames or the order of the pedals. Between two scenes knobs move in their
 normalized values, and a pedal that is off in one of them fades by its mix.
 
-**Automation.** `fx_auto_get / fx_auto_set` number 108 knobs. The audio thread
+**Automation.** `fx_auto_get / fx_auto_set` number 109 knobs. The audio thread
 applies the host's points at once (`FxRack::automate`, one value per 256
 samples, gliding in between), which also holds in an offline render. Each value
 carries a number; the window's settings carry the number they have seen, so an

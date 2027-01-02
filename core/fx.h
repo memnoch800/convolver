@@ -138,7 +138,7 @@ struct FxMod {
     bool active() const { return src > kModNone && src < kModSources && (amount != 0.0f || offset != 0.0f); }
 };
 
-constexpr int kShapeKnobs = 17;  // knobs of a shape (desktop/shared/shape.h)
+constexpr int kShapeKnobs = 18;  // knobs of a shape (desktop/shared/shape.h)
 constexpr int kFxScenes = 4;
 // What a scene remembers. Index kFxSlots of `slot` is the feedback loop.
 // Curves, painted maps, responses and the order of the pedals are not part of it.
@@ -178,6 +178,7 @@ struct FxSettings {
     float shape[kShapeKnobs];
     // Something outside the rack watches mod_value(): keep the sources running. Not saved.
     bool watched = false;
+    float strike = 0.0f;  // FxStriker in front of the main response, 0..1 (not saved: worked out from the shape)
     bool listen = false;  // fill FxRack::tap with the input (not saved)
     // The writer has seen the host's automation up to this number (FxRack::automate).
     std::uint32_t auto_seq = 0;
@@ -370,6 +371,29 @@ private:
     float zero_[1] = {0.0f};
 };
 
+// Plays the main response like an instrument. A convolution only ever returns what is in
+// the input; here every attack in it also makes a hit with all frequencies, as loud as the
+// note and harder (shorter, brighter) the louder it is, so that the whole response rings.
+class FxStriker {
+public:
+    bool active(float amount) const { return amount > 0.0f || amt_ > 0.0f; }
+    // y = x with the hits; amount 0 is x unchanged. y may equal x.
+    void process(const float* x, float* y, int n, float amount, float fs);
+    // Afterwards, on what the response gives back: holds the ring up at about the loudness of
+    // the playing, so that it is heard beside it and not only in its first moment.
+    void sustain(float* y, int n, float fs);
+    void reset() { *this = FxStriker(); }
+    unsigned hits() const { return hits_; }
+private:
+    static constexpr int kGrid = 32;
+    float amt_ = 0.0f, lp_ = 0.0f, peak_ = 0.0f, loud_ = 0.0f, sum_ = 0.0f, fast_ = 0.0f, slow_ = 0.0f;
+    float in_sq_ = 0.0f, in_ = 0.0f, out_ = 0.0f, gain_ = 1.0f;
+    float amp_ = 0.0f, width_ = 1.0f, tail_ = 0.0f, tail_k_ = 0.0f;
+    int at_ = 0, wait_ = 0, pos_ = -1;
+    unsigned hits_ = 0;
+    std::uint32_t rng_ = 0x2545F491u;
+};
+
 // The latest input at a quarter of the sample rate, written by the audio thread and
 // read by any other. A reader may catch the writer at work: fine for listening.
 class InputTap {
@@ -450,6 +474,7 @@ public:
     // Latency of the chain in samples (spectral stages), for the host.
     int latency() const { return latency_.load(std::memory_order_relaxed); }
     FxMailbox& mailbox() { return mail_; }
+    unsigned strikes() const { return striker_.hits(); }
     InputTap tap;  // the input, for whoever wants to know what is played
     // Another core: run convolution units of the frame banks ahead of time;
     // returns how many ran. Not while process() takes new settings that add,
@@ -545,6 +570,8 @@ private:
     std::uint32_t notes_seen_ = 0;
     float hit_fast_ = 0.0f, hit_slow_ = 0.0f;  // attack detector
     int hit_wait_ = 0;
+    FxStriker striker_;
+    void main_response(const float* x, float* y, int n, int offset);
     float cable_[kFxModSlots] = {};
     bool cable_on_[kFxModSlots] = {};
     // Automated values the settings do not hold yet.

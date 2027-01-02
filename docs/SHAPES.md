@@ -59,6 +59,20 @@ you, and with Motion up each step picks a few: a pattern.
 *Bloom* lets every note swell in at its own pace, so that they arrive one after the other (without Harmony: all together).
 The two ears hear the shape from 7 degrees apart.
 
+### Strike
+
+A convolution multiplies spectra: $Y(f) = H(f)\,X(f)$. It can bring out what you play but never add a pitch, and
+a response tuned to your notes hides behind them. *Strike* $s$ (not a convolution any more) changes that in
+front of and behind it (`FxStriker` in `core/fx.h`):
+
+* An attack is a rise of the input above 1.5 kHz to 2.2 times its energy of the last 45 ms. Each one sends a half-sine pulse of
+  0.2 ms (loud) to 0.6 ms (soft) with a little noise into the shape, scaled to the note. The input itself
+  still goes in, $1 - 0.85 s$ of it.
+* What comes out is held near the loudness of the playing: 70 % of the way in dB, at most 24 dB up; the
+  first click is rounded off by a tanh. The loudness of the playing is forgotten with 0.8 s, so tails end.
+
+At 0 the effect is the plain convolution, as in projects from before this knob.
+
 ## 2. The shapes
 
 | Shape | Notes (Ring) | Echoes (Room) |

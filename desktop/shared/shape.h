@@ -40,7 +40,7 @@ const char* shape_help(int kind);
 // automate them. Saved by number: add at the end (and raise kc::kShapeKnobs).
 enum ShapeKnob {
     kSkSize = 0, kSkDim, kSkTurn, kSkTwist, kSkSpeed, kSkMotion, kSkRoom, kSkMorph, kSkTime, kSkMaterial,
-    kSkStiff, kSkStrikeX, kSkStrikeY, kSkListenX, kSkListenY, kSkHarmony, kSkBloom
+    kSkStiff, kSkStrikeX, kSkStrikeY, kSkListenX, kSkListenY, kSkHarmony, kSkBloom, kSkHit
 };
 const kc::FxParamInfo& shape_knob(int k);
 // Does this knob do anything for this shape?

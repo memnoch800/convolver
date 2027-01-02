@@ -86,6 +86,8 @@ int main(int argc, char** argv) {
             else kcui::load_factory_preset(m, 0, 48000);
             m.fx.limiter = true;
             m.fx.s.width = 0.5f;
+            if (const char* e = std::getenv("KC_STRIKE")) m.fx.s.shape[kcui::kSkHit] = (float)std::atof(e);
+            if (const char* e = std::getenv("KC_TIME")) m.fx.s.shape[kcui::kSkTime] = kc::fx_to_norm(kcui::shape_knob(kcui::kSkTime), (float)std::atof(e));
             if (const char* e = std::getenv("KC_HARMONY")) m.fx.s.shape[kcui::kSkHarmony] = (float)std::atof(e);
         });
         a.p->edit_param(kcvst::kDry, 0.0, 1);
@@ -116,7 +118,7 @@ int main(int argc, char** argv) {
     V l, r;
     const V x = sine(220, 2.5);
     Plug a;
-    a.edit([](kcui::CanvasModel& m) { shape(m, 0); m.fx.s.shape[kcui::kSkSpeed] = 0; });
+    a.edit([](kcui::CanvasModel& m) { shape(m, 0); m.fx.s.shape[kcui::kSkSpeed] = 0; m.fx.s.shape[kcui::kSkHit] = 0; });
     const double c0 = cpu();
     a.play(x, l, r);
     const double still_cpu = cpu() - c0;
@@ -137,7 +139,7 @@ int main(int argc, char** argv) {
     double lo = 1e9, hi = 0;
     for (size_t i = 0; i + 4800 <= l.size(); i += 4800) lo = std::min(lo, rms(l, i, i + 4800)), hi = std::max(hi, rms(l, i, i + 4800));
     CHECK(hi > 1.2 * lo, "turning is not heard: %.4f .. %.4f", lo, hi);
-    const double moving = click(l, 4800);
+    const double moving = click(l, 33600);
     printf("still: above 6 kHz %.1f dB of the tone, %.0f%% of a core; turning: %.1f dB, %.0f%% (%.1f ms per response), level %.3f .. %.3f\n",
            20 * std::log10(still / rms(x, 9600, x.size())), 40 * still_cpu, 20 * std::log10(moving / rms(x, 9600, x.size())), 40 * turn_cpu,
            a.p->painter().worker().build_ms(), lo, hi);
@@ -174,11 +176,31 @@ int main(int argc, char** argv) {
     float m0 = 1, m1 = 0;
     for (int k = 0; k < 12; ++k) { a.play(sine(220, 0.1), l, r); a.edit([&](kcui::CanvasModel& m) { const float v = m.prm.shape_at.v[kcui::kSkMorph]; m0 = std::min(m0, v); m1 = std::max(m1, v); }); }
     CHECK(m0 < 0.15f && m1 > 0.85f, "LFO: %.2f .. %.2f", m0, m1);
-    // Jumps.
+    // Jumps (after the hit at the start of the tone has rung).
     a.edit([](kcui::CanvasModel& m) { shape(m, 5); });
     a.play(x, l, r);
-    printf("jumping: above 6 kHz %.1f dB\n", 20 * std::log10(click(l, 4800) / rms(x, 9600, x.size())));
-    CHECK(click(l, 4800) < 0.02 * rms(x, 9600, x.size()), "jumps click: %g", click(l, 4800));
+    printf("jumping: above 6 kHz %.1f dB\n", 20 * std::log10(click(l, 33600) / rms(x, 9600, x.size())));
+    CHECK(click(l, 33600) < 0.02 * rms(x, 9600, x.size()), "jumps click: %g", click(l, 33600));
+    // Strike: ticks far from every note of the shape make it ring, and as loud as they are.
+    {
+        V t(48000 * 3, 0.0f), q, w;
+        for (size_t k = 0; k < t.size(); k += 24000) for (size_t n = 0; n < 480; ++n) t[k + n] = (float)(0.5 * std::sin(6.283185307 * 7000 * n / kFs) * std::exp(-(double)n / 96));
+        double loud[2];
+        for (int k = 0; k < 2; ++k) {
+            Plug b;
+            b.edit([&](kcui::CanvasModel& m) { shape(m, 0); m.fx.s.shape[kcui::kSkSpeed] = 0; m.fx.s.shape[kcui::kSkHit] = (float)k; });
+            b.p->edit_param(kcvst::kDry, 0.0, 1);
+            b.p->edit_param(kcvst::kWet, 1.0, 1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            b.play(t, q, w);
+            b.play(t, q, w);
+            loud[k] = rms(q, 72000 + 2400, 72000 + 12000);
+            double pk = 0; for (float v : q) pk = std::max<double>(pk, std::fabs(v));
+            CHECK(pk < 1.5 && std::isfinite(pk), "strike %d peaks at %g", k, pk);
+        }
+        printf("struck by ticks: %.1f dB, without Strike %.1f dB\n", 20 * std::log10(loud[1]), 20 * std::log10(loud[0]));
+        CHECK(loud[1] > 5 * loud[0], "Strike does not make it ring");
+    }
     printf(bad ? "%d FAILED\n" : "PLUGIN SHAPES PASSED\n", bad);
     return bad != 0;
 }

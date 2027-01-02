@@ -394,8 +394,9 @@ goes from "the shape is struck" to "you are inside it". Grab the drawing to turn
 *Speed* turn it, and make it step or jump with *Motion*, in time with the song with
 *Sync*. *Harmony* listens to your chords: the
 strike stays the shape's own, and its notes bend into yours (or into a scale you choose); *Bloom*
-brings them in one after the other. Right-click a knob to plug in an LFO, envelope, macro or the step sequencer; *Keys*
-tunes it from a MIDI keyboard. All 17 knobs can be automated by the host. *Starting
+brings them in one after the other. *Strike* makes every note you play hit the
+shape like a mallet, drums too, and holds the ring at the loudness of your playing. Right-click a knob to plug in an LFO, envelope, macro or the step sequencer; *Keys*
+tunes it from a MIDI keyboard. All 18 knobs can be automated by the host. *Starting
 points* has ready-made settings. The mathematics, and what is exact in it:
 [docs/SHAPES.md](docs/SHAPES.md).
 

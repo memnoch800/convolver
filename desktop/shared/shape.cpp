@@ -34,6 +34,7 @@ const kc::FxParamInfo kKnobs[kc::kShapeKnobs] = {
     {"Listen Y", 0.0f, 1.0f, 0.57f, 0, "", nullptr},
     {"Harmony", 0.0f, 1.0f, 0.5f, 0, "", nullptr},
     {"Bloom", 0.0f, 1.0f, 0.15f, 0, "", nullptr},
+    {"Strike", 0.0f, 1.0f, 0.8f, 0, "", nullptr},
 };
 
 std::uint32_t hash(std::uint32_t x) {
@@ -744,7 +745,7 @@ void apply_shape_start(const ShapeStart& s, ShapeChoice& c, float* knobs) {
     c.sync = s.beats > 0.0f;
     if (c.sync) c.beats = s.beats;
     for (int k = 0; k < kc::kShapeKnobs; ++k)
-        knobs[k] = kc::fx_to_norm(kKnobs[k], k < kSkStrikeX ? s.v[k] : k == kSkHarmony ? s.harmony : k == kSkBloom ? s.bloom : kKnobs[k].def);
+        knobs[k] = kc::fx_to_norm(kKnobs[k], k < kSkStrikeX ? s.v[k] : k == kSkHarmony ? s.harmony : k == kSkBloom ? s.bloom : k == kSkHit && !(s.v[kSkRoom] < 1.0f) ? 0.0f : kKnobs[k].def);  // (nobody strikes a room)
 }
 bool ShapeChoice::operator==(const ShapeChoice& o) const {
     return a == o.a && b == o.b && sync == o.sync && beats == o.beats && keys == o.keys && scale == o.scale && key == o.key &&
@@ -1001,7 +1002,7 @@ float tune(const std::vector<Partial>& ps, const ShapeNow& s, float harmony, flo
         crowd[to] += 0.25 * amp * amp * p.tau * p.tau;
         sum[to] += 0.5 * std::fabs(amp) * p.tau;
         // The strike: the shape's own pitch, gone quickly.
-        if (loose > 0.0f) out.push_back({p.w, p.w, 1.0f, std::min(p.tau * 0.3f, 0.09f * fs), 1.0f, amp * 1.6f * std::sqrt(loose), phase + 1.0f});
+        if (loose > 0.0f) out.push_back({p.w, p.w, 1.0f, std::min(p.tau * 0.3f, 0.09f * fs), 1.0f, amp * 0.9f * std::sqrt(loose), phase + 1.0f});
     }
     // A crowd adds up to something between its energies and its loudnesses.
     double top = 0.0;

@@ -989,6 +989,7 @@ bool FxFeeder::feed(const FxState& f, float bpm, kc::FxRack& rack, float fs, int
     }
     scratch_.clear();
     serialize_fx(f, scratch_, false);
+    for (int v : {(int)f.s.watched, (int)f.s.listen, (int)std::lround(100.0f * f.s.strike)}) scratch_.push_back((decltype(scratch_)::value_type)v);  // what is not saved
     if (scratch_ != last_ || bpm != last_bpm_ || seq != last_seq_) {
         pub_ = f.s;
         pub_.bpm = bpm > 0.0f ? bpm : 120.0f;

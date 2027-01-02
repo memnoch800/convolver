@@ -203,7 +203,7 @@ FxSettings::FxSettings() {
         for (int i = 0; i < kFxMapT * kFxMapF; ++i) map[k][i] = 0.0f;
     // The defaults of desktop/shared/shape.cpp, normalized.
     static const float sh[kShapeKnobs] = {0.400219f, 1.0f / 6.0f, 0.0f, 0.0f, 0.05f, 0.0f, 0.0f, 0.0f,
-                                          0.64193f, 0.3f, 0.0f, 0.3f, 0.4f, 0.62f, 0.57f, 0.5f, 0.15f};
+                                          0.64193f, 0.3f, 0.0f, 0.3f, 0.4f, 0.62f, 0.57f, 0.5f, 0.15f, 0.8f};
     for (int k = 0; k < kShapeKnobs; ++k) shape[k] = sh[k];
 }
 
@@ -1011,6 +1011,7 @@ void FxRack::reset_state() {
     steps_at_ = 0.0;
     step_v_ = hit_fast_ = hit_slow_ = 0.0f;
     hit_wait_ = 0;
+    striker_.reset();
     notes_seen_ = notes_.load(std::memory_order_relaxed);
     for (int k = 0; k < kFxModSlots; ++k) cable_on_[k] = false;
     for (float& m : mods_) m = 0.0f;
@@ -1323,7 +1324,7 @@ void FxRack::run_stage(int i, float* buf, const float* side, int n, int offset) 
     auto P = [&](int k) { return fx_to_plain(info[k], eff(i, k, sm_[i][k + 1])); };
     switch (t) {
         case kFxResponse: {
-            main_(ctx_, buf, mtmp_, n, offset);
+            main_response(buf, mtmp_, n, offset);
             widen_.process(-0.8f * wide_, mtmp_, n);
             const float g = db_to_lin(P(0));
             if (gain_[i] < 0.0f) gain_[i] = g;
@@ -1488,6 +1489,78 @@ void FxRack::process(const float* x, const float* side, float* y, int n, const f
     }
 }
 
+void FxStriker::process(const float* x, float* y, int n, float amount, float fs) {
+    const float k = 1.0f - std::exp(-kTwoPi * 1500.0f / fs), fall = std::exp(-1.0f / (0.02f * fs)), st = 1.0f / (0.02f * fs);
+    for (int i = 0; i < n; ++i) {
+        const float v = x[i];
+        amt_ = amount > amt_ ? std::min(amount, amt_ + st) : std::max(amount, amt_ - st);
+        // An attack: what lies above 1.5 kHz (the pick, the stick) rises well above its recent level.
+        lp_ += k * (v - lp_);
+        const float h = v - lp_;
+        in_sq_ += v * v;
+        sum_ += h * h;
+        peak_ = std::max(std::fabs(v), peak_ * fall);
+        if (++at_ == kGrid) {
+            at_ = 0;
+            // The loudness of the playing: quick to rise, and slow to forget, so that a tail may end.
+            in_ = std::max(std::sqrt(in_sq_ / kGrid), in_ * std::exp(-kGrid / (0.8f * fs)));
+            in_sq_ = 0.0f;
+            fast_ += 0.35f * (sum_ / kGrid - fast_);
+            sum_ = 0.0f;
+            loud_ = std::max(peak_, loud_ * std::exp(-kGrid / (2.0f * fs)));
+            if (wait_ > 0) --wait_;
+            else if (peak_ > 0.003f && fast_ > 2.2f * slow_ + 1e-9f) {
+                const float hard = std::clamp(peak_ / std::max(loud_, 1e-6f), 0.0f, 1.0f);
+                wait_ = (int)(0.075f * fs / kGrid);
+                width_ = (0.0006f - 0.0004f * hard * hard) * fs;
+                amp_ = peak_ * std::sqrt(0.7f * fs / width_);
+                tail_ = 0.10f * amp_;  // a little of the noise a stick makes
+                tail_k_ = std::exp(-1.0f / (0.003f * fs));
+                pos_ = 0;
+                ++hits_;
+            }
+            slow_ += (1.0f - std::exp(-kGrid / (0.045f * fs))) * (fast_ - slow_);
+        }
+        float hit = 0.0f;
+        if (pos_ >= 0) {
+            if ((float)pos_ < width_) hit = amp_ * std::sin(0.5f * kTwoPi * (float)pos_ / width_);
+            rng_ ^= rng_ << 13; rng_ ^= rng_ >> 17; rng_ ^= rng_ << 5;
+            hit += tail_ * (float)(std::int32_t)rng_ * 4.6566e-10f;
+            tail_ *= tail_k_;
+            if (++pos_ > (int)(0.03f * fs)) pos_ = -1;
+        }
+        y[i] = (1.0f - 0.85f * amt_) * v + amt_ * hit;
+    }
+}
+
+void FxStriker::sustain(float* y, int n, float fs) {
+    double e = 0.0;
+    for (int i = 0; i < n; ++i) e += (double)y[i] * y[i];
+    const float now = (float)(e / std::max(1, n)), dt = (float)n / fs;
+    out_ += (1.0f - std::exp(-dt / (now > out_ ? 0.001f : 0.025f))) * (now - out_);
+    // Seven tenths of the way (in dB) to the loudness of the playing, at most 24 dB up.
+    const float want = in_ > 1e-5f ? std::clamp(std::pow(1.9f * in_ / std::sqrt(out_ + 1e-12f), 0.7f), 0.1f, 16.0f) : 1.0f;
+    const float to = gain_ + (1.0f - std::exp(-dt / (want < gain_ ? 0.0007f : 0.03f))) * (want - gain_), dg = (to - gain_) / (float)n;
+    const float top = 4.0f * in_ + 1e-4f;  // the first click of a hit is rounded off
+    for (int i = 0; i < n; ++i) y[i] += amt_ * (top * std::tanh((gain_ + dg * (float)(i + 1)) * y[i] / top) - y[i]);
+    gain_ = to;
+}
+
+void FxRack::main_response(const float* x, float* y, int n, int offset) {
+    const float amount = s_ ? std::clamp(s_->strike, 0.0f, 1.0f) : 0.0f;
+    if (!striker_.active(amount)) {
+        main_(ctx_, x, y, n, offset);
+        return;
+    }
+    float hit[kFxSub];
+    for (int o = 0; o < n; o += kFxSub) {
+        const int m = std::min(kFxSub, n - o);
+        striker_.process(x + o, hit, m, amount, cfg_.fs);
+        main_(ctx_, hit, y + o, m, offset + o);
+        striker_.sustain(y + o, m, cfg_.fs);
+    }
+}
+
 void FxRack::run(const float* x, const float* side, float* y, int n, const float* env_in) {
     // Other stages, or another order: fade out, change, fade in (5 ms each).
     const bool restructure = s_ && mail_.structure() != structure_;
@@ -1496,7 +1569,7 @@ void FxRack::run(const float* x, const float* side, float* y, int n, const float
     if (s_ && s_->listen && side_ <= 0.0f) tap.push(x, n);
     const float to = s_ && mail_.structure() != structure_ ? 0.0f : 1.0f;
     if (!s_ || (trivial_ && settled_ && wide_ == 0.0f && side_ * s_->width == 0.0f && to == 1.0f && duck_ == 1.0f)) {
-        main_(ctx_, x, y, n, 0);
+        main_response(x, y, n, 0);
         if (song_on_) song_ += (double)n / cfg_.fs * song_bpm_ / 60.0;
         return;
     }

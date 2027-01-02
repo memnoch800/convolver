@@ -52,7 +52,8 @@ New in 0.15: stereo, scenes, automation, talkbox
   (.stl) and films (.gif, .mp4, .mov) ring like a bell or surround you like a
   room. Grab the drawing to turn it, or let it turn, step and jump with the
   beat. Harmony listens to your chords: the strike stays the shape's own, then
-  its notes bend into yours. Bloom brings them in one by one. Right-click a knob to plug in an LFO. Render moving shapes in real time.
+  its notes bend into yours. Bloom brings them in one by one.
+  Strike makes every note or drum hit the shape like a mallet. Right-click a knob to plug in an LFO. Render moving shapes in real time.
 - Pictures: an Open picture button, and many more formats: WebP, GIF, TIFF,
   TGA, PSD, and HEIC or AVIF where Windows or macOS can read them. Phone
   photos stand upright, see-through parts are silent, and a file that

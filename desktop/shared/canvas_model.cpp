@@ -1333,6 +1333,7 @@ static bool get_shape(Reader& r, Params& p, FxState& f, Canvas& c) {
         q.amt[k] = clean(amt, -1.0f, 1.0f, 0.0f);
     }
     if (nk <= (std::uint32_t)kSkHarmony) f.s.shape[kSkHarmony] = f.s.shape[kSkBloom] = 0.0f;  // as it was
+    if (nk <= (std::uint32_t)kSkHit) f.s.shape[kSkHit] = 0.0f;
     auto name = [&](std::string& n) {
         std::uint32_t l = 0;
         if (!s.get(l) || l > 255 || l > s.n - s.at) return false;

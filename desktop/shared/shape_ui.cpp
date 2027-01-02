@@ -20,6 +20,7 @@ void Painter::tick_shape() {
     m_.fx.s.watched = cables && p.ir_source == 2;
     const bool listen = p.ir_source == 2 && p.shape.scale == kScFollow && m_.fx.s.shape[kSkHarmony] + (p.shape.src[kSkHarmony] ? 1.0f : 0.0f) > 0.0f;
     m_.fx.s.listen = listen;
+    if (p.ir_source != 2 || p.live_on) m_.fx.s.strike = 0.0f;
     if (p.ir_source != 2) return;
     const bool heard = listen && rack_ && rack_->ready() && shape_ear_.tick(rack_->tap, m_.fs, (float)dt);
     const ShapeChoice& c = p.shape;
@@ -33,6 +34,8 @@ void Painter::tick_shape() {
     // At rest the knobs alone say where it stands, so that a saved sound comes back exactly.
     if (!c.sync && !(m_.fx.s.shape[kSkSpeed] > 0.0f) && c.src[kSkSpeed] == 0) shape_turns_ = 0.0;
     p.shape_at = shape_now(c, m_.fx.s.shape, mod, shape_turns_, shape_note_, heard ? shape_ear_.heard() : nullptr);
+    if (!p.live_on) m_.fx.s.strike = p.shape_at.v[kSkHit];
+    p.shape_at.v[kSkHit] = 0.0f;  // the response does not depend on it
 }
 
 void Painter::shape_edit() {
@@ -303,7 +306,7 @@ void Painter::draw_shape_screen(float fs) {
     tip("A .gif or .mp4: each row of pixels is a note, or each pixel an echo, while the film runs.");
 
     // ---- drawing, response
-    const int n_knobs = 13;
+    const int n_knobs = 14;
     const int per = std::max(1, (int)((avail_w + st.ItemSpacing.x) / (76.0f + st.ItemSpacing.x)));
     const int rows = (n_knobs + 3 + per - 1) / per;  // the scale is two knobs wide
     const float below = rows * (knob_cell_height() + st.ItemSpacing.y) + ImGui::GetTextLineHeightWithSpacing() + 14.0f;
@@ -327,6 +330,8 @@ void Painter::draw_shape_screen(float fs) {
     show(kSkDim, "%.2f D", "The number of dimensions, 2 to 8. Values between are real: the next dimension starts infinitely thin and grows.");
     show(kSkHarmony, "%.2f", "How much of it is music, how much is the shape. 0: only the shape, in tune with nothing. In between: the strike is the shape's own, "
                              "then every note bends into what you play (or the scale below). 1: in tune from the start.");
+    show(kSkHit, "%.2f", "0: your sound goes through the shape, which can only bring out what is already in it. Up: every note you play also hits the shape "
+                         "like a mallet, so that it answers with all its own notes.");
     show(kSkBloom, "%.2f", "0: struck, all at once. Up: its notes come in one after the other, each in its own time.");
     show(kSkStiff, "%.2f", "0: a skin or a string. 1: a stiff plate, whose overtones spread apart like those of metal.");
     show(kSkTime, "%.2f s", "How long it sounds after a short hit.");
