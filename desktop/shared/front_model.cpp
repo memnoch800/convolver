@@ -74,6 +74,7 @@ std::vector<PathWord> signal_path(const CanvasModel& m) {
             case kc::kFxMotion: text = "Chorus"; break;
             case kc::kFxFilter: text = "Filter"; break;
             case kc::kFxEcho: text = "Echo"; break;
+            case kc::kFxTalkbox: text = "Talkbox"; break;
             default: text = kc::fx_type_name(slot.type); break;
         }
         if (!text.empty()) path.push_back({text, i});

@@ -440,6 +440,7 @@ void Painter::service(float fs) {
     m_.fs = fs;
     m_.host_bpm = worker_.host_bpm();
     apply_midi();
+    tick_scenes();
     sync_live();
     post_if_changed(fs);
     if (rack_tick_) rack_tick_(false);
@@ -447,6 +448,7 @@ void Painter::service(float fs) {
 
 void Painter::update(float fs) {
     apply_midi();
+    tick_scenes();
     sync_live();
     if (rack_tick_) rack_tick_(true);
     m_.fs = fs;
@@ -536,6 +538,18 @@ float Painter::strip_height() { return knob_cell_height() + 2.0f * ImGui::GetSty
 void Painter::midi_host(MidiHost& h) {
     h.set_mix = mix_;
     h.live = live_;
+    h.scene = [this](int k) { return go_scene(k); };
+}
+
+bool Painter::go_scene(int k) {
+    scene_time_ = std::chrono::steady_clock::now();
+    return scene_glide_.start(m_.fx, k);
+}
+
+void Painter::tick_scenes() {
+    const auto now = std::chrono::steady_clock::now();
+    if (scene_glide_.running()) scene_glide_.tick(m_.fx, std::chrono::duration<float>(now - scene_time_).count());
+    scene_time_ = now;
 }
 
 void Painter::new_random_scan() {

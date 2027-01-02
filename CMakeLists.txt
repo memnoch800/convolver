@@ -57,7 +57,7 @@ add_library(kc_core STATIC
   core/zl_dual.cpp
   core/kspace_ir.cpp
   core/live_ir.cpp
-  core/instant_live.cpp core/fx.cpp
+  core/instant_live.cpp core/fx.cpp core/fx_scenes.cpp core/fx_talkbox.cpp
   third_party/pffft/pffft.c)
 target_include_directories(kc_core PUBLIC core)
 # pffft: SIMD FFT (SSE / NEON), set up in arena memory; no malloc linked.
@@ -89,6 +89,16 @@ if(KC_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   target_link_libraries(test_clicks PRIVATE kc_model)
   target_link_libraries(test_front_model PRIVATE kc_model)
   target_link_libraries(test_presets PRIVATE kc_model)
+  add_executable(test_talkbox tests/test_talkbox.cpp)
+  target_link_libraries(test_talkbox PRIVATE kc_core)
+  add_executable(test_scenes tests/test_scenes.cpp core/fx_scenes.cpp)
+  add_executable(test_robust tests/test_robust.cpp)
+  target_link_libraries(test_robust PRIVATE kc_model Threads::Threads)
+  enable_testing()
+  foreach(t core model key_synth echo front_model clicks talkbox scenes robust)
+    add_test(NAME ${t} COMMAND test_${t})
+  endforeach()
+  add_test(NAME presets COMMAND test_presets ${CMAKE_SOURCE_DIR}/tests/data)
 endif()
 
 # ---------------------------------------------------------------- desktop
@@ -136,6 +146,8 @@ if(KC_BUILD_DESKTOP AND KC_BUILD_TESTS)
     list(GET t 1 part)
     add_executable(${name} tests/${name}.cpp desktop/shared/${part}.cpp)
     target_link_libraries(${name} PRIVATE imgui_test kc_model)
+    string(REPLACE "test_" "" t ${name})
+    add_test(NAME ${t} COMMAND ${name})
   endforeach()
 endif()
 
@@ -167,7 +179,7 @@ endif()
 # ---------------------------------------------------------------- VST3 plugin
 option(KC_BUILD_VST3 "Build the VST3 plugin (Windows, macOS)" ON)
 option(KC_BUILD_AU "Build the Audio Unit (macOS, wraps the VST3)" ON)
-if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND (WIN32 OR APPLE))
+if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP)
   set(SDK third_party/vst3sdk)
   add_library(vst3sdk STATIC
     ${SDK}/base/source/baseiids.cpp ${SDK}/base/source/fbuffer.cpp ${SDK}/base/source/fdebug.cpp
@@ -185,6 +197,20 @@ if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND (WIN32 OR APPLE))
   if(APPLE)
     target_link_libraries(vst3sdk PUBLIC "-framework CoreFoundation" "-framework Foundation")
   endif()
+endif()
+
+# The plugin itself, driven like a host would (no window). On Linux, where
+# there is no plugin to ship, tests/stubs stands in for the GL headers.
+if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND KC_BUILD_TESTS AND NOT WIN32 AND NOT APPLE)
+  add_library(plugin_native STATIC plugin/kc_plugin.cpp plugin/kc_editor.cpp
+    ${SDK}/public.sdk/source/common/memorystream.cpp)
+  target_include_directories(plugin_native PUBLIC ${SDK} plugin desktop tests/stubs)
+  target_link_libraries(plugin_native PUBLIC kc_painter imgui_core miniaudio vst3sdk Threads::Threads ${CMAKE_DL_LIBS})
+  foreach(t plugin_host plugin_stereo)
+    add_executable(${t}_test tests/${t}_test.cpp)
+    target_link_libraries(${t}_test PRIVATE plugin_native)
+    add_test(NAME ${t} COMMAND ${t}_test)
+  endforeach()
 endif()
 
 if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND WIN32)

@@ -926,10 +926,15 @@ bool deserialize_midi_map(const std::uint8_t* data, std::size_t size, std::size_
 // frames (u32 length, 0 = empty; i32 fs, u32 name length + bytes, f32 peak,
 // 16-bit samples), then optionally "FXO1", u8 fast frame changes, and, if any
 // is set, "FXO2", 2 f32 LFO offsets, 8 f32 mod offsets (older versions ignore
-// what follows the frames).
+// what follows the frames), and "FXO3" (see put_fx3).
 static void put_slot(Writer& w, const kc::FxSlot& s) {
     w.put(std::int32_t(s.type)); w.put(std::uint8_t(s.on)); w.put(s.mix);
     for (float v : s.p) w.put(v);
+}
+static void fix_env(kc::FxEnv& e) {
+    e.attack_ms = std::isfinite(e.attack_ms) ? std::clamp(e.attack_ms, 0.0f, 60000.0f) : 5.0f;
+    e.release_ms = std::isfinite(e.release_ms) ? std::clamp(e.release_ms, 0.0f, 60000.0f) : 150.0f;
+    e.gain_db = std::isfinite(e.gain_db) ? std::clamp(e.gain_db, -96.0f, 96.0f) : 0.0f;
 }
 static bool get_slot(Reader& r, kc::FxSlot& s, bool feedback) {
     std::int32_t t = 0;
@@ -945,6 +950,148 @@ static bool get_slot(Reader& r, kc::FxSlot& s, bool feedback) {
     s.on = on != 0;
     if (!(s.mix >= 0.0f && s.mix <= 1.0f)) s.mix = 1.0f;
     return true;
+}
+
+// "FXO3", u32 size, then u8 version 1, u8 stereo, limiter, f32 width, scene
+// glide, LFO restarts (u8 each), cable smoothing (f32 each), steps, f32 scene
+// position, and per scene u8 used and, if so, its contents. Only written when
+// something differs from what an older project has.
+static void put_steps(Writer& w, const kc::FxSteps& q) {
+    w.put(std::int32_t(q.n)); w.put(q.beats); w.put(q.glide);
+    for (float v : q.v) w.put(v);
+}
+static float clean(float v, float lo, float hi, float def) { return std::isfinite(v) ? std::clamp(v, lo, hi) : def; }
+static bool get_steps(Reader& r, kc::FxSteps& q) {
+    std::int32_t n = 0;
+    if (!r.get(n) || !r.get(q.beats) || !r.get(q.glide)) return false;
+    q.n = std::clamp((int)n, 1, kc::kFxSteps);
+    q.beats = clean(q.beats, 1.0f / 64.0f, 64.0f, 0.25f);
+    q.glide = clean(q.glide, 0.0f, 1.0f, 0.0f);
+    for (float& v : q.v) {
+        if (!r.get(v)) return false;
+        v = clean(v, -1.0f, 1.0f, 0.0f);
+    }
+    return true;
+}
+static void put_fx3(Writer& w, const FxState& f) {
+    const kc::FxSettings& s = f.s;
+    const kc::FxSteps st;
+    bool any = f.stereo || f.limiter || s.width != 0.0f || s.scene_pos != 0.0f || f.scene_glide_s != 0.5f;
+    for (const auto& l : s.lfo) any |= l.retrig;
+    for (const auto& m : s.mod) any |= m.smooth_ms != 0.0f;
+    for (const auto& c : s.scene) any |= c.used;
+    any |= s.steps.n != st.n || s.steps.beats != st.beats || s.steps.glide != st.glide;
+    for (float v : s.steps.v) any |= v != 0.0f;
+    if (!any) return;
+    std::vector<std::uint8_t> b;
+    Writer o{b};
+    o.put(std::uint8_t(1)); o.put(std::uint8_t(f.stereo)); o.put(std::uint8_t(f.limiter));
+    o.put(s.width); o.put(f.scene_glide_s);
+    for (const auto& l : s.lfo) o.put(std::uint8_t(l.retrig));
+    for (const auto& m : s.mod) o.put(m.smooth_ms);
+    put_steps(o, s.steps);
+    o.put(s.scene_pos);
+    for (const auto& c : s.scene) {
+        o.put(std::uint8_t(c.used));
+        if (!c.used) continue;
+        o.put(std::int32_t(c.n));
+        for (const auto& sl : c.slot) put_slot(o, sl);
+        for (const auto& l : c.lfo) {
+            o.put(std::int32_t(l.shape)); o.put(l.rate_hz); o.put(std::uint8_t(l.sync)); o.put(l.beats);
+            o.put(l.offset); o.put(std::uint8_t(l.retrig));
+        }
+        for (const auto& e : c.env) {
+            o.put(std::int32_t(e.source)); o.put(e.attack_ms); o.put(e.release_ms); o.put(e.gain_db);
+        }
+        put_steps(o, c.steps);
+        for (float m : c.macro) o.put(m);
+        for (const auto& m : c.mod) {
+            o.put(std::int32_t(m.src)); o.put(std::int32_t(m.slot)); o.put(std::int32_t(m.param));
+            o.put(m.amount); o.put(m.offset); o.put(m.smooth_ms);
+        }
+    }
+    w.put(std::uint32_t(0x334F5846));  // "FXO3"
+    w.put(std::uint32_t(b.size()));
+    w.o.insert(w.o.end(), b.begin(), b.end());
+}
+static bool get_scene(Reader& r, kc::FxScene& c) {
+    std::int32_t a = 0, b = 0, d = 0;
+    std::uint8_t u = 0, v = 0;
+    if (!r.get(a)) return false;
+    c.n = std::clamp((int)a, 0, kc::kFxSlots);
+    for (int i = 0; i <= kc::kFxSlots; ++i)
+        if (!get_slot(r, c.slot[i], i == kc::kFxSlots)) return false;
+    for (auto& l : c.lfo) {
+        if (!r.get(a) || !r.get(l.rate_hz) || !r.get(u) || !r.get(l.beats) || !r.get(l.offset) || !r.get(v)) return false;
+        l.shape = std::clamp((int)a, 0, kc::kLfoShapes - 1);
+        l.rate_hz = clean(l.rate_hz, 0.001f, 50.0f, 1.0f);
+        l.sync = u != 0;
+        l.beats = clean(l.beats, 1.0f / 16.0f, 256.0f, 4.0f);
+        l.offset = clean(l.offset, -1.0f, 1.0f, 0.0f);
+        l.retrig = v != 0;
+    }
+    for (auto& e : c.env) {
+        if (!r.get(a) || !r.get(e.attack_ms) || !r.get(e.release_ms) || !r.get(e.gain_db)) return false;
+        e.source = std::clamp((int)a, 0, 2);
+        fix_env(e);
+    }
+    if (!get_steps(r, c.steps)) return false;
+    for (float& m : c.macro) {
+        if (!r.get(m)) return false;
+        m = clean(m, 0.0f, 1.0f, 0.0f);
+    }
+    for (auto& m : c.mod) {
+        if (!r.get(a) || !r.get(b) || !r.get(d) || !r.get(m.amount) || !r.get(m.offset) || !r.get(m.smooth_ms)) return false;
+        m.src = a >= 0 && a < kc::kModSources ? (int)a : (int)kc::kModNone;
+        m.slot = std::clamp((int)b, 0, kc::kFxSlots);
+        m.param = std::clamp((int)d, -1, kc::kFxParams - 1);
+        m.amount = clean(m.amount, -1.0f, 1.0f, 0.0f);
+        m.offset = clean(m.offset, -1.0f, 1.0f, 0.0f);
+        m.smooth_ms = clean(m.smooth_ms, 0.0f, 5000.0f, 0.0f);
+    }
+    c.used = true;
+    return true;
+}
+// Leaves f at its defaults for what is missing or damaged.
+static void get_fx3(Reader& r, FxState& f) {
+    const std::size_t at = r.at;
+    std::uint32_t tag = 0, size = 0;
+    if (!r.get(tag) || tag != 0x334F5846 || !r.get(size) || size > r.n - r.at) {
+        r.at = at;
+        return;
+    }
+    Reader q{r.p + r.at, size};
+    r.at += size;
+    kc::FxSettings& s = f.s;
+    std::uint8_t ver = 0, st = 0, li = 0, u = 0;
+    if (!q.get(ver) || ver < 1 || !q.get(st) || !q.get(li)) return;
+    f.stereo = st != 0;
+    f.limiter = li != 0;
+    if (!q.get(s.width) || !q.get(f.scene_glide_s)) return;
+    s.width = clean(s.width, 0.0f, 1.0f, 0.0f);
+    f.scene_glide_s = clean(f.scene_glide_s, 0.0f, 30.0f, 0.5f);
+    for (auto& l : s.lfo) {
+        if (!q.get(u)) return;
+        l.retrig = u != 0;
+    }
+    for (auto& m : s.mod) {
+        if (!q.get(m.smooth_ms)) return;
+        m.smooth_ms = clean(m.smooth_ms, 0.0f, 5000.0f, 0.0f);
+    }
+    if (!get_steps(q, s.steps)) {
+        s.steps = kc::FxSteps();
+        return;
+    }
+    float pos = 0.0f;
+    if (!q.get(pos)) return;
+    s.scene_pos = clean(pos, 0.0f, 1.0f, 0.0f);
+    for (auto& c : s.scene) {
+        if (!q.get(u)) return;
+        if (u && !get_scene(q, c)) {
+            c = kc::FxScene();
+            return;
+        }
+    }
 }
 
 void serialize_fx(const FxState& f, std::vector<std::uint8_t>& out, bool with_frames) {
@@ -996,6 +1143,7 @@ void serialize_fx(const FxState& f, std::vector<std::uint8_t>& out, bool with_fr
         for (const auto& l : s.lfo) w.put(l.offset);
         for (const auto& m : s.mod) w.put(m.offset);
     }
+    put_fx3(w, f);
 }
 
 bool deserialize_fx(const std::uint8_t* data, std::size_t size, std::size_t* used, FxState& out) {
@@ -1022,6 +1170,7 @@ bool deserialize_fx(const std::uint8_t* data, std::size_t size, std::size_t* use
         std::int32_t src = 0;
         if (!r.get(src) || !r.get(e.attack_ms) || !r.get(e.release_ms) || !r.get(e.gain_db)) return false;
         e.source = std::clamp((int)src, 0, 2);
+        fix_env(e);
     }
     for (float& m : s.macro) {
         if (!r.get(m)) return false;
@@ -1049,9 +1198,15 @@ bool deserialize_fx(const std::uint8_t* data, std::size_t size, std::size_t* use
     if (!r.get(kn) || !r.get(kr)) return false;
     s.kernel_n = std::clamp((int)kn, 0, kc::kFxKernelN);
     s.kernel_rank = std::clamp((int)kr, 0, kc::kFxKernelRank);
-    for (float& v : s.kernel_lambda) if (!r.get(v)) return false;
-    for (auto& row : s.kernel_v) for (float& v : row) if (!r.get(v)) return false;
+    auto number = [&](float& v, float most) {
+        if (!r.get(v)) return false;
+        if (!(std::fabs(v) <= most)) v = 0.0f;
+        return true;
+    };
+    for (float& v : s.kernel_lambda) if (!number(v, 1e3f)) return false;
+    for (auto& row : s.kernel_v) for (float& v : row) if (!number(v, 1e3f)) return false;
     if (!r.get(s.bpm)) return false;
+    if (!(s.bpm >= 1.0f && s.bpm <= 1000.0f)) s.bpm = 120.0f;
     std::int32_t ks = 16;
     std::uint8_t zm = 1;
     if (!r.get(ks) || !r.get(zm)) return false;
@@ -1071,6 +1226,8 @@ bool deserialize_fx(const std::uint8_t* data, std::size_t size, std::size_t* use
         a->name.assign((const char*)r.p + r.at, nl);
         r.at += nl;
         if (!r.get(pk)) return false;
+        if (!(pk >= 0.0f && pk <= 1e6f)) pk = 1.0f;
+        if (r.n - r.at < len * sizeof(std::int16_t)) return false;
         a->h.resize(len);
         for (float& v : a->h) {
             std::int16_t q = 0;
@@ -1101,6 +1258,7 @@ bool deserialize_fx(const std::uint8_t* data, std::size_t size, std::size_t* use
             r.at = at;
         }
     }
+    get_fx3(r, f);
     if (used) *used = r.at;
     out = std::move(f);
     return true;
@@ -1179,6 +1337,50 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
 // adds the instant live mode fields at the end; version 7 the audio-file
 // response settings and clip after those; version 8 the change smoothing;
 // version 9 the MRI artefacts and the effects rack.
+// A damaged project must still play: numbers that make no sense become ones
+// that do. The limits are wider than the window's knobs, so nothing valid changes.
+static void sanitize(Params& p) {
+    const Params d;
+    auto fix = [](float& v, float lo, float hi, float def) { v = clean(v, lo, hi, def); };
+    p.mapping = std::clamp(p.mapping, 0, 3);
+    fix(p.max_len_s, 0.001f, 60.0f, d.max_len_s);
+    fix(p.decay_s, 0.0f, 1000.0f, d.decay_s);
+    fix(p.predelay_ms, 0.0f, 10000.0f, d.predelay_ms);
+    fix(p.spec_duration_s, 0.001f, 60.0f, d.spec_duration_s);
+    fix(p.spec_fmin, 1.0f, 100000.0f, d.spec_fmin);
+    fix(p.spec_fmax, 1.0f, 100000.0f, d.spec_fmax);
+    fix(p.spec_threshold, 0.0f, 1.0f, d.spec_threshold);
+    fix(p.son_gamma, 0.001f, 10.0f, d.son_gamma);
+    p.son_stretch = std::clamp(p.son_stretch, 1, 256);
+    fix(p.son_carrier, 0.0f, 100000.0f, d.son_carrier);
+    p.cells_per_row = std::clamp(p.cells_per_row, 1, NX);
+    fix(p.cell_samples, 1.0f, 1e6f, d.cell_samples);
+    p.note_div = std::clamp(p.note_div, 1, 128);
+    fix(p.bpm, 1.0f, 1000.0f, d.bpm);
+    fix(p.bg_level, 0.0f, 1.0f, d.bg_level);
+    fix(p.live_window_ms, 1.0f, 60000.0f, d.live_window_ms);
+    fix(p.live_update_ms, 1.0f, 60000.0f, d.live_update_ms);
+    fix(p.live_fade_ms, 0.0f, 60000.0f, d.live_fade_ms);
+    fix(p.live_edge_ms, 0.0f, 60000.0f, d.live_edge_ms);
+    fix(p.live_gate_db, -200.0f, 0.0f, d.live_gate_db);
+    p.live_instant_blocks = std::clamp(p.live_instant_blocks, 2, 1 << 20);
+    p.ir_source = std::clamp(p.ir_source, 0, 1);
+    fix(p.file_start_s, 0.0f, 1e5f, d.file_start_s);
+    fix(p.file_len_s, 0.0f, 1e5f, d.file_len_s);
+    fix(p.canvas_fade_ms, kCanvasFadeMinMs, kCanvasFadeMaxMs, d.canvas_fade_ms);
+    fix(p.art_motion, 0.0f, 1.0f, 0.0f);
+    fix(p.art_ghost, -1.0f, 1.0f, 0.0f);
+    fix(p.art_partial, 0.0f, 0.5f, 0.0f);
+    fix(p.art_gibbs, 0.0f, 1.0f, 0.0f);
+    fix(p.art_offres, -1.0f, 1.0f, 0.0f);
+    fix(p.art_spike, 0.0f, 1.0f, 0.0f);
+}
+static void sanitize(Canvas& c) {
+    for (std::vector<float>* l : {&c.bg.re, &c.bg.im, &c.paint.re, &c.paint.im})
+        for (float& v : *l) v = clean(v, -1e6f, 1e6f, 0.0f);
+    c.peak = clean(c.peak, 1e-9f, 1e9f, 1.0f);
+}
+
 bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
     Reader r{data, size};
     std::uint32_t magic = 0, ver = 0, n = 0;
@@ -1312,6 +1514,8 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
             return false;
         }
     }
+    sanitize(p);
+    sanitize(c);
     end_stroke();
     prm = p;
     midi = mm;
@@ -1430,6 +1634,8 @@ int build_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& h, 
     }
     h.resize(std::max(len, 1));
     apply_tone(h, p.tone, fs, p.predelay_ms);
+    for (float& v : h)
+        if (!std::isfinite(v)) v = 0.0f;
     return (int)h.size();
 }
 

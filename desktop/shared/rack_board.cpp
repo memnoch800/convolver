@@ -77,6 +77,7 @@ ImU32 pedal_color(int type) {
         case kc::kFxMotion:   return IM_COL32(96, 178, 255, 255);   // sky blue
         case kc::kFxFilter:   return IM_COL32(96, 208, 120, 255);   // green
         case kc::kFxEcho:     return IM_COL32(176, 130, 255, 255);  // violet
+        case kc::kFxTalkbox:  return IM_COL32(232, 140, 232, 255);  // orchid
         case kc::kFxSpectral: return IM_COL32(80, 220, 195, 255);   // mint
         case kc::kFxMorph:    return IM_COL32(240, 120, 178, 255);  // rose
         case kc::kFxHarmonic: return IM_COL32(240, 198, 72, 255);   // gold
@@ -96,6 +97,7 @@ ImU32 mod_source_color(int src) {
         case kc::kModMacro2: return IM_COL32(255, 144, 72, 255);
         case kc::kModMacro3: return IM_COL32(248, 112, 144, 255);
         case kc::kModMacro4: return IM_COL32(196, 132, 255, 255);
+        case kc::kModSteps:  return IM_COL32(120, 232, 208, 255);
         default:             return col::kAccent;
     }
 }
@@ -110,6 +112,7 @@ const char* mod_source_name(int src) {
         case kc::kModMacro2: return "Macro 2";
         case kc::kModMacro3: return "Macro 3";
         case kc::kModMacro4: return "Macro 4";
+        case kc::kModSteps:  return "Steps";
         default:             return "Mod";
     }
 }
@@ -127,6 +130,8 @@ const char* mod_source_tip(int src) {
         case kc::kModMacro3:
         case kc::kModMacro4:
             return "A hand knob you can wire to several controls at once. Drag from its jack to any knob.";
+        case kc::kModSteps:
+            return "A pattern in time with the song. Click to draw it. Drag from its jack to any knob.";
         default:
             return "";
     }
@@ -749,7 +754,7 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
     const float mod_gap_y = 10.0f;
     const float mod_usable_w = std::max(mod_w, board_w - 2.0f * pad);
     const int mod_per_row = std::max(1, static_cast<int>((mod_usable_w + mod_gap_x) / (mod_w + mod_gap_x)));
-    const int mod_rows = (8 + mod_per_row - 1) / mod_per_row;
+    const int mod_rows = (kc::kModSources - 1 + mod_per_row - 1) / mod_per_row;
     const float mod_bottom_y = mod_top_y + mod_rows * mod_h + (mod_rows - 1) * mod_gap_y + 20.0f;
 
     // Helper: submit the clickable plug dot of a driven knob BEFORE the knob itself
@@ -1106,7 +1111,8 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
             st.open_add_menu = false;
         }
         if (ImGui::BeginPopup("##add_menu")) {
-            static const int kBasic[] = {kc::kFxResponse, kc::kFxShaper, kc::kFxMotion, kc::kFxFilter, kc::kFxEcho};
+            static const int kBasic[] = {kc::kFxResponse, kc::kFxShaper, kc::kFxMotion, kc::kFxFilter, kc::kFxEcho,
+                                         kc::kFxTalkbox};
             static const int kMore[] = {kc::kFxSpectral, kc::kFxMorph, kc::kFxHarmonic, kc::kFxKernel};
             for (int t : kBasic) add_menu_entry(s, t, sel_, *this);
             ImGui::Separator();
@@ -1317,7 +1323,7 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
                 ImVec2(origin.x + board_w - pad, mod_top_y - 12.0f),
                 IM_COL32(255, 255, 255, 22), 1.0f);
 
-    for (int src = 1; src <= 8; ++src) {
+    for (int src = 1; src < kc::kModSources; ++src) {
         const int idx = src - 1;
         const int row = idx / mod_per_row;
         const int col_i = idx % mod_per_row;
@@ -1409,6 +1415,20 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
                            "Turn this knob to move every control wired to it.",
                            ImVec2(mbb.Min.x + 42.0f, mbb.Min.y + 24.0f), 56.0f, kc_pt, khov, child_clip)) {
                 macro = norm;
+            }
+        } else if (src == kc::kModSteps) {
+            // The pattern, small; click opens it for drawing.
+            const ImVec2 q0(mbb.Min.x + 38.0f, mbb.Min.y + 30.0f);
+            const float qw = mod_w - 46.0f, qh = 44.0f;
+            ImGui::SetCursorScreenPos(q0);
+            if (rack_invisible_button("##steps_mini", ImVec2(qw, qh))) sel_ = -2 - src;
+            show_tip("Click to draw the pattern below.");
+            const int ns = std::clamp(s.steps.n, 1, kc::kFxSteps);
+            const float cw = qw / (float)ns, my = q0.y + 0.5f * qh;
+            dl->AddRectFilled(q0, ImVec2(q0.x + qw, q0.y + qh), IM_COL32(18, 20, 24, 255), 3.0f);
+            for (int i = 0; i < ns; ++i) {
+                const float y = my - 0.5f * qh * s.steps.v[i], x = q0.x + cw * (float)i;
+                dl->AddRectFilled(ImVec2(x + 0.5f, std::min(y, my) - 0.5f), ImVec2(x + cw - 0.5f, std::max(y, my) + 0.5f), scol);
             }
         } else {
             dl->AddText(ImVec2(mbb.Min.x + 40.0f, mbb.Min.y + 45.0f), col::kDim, "Level");
@@ -1597,6 +1617,9 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
             ImGui::SetNextItemWidth(160.0f);
             ImGui::DragFloat("Offset", &cur.offset, 0.002f, -1.0f, 1.0f, "%+.3f", ImGuiSliderFlags_AlwaysClamp);
             show_tip("Shifts the range of this cable only, as a share of the knob's travel. Ctrl+click to type.");
+            ImGui::SetNextItemWidth(160.0f);
+            ImGui::DragFloat("Smooth", &cur.smooth_ms, 1.0f, 0.0f, 2000.0f, "%.0f ms", ImGuiSliderFlags_AlwaysClamp);
+            show_tip("Slows this cable's movement down. 0: as it comes.");
             if (ImGui::Button("Unplug")) {
                 cur = kc::FxMod();
                 if (st.selected_mod_idx == st.popup_mod_idx) st.selected_mod_idx = -1;

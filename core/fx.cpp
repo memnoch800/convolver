@@ -1,4 +1,5 @@
 #include "fx.h"
+#include "fx_scenes.h"
 
 #include <algorithm>
 #include <cmath>
@@ -84,6 +85,15 @@ const FxParamInfo kEchoP[] = {
     {"Sync", 0.0f, 1.0f, 0.0f, 3, "", nullptr},
     {"Note", 0.0f, 6.0f, 3.0f, 4, "", "1/16|1/8 triplet|1/8|1/8 dotted|1/4|1/4 dotted|1/2"},
 };
+// Every knob has the name it has on the other pedals.
+const FxParamInfo kTalkboxP[] = {
+    {"Drive", 0.0f, 36.0f, 12.0f, 0, "dB", nullptr},
+    {"Position", 0.0f, 1.0f, 0.0f, 0, "", nullptr},
+    {"Resonance", 0.0f, 1.0f, 0.5f, 0, "", nullptr},
+    {"Shift", -12.0f, 12.0f, 0.0f, 0, "st", nullptr},
+    {"Cross", 0.0f, 1.0f, 0.0f, 0, "", nullptr},
+    {"Output", -24.0f, 24.0f, 0.0f, 0, "dB", nullptr},
+};
 const FxParamInfo kFeedbackP[] = {
     {"Amount", 0.0f, 1.1f, 0.5f, 0, "", nullptr},
     {"Delay", 1.0f, 2000.0f, 250.0f, 1, "ms", nullptr},
@@ -110,6 +120,7 @@ const FxParamInfo* fx_params(int type) {
         case kFxHarmonic: return kHarmonicP;
         case kFxKernel: return kKernelP;
         case kFxEcho: return kEchoP;
+        case kFxTalkbox: return kTalkboxP;
         case kFxFeedback: return kFeedbackP;
         default: return nullptr;
     }
@@ -126,6 +137,7 @@ int fx_param_count(int type) {
         case kFxHarmonic: return count_of(kHarmonicP);
         case kFxKernel: return count_of(kKernelP);
         case kFxEcho: return count_of(kEchoP);
+        case kFxTalkbox: return count_of(kTalkboxP);
         case kFxFeedback: return count_of(kFeedbackP);
         default: return 0;
     }
@@ -142,6 +154,7 @@ const char* fx_type_name(int type) {
         case kFxHarmonic: return "Amp model";
         case kFxKernel: return "Grit";
         case kFxEcho: return "Echo";
+        case kFxTalkbox: return "Talkbox";
         case kFxFeedback: return "Feedback";
         default: return "None";
     }
@@ -190,6 +203,106 @@ FxSettings::FxSettings() {
         for (int i = 0; i < kFxMapT * kFxMapF; ++i) map[k][i] = 0.0f;
 }
 
+// ------------------------------------------------------------------ automation
+float fx_auto_get(const FxSettings& s, int id) {
+    if (id < 0 || id >= kAutoCount) return 0.0f;
+    if (id < kAutoScene) return s.macro[id - kAutoMacro];
+    if (id == kAutoScene) return s.scene_pos;
+    if (id == kAutoWidth) return s.width;
+    if (id == kAutoFbOn) return s.feedback.on ? 1.0f : 0.0f;
+    if (id < kAutoPedal) return s.feedback.p[id - kAutoFb];
+    const FxSlot& sl = s.slot[(id - kAutoPedal) / kAutoPerPedal];
+    const int k = (id - kAutoPedal) % kAutoPerPedal;
+    return k == 0 ? (sl.on ? 1.0f : 0.0f) : k == 1 ? sl.mix : sl.p[k - 2];
+}
+
+void fx_auto_set(FxSettings& s, int id, float v) {
+    if (id < 0 || id >= kAutoCount || !(v >= 0.0f)) return;
+    v = std::min(v, 1.0f);
+    if (id < kAutoScene) s.macro[id - kAutoMacro] = v;
+    else if (id == kAutoScene) {
+        if (std::fabs(v - s.scene_pos) < 1e-5f) return;  // not moved: the board may have been changed since
+        s.scene_pos = v;
+        fx_scene_apply(s.scene, v, s);
+    } else if (id == kAutoWidth) s.width = v;
+    else if (id == kAutoFbOn) s.feedback.on = v >= 0.5f;
+    else if (id < kAutoPedal) s.feedback.p[id - kAutoFb] = v;
+    else {
+        FxSlot& sl = s.slot[(id - kAutoPedal) / kAutoPerPedal];
+        const int k = (id - kAutoPedal) % kAutoPerPedal;
+        if (k == 0) sl.on = v >= 0.5f;
+        else if (k == 1) sl.mix = v;
+        else sl.p[k - 2] = v;
+    }
+}
+
+// ------------------------------------------------------------------ stereo spread
+namespace {
+constexpr float kWidenMs[4] = {7.1f, 2.3f, 5.9f, 9.7f};
+int widen_len(int k, float fs) { return std::max(1, (int)(kWidenMs[k] * 0.001f * fs)); }
+}  // namespace
+
+std::size_t FxWiden::bytes_needed(float fs) {
+    std::size_t b = 0;
+    for (int k = 0; k < kStages; ++k) b += sizeof(float) * (std::size_t)widen_len(k, fs) + 128;
+    return b;
+}
+
+bool FxWiden::init(Arena& a, float fs) {
+    for (int k = 0; k < kStages; ++k) {
+        len_[k] = widen_len(k, fs);
+        buf_[k] = a.alloc<float>((std::size_t)len_[k]);
+        if (!buf_[k]) return false;
+    }
+    rate_ = 1.0f / (0.02f * fs);
+    warm_len_ = (int)(0.06f * fs);
+    dirty_ = true;
+    reset();
+    return true;
+}
+
+void FxWiden::reset() {
+    if (dirty_)
+        for (int k = 0; k < kStages; ++k)
+            if (buf_[k]) std::memset(buf_[k], 0, sizeof(float) * (std::size_t)len_[k]);
+    dirty_ = false;
+    w_ = 0.0f;
+}
+
+void FxWiden::process(float w, float* x, int n) {
+    if (w == 0.0f && w_ == 0.0f) {
+        reset();
+        return;
+    }
+    if (!dirty_) {
+        warm_ = warm_len_;
+        in_ = 0.0f;
+    }
+    dirty_ = true;
+    if (warm_ > 0) {
+        warm_ -= n;
+        w = 0.0f;
+    }
+    w = std::clamp(w, w_ - rate_ * (float)n, w_ + rate_ * (float)n);
+    const float w0 = w_, dw = (w - w0) / (float)n;
+    const float g0 = 1.0f / std::sqrt(1.0f + w0 * w0), dg = (1.0f / std::sqrt(1.0f + w * w) - g0) / (float)n;
+    for (int i = 0; i < n; ++i) {
+        float d = buf_[0][at_[0]];
+        in_ = std::min(1.0f, in_ + rate_);
+        buf_[0][at_[0]] = in_ * x[i];
+        if (++at_[0] >= len_[0]) at_[0] = 0;
+        for (int k = 1; k < kStages; ++k) {
+            float& z = buf_[k][at_[k]];
+            const float v = d - 0.6f * z, y = z + 0.6f * v;
+            z = v;
+            d = y;
+            if (++at_[k] >= len_[k]) at_[k] = 0;
+        }
+        x[i] = (x[i] + (w0 + dw * (float)(i + 1)) * d) * (g0 + dg * (float)(i + 1));
+    }
+    w_ = w;
+}
+
 // ------------------------------------------------------------------ mailbox
 std::uint32_t FxMailbox::structure_of(const FxSettings& s) {
     std::uint32_t h = 2166136261u;
@@ -208,7 +321,7 @@ void FxMailbox::publish(const FxSettings& s) {
     w_ = mid_.exchange(w_ | kDirty, std::memory_order_acq_rel) & 3;
 }
 
-const FxSettings* FxMailbox::fetch() {
+FxSettings* FxMailbox::fetch() {
     if (!(mid_.load(std::memory_order_acquire) & kDirty)) return nullptr;
     r_ = mid_.exchange(r_, std::memory_order_acq_rel) & 3;
     return &buf_[r_];
@@ -247,7 +360,8 @@ void FxShaper::process(const float* c, float drive, float bias, float out_gain, 
     };
     const float R = 1.0f - kTwoPi * 10.0f / fs;
     for (int i = 0; i < n; ++i) {
-        const float u = drive * x[i] + bias;
+        float u = drive * x[i] + bias;
+        u = u == u ? std::clamp(u, -1e6f, 1e6f) : 0.0f;  // not a number: the table has no place for it
         const float d = u - prev_u_;
         float y;
         if (std::fabs(d) > 1e-4f) y = (F(u) - F(prev_u_)) / d;
@@ -280,7 +394,7 @@ void FxMotion::reset() {
 }
 
 void FxMotion::process(float rate, float depth_ms, float delay_ms, int voices, float fb, float spread, float* x,
-                       int n, float fs) {
+                       int n, float fs, float turn) {
     const int mask = size_ - 1;
     const float D = delay_ms * 0.001f * fs, A = depth_ms * 0.001f * fs;
     if (cur_delay_ < 0.0f) {
@@ -297,7 +411,7 @@ void FxMotion::process(float rate, float depth_ms, float delay_ms, int voices, f
         buf_[w_] = x[i] + fb * fb_state_;
         float y = 0.0f;
         for (int v = 0; v < voices; ++v) {
-            const double ph = phase_ + (double)v * spread / (double)voices;
+            const double ph = phase_ + (double)turn + (double)v * spread / (double)voices;
             const float m = std::sin(kTwoPi * (float)(ph - std::floor(ph)));
             const float dl = std::clamp(d + a * (0.5f + 0.5f * m), 2.0f, maxd);
             const float pos = (float)w_ - dl;
@@ -824,6 +938,7 @@ std::size_t FxRack::bytes_needed(const Config& c) {
     b += kFxSlots * (sizeof(float) * (std::size_t)pow2_at_least(kDryMax) + 128);
     b += sizeof(float) * (std::size_t)pow2_at_least((int)(c.max_feedback_s * c.fs) + 2 * kFxSub) + 128;
     b += 8 * (kFxSub * sizeof(float) + 128);
+    b += FxWiden::bytes_needed(c.fs);
     return b + (64 << 10);
 }
 
@@ -839,7 +954,7 @@ bool FxRack::init(Arena& a, const Config& c, MainFn main, void* ctx) {
         if (!e.init(a, echo_max)) return false;
     for (auto& s : spectral_)
         if (!s.init(a)) return false;
-    if (!kernel_.init(a)) return false;
+    if (!kernel_.init(a) || !widen_.init(a, c.fs)) return false;
     const int fade = std::max(1, (int)std::lround(0.015f * c.fs / (float)c.block));
     if (!morph_.init(a, kFxFrames, c.block, c.max_frame, fade, true, c.fast_frames)) return false;
     if (!harm_.init(a, kFxHarmonics, c.block, c.max_frame, fade, false, c.fast_frames)) return false;
@@ -857,6 +972,9 @@ bool FxRack::init(Arena& a, const Config& c, MainFn main, void* ctx) {
     if (a.failed()) return false;
     s_ = nullptr;
     trivial_ = true;
+    for (auto& p : pend_) p.on = false;
+    any_pend_ = false;
+    wide_ = 0.0f;
     reset_state();
     return true;
 }
@@ -868,6 +986,8 @@ void FxRack::reset_state() {
     for (auto& f : filter_) f.reset();
     for (auto& s : spectral_) s.reset(s.size());
     kernel_.reset();
+    for (auto& t : talk_) t.reset();
+    widen_.reset();
     morph_.reset_state();
     harm_.reset_state();
     for (auto& d : dry_)
@@ -881,6 +1001,11 @@ void FxRack::reset_state() {
         lfo_hold_[k] = lfo_prev_[k] = lfo_next_[k] = 0.0f;
     }
     for (float& e : env_) e = 0.0f;
+    steps_at_ = 0.0;
+    step_v_ = hit_fast_ = hit_slow_ = 0.0f;
+    hit_wait_ = 0;
+    notes_seen_ = notes_.load(std::memory_order_relaxed);
+    for (int k = 0; k < kFxModSlots; ++k) cable_on_[k] = false;
     for (float& m : mods_) m = 0.0f;
     std::memset(last_out_, 0, sizeof last_out_);
     std::memset(off_, 0, sizeof off_);
@@ -890,7 +1015,70 @@ void FxRack::reset_state() {
     spec_clock_[0] = spec_clock_[1] = 0.0;
 }
 
-void FxRack::apply(const FxSettings& s) {
+void FxRack::automate(int id, float v, std::uint32_t seq) {
+    if (id < 0 || id >= kAutoCount || !(v >= 0.0f && v <= 1.0f)) return;
+    pend_[id] = {true, v, seq};
+    any_pend_ = true;
+    if (!s_) return;
+    if (id == kAutoFbOn && v >= 0.5f && !s_->feedback.on && fb_amt_ == 0.0f && fb_)
+        std::memset(fb_, 0, sizeof(float) * (std::size_t)fb_size_);
+    fx_auto_set(*s_, id, v);
+    settled_ = false;
+    find_trivial();
+}
+
+void FxRack::follow(const FxRack& o) {
+    for (int k = 0; k < kFxLfos; ++k) {
+        lfo_ph_[k] = o.lfo_ph_[k];
+        lfo_hold_[k] = o.lfo_hold_[k];
+        lfo_prev_[k] = o.lfo_prev_[k];
+        lfo_next_[k] = o.lfo_next_[k];
+    }
+    for (int k = 0; k < kFxEnvs; ++k) env_[k] = o.env_[k];
+    rng_ = o.rng_;
+    steps_at_ = o.steps_at_;
+    step_v_ = o.step_v_;
+    hit_fast_ = o.hit_fast_;
+    hit_slow_ = o.hit_slow_;
+    hit_wait_ = o.hit_wait_;
+    // Notes the other side has not reacted to yet must reach this one too.
+    notes_.store(o.notes_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    notes_seen_ = o.notes_seen_;
+    song_ = o.song_;
+    song_bpm_ = o.song_bpm_;
+    song_on_ = o.song_on_;
+    for (int k = 0; k < kFxModSlots; ++k) {
+        cable_[k] = o.cable_[k];
+        cable_on_[k] = o.cable_on_[k];
+    }
+}
+
+void FxRack::find_trivial() {
+    const FxSettings& s = *s_;
+    bool has_mod = false;
+    for (const FxMod& m : s.mod)
+        if (m.active()) has_mod = true;
+    const FxSlot& s0 = s.slot[0];
+    trivial_ = s.n == 1 && s0.type == kFxResponse && s0.on && s0.mix >= 1.0f &&
+               std::fabs(fx_to_plain(kResponseP[0], s0.p[0])) < 1e-3f && !s.feedback.on && !has_mod;
+}
+
+void FxRack::apply(FxSettings& s) {
+    // Automated values that these settings are too old to hold stay in force:
+    // the scene knob first, since it moves the others.
+    if (any_pend_) {
+        any_pend_ = false;
+        auto keep = [&](int id) {
+            Pending& p = pend_[id];
+            if (p.on && (std::int32_t)(p.seq - s.auto_seq) <= 0) p.on = false;
+            if (!p.on) return;
+            fx_auto_set(s, id, p.v);
+            any_pend_ = true;
+        };
+        keep(kAutoScene);
+        for (int id = 0; id < kAutoCount; ++id)
+            if (id != kAutoScene) keep(id);
+    }
     const bool first = !s_;
     if (first) {
         sm_[kFxSlots][0] = s.feedback.on ? 1.0f : 0.0f;
@@ -903,9 +1091,6 @@ void FxRack::apply(const FxSettings& s) {
     settled_ = false;
     int count[kFxTypes] = {};
     int lat = 0;
-    bool has_mod = false;
-    for (const FxMod& m : s.mod)
-        if (m.active()) has_mod = true;
     for (int i = 0; i < kFxSlots; ++i) {
         const int t = i < s.n ? s.slot[i].type : kFxNone;
         int inst = -1;
@@ -918,6 +1103,8 @@ void FxRack::apply(const FxSettings& s) {
                 case kFxEcho: if (inst >= 0) echo_[inst].reset(); break;
                 case kFxFilter: if (inst >= 0) filter_[inst].reset(); break;
                 case kFxKernel: kernel_.reset(); break;
+                case kFxTalkbox: if (inst >= 0) talk_[inst].reset(); break;
+                case kFxResponse: widen_.reset(); break;
                 default: break;
             }
             if (dry_[i]) std::memset(dry_[i], 0, sizeof(float) * (std::size_t)dry_size_);
@@ -939,9 +1126,7 @@ void FxRack::apply(const FxSettings& s) {
         lat += lat_[i];
     }
     latency_.store(lat, std::memory_order_relaxed);
-    const FxSlot& s0 = s.slot[0];
-    trivial_ = s.n == 1 && s0.type == kFxResponse && s0.on && s0.mix >= 1.0f &&
-               std::fabs(fx_to_plain(kResponseP[0], s0.p[0])) < 1e-3f && !s.feedback.on && !has_mod;
+    find_trivial();
 }
 
 void FxRack::glide() {
@@ -971,8 +1156,29 @@ void FxRack::glide() {
 void FxRack::update_mods(const float* x, const float* side, int n) {
     const FxSettings& s = *s_;
     const float fs = cfg_.fs;
+    // A played note: from the host, or a clear attack in the input (the quick
+    // level well above the slow one, at most every 60 ms).
+    bool hit = notes_.load(std::memory_order_relaxed) != notes_seen_;
+    notes_seen_ = notes_.load(std::memory_order_relaxed);
+    if (s.lfo[0].retrig || s.lfo[1].retrig) {
+        float pk = 0.0f;
+        for (int i = 0; i < n; ++i) pk = std::max(pk, std::fabs(x[i]));
+        const float dt = (float)n / fs;
+        hit_fast_ = std::max(pk, hit_fast_ * std::exp(-dt / 0.03f));
+        if (hit_wait_ > 0) hit_wait_ -= n;
+        else if (hit_fast_ > 0.01f && hit_fast_ > 2.0f * hit_slow_) {
+            hit = true;
+            hit_slow_ = hit_fast_;
+            hit_wait_ = (int)(0.06f * fs);
+        }
+        hit_slow_ += (1.0f - std::exp(-dt / 0.08f)) * (hit_fast_ - hit_slow_);
+    }
     for (int k = 0; k < kFxLfos; ++k) {
         const FxLfo& l = s.lfo[k];
+        if (hit && l.retrig) {
+            lfo_ph_[k] = 0.0;
+            lfo_hold_[k] = rand_bi(rng_);
+        }
         const float rate = l.sync ? std::max(s.bpm, 1.0f) / 60.0f / std::max(l.beats, 1.0f / 16.0f) : l.rate_hz;
         const float ph = (float)lfo_ph_[k];
         float v = 0.0f;
@@ -1013,12 +1219,41 @@ void FxRack::update_mods(const float* x, const float* side, int n) {
         mods_[kModEnv1 + k] = std::min(v, 1.0f);
     }
     for (int k = 0; k < kFxMacros; ++k) mods_[kModMacro1 + k] = s.macro[k];
+    {
+        // Steps: in time with the song while it plays, on their own otherwise.
+        const FxSteps& q = s.steps;
+        const int ns = std::clamp(q.n, 1, kFxSteps);
+        const double len = std::max(q.beats, 1.0f / 64.0f);
+        const float bpm = song_on_ ? song_bpm_ : std::max(s.bpm, 1.0f);
+        if (song_on_) {
+            steps_at_ = song_ / len;
+            song_ += (double)n / fs * bpm / 60.0;
+        }
+        double at = std::fmod(steps_at_, (double)ns);
+        if (!(at >= 0.0)) at = at < 0.0 ? at + ns : 0.0;
+        const int i0 = std::min((int)at, ns - 1);
+        const float fr = (float)(at - (double)i0), g = std::clamp(q.glide, 0.0f, 1.0f);
+        float v = q.v[i0];
+        if (g > 0.0f && fr > 1.0f - g) v += (fr - 1.0f + g) / g * (q.v[(i0 + 1) % ns] - v);
+        step_v_ += (1.0f - std::exp(-(float)n / (0.002f * fs))) * (v - step_v_);  // no click at a jump
+        mods_[kModSteps] = step_v_;
+        if (!song_on_) steps_at_ = at + (double)n / fs * bpm / 60.0 / len;
+    }
     for (int k = 0; k < kModSources; ++k) modv_[k].store(mods_[k], std::memory_order_relaxed);
     std::memset(off_, 0, sizeof off_);
-    for (const FxMod& m : s.mod) {
-        if (!m.active()) continue;
+    for (int k = 0; k < kFxModSlots; ++k) {
+        const FxMod& m = s.mod[k];
+        if (!m.active()) {
+            cable_on_[k] = false;
+            continue;
+        }
+        float v = mods_[m.src];
+        if (m.smooth_ms > 0.0f && cable_on_[k])
+            v = cable_[k] + (1.0f - std::exp(-(float)n / (0.001f * m.smooth_ms * fs))) * (v - cable_[k]);
+        cable_[k] = v;
+        cable_on_[k] = true;
         if (m.slot < 0 || m.slot > kFxSlots || m.param < -1 || m.param >= kFxParams) continue;
-        off_[m.slot][m.param + 1] += m.amount * mods_[m.src] + m.offset;
+        off_[m.slot][m.param + 1] += m.amount * v + m.offset;
     }
 }
 
@@ -1063,6 +1298,7 @@ void FxRack::run_stage(int i, float* buf, const float* side, int n, int offset) 
     switch (t) {
         case kFxResponse: {
             main_(ctx_, buf, mtmp_, n, offset);
+            widen_.process(-0.8f * wide_, mtmp_, n);
             const float g = db_to_lin(P(0));
             if (gain_[i] < 0.0f) gain_[i] = g;
             const float g0 = gain_[i], dg = (g - g0) / (float)n;
@@ -1074,7 +1310,7 @@ void FxRack::run_stage(int i, float* buf, const float* side, int n, int offset) 
             shaper_[inst].process(s.curve[inst], db_to_lin(P(0)), P(1), db_to_lin(P(2)), buf, n, fs);
             break;
         case kFxMotion:
-            motion_[inst].process(P(0), P(1), P(2), (int)P(3), P(4), P(5), buf, n, fs);
+            motion_[inst].process(P(0), P(1), P(2), (int)P(3), P(4), P(5), buf, n, fs, std::max(0.0f, 0.25f * wide_));
             break;
         case kFxFilter: filter_[inst].process((int)P(0), P(1), P(2), P(3), buf, n, fs); break;
         case kFxSpectral: {
@@ -1190,6 +1426,21 @@ void FxRack::run_stage(int i, float* buf, const float* side, int n, int offset) 
             echo_[inst].process(time_s, P(1), P(2), P(3), P(4), buf, n, fs);
             break;
         }
+        case kFxTalkbox: {
+            FxTalkbox::Ctl c;
+            c.drive_db = P(0);
+            c.position = P(1);
+            c.reso = P(2);
+            c.shift_semi = P(3);
+            c.cross = P(4);
+            talk_[inst].process(c, buf, side, n, fs);
+            const float g = db_to_lin(P(5));
+            if (gain_[i] < 0.0f) gain_[i] = g;
+            const float g0 = gain_[i], dg = (g - g0) / (float)n;
+            for (int k = 0; k < n; ++k) buf[k] *= g0 + dg * (float)(k + 1);
+            gain_[i] = g;
+            break;
+        }
         default: break;
     }
     const float mix = sl.on ? eff(i, -1, sm_[i][0]) : sm_[i][0];
@@ -1199,14 +1450,27 @@ void FxRack::run_stage(int i, float* buf, const float* side, int n, int offset) 
     mixed_[i] = mix;
 }
 
-void FxRack::process(const float* x, const float* side, float* y, int n) {
+void FxRack::process(const float* x, const float* side, float* y, int n, const float* env_in) {
+    run(x, side, y, n, env_in);
+    // Something broke (not a number, infinite or absurdly loud, +120 dB): silence
+    // and a fresh start instead of a rack that stays broken.
+    bool ok = true;
+    for (int i = 0; i < n; ++i) ok &= std::fabs(y[i]) <= 1e6f;
+    if (!ok) {
+        for (int i = 0; i < n; ++i) y[i] = 0.0f;
+        reset_state();
+    }
+}
+
+void FxRack::run(const float* x, const float* side, float* y, int n, const float* env_in) {
     // Other stages, or another order: fade out, change, fade in (5 ms each).
     const bool restructure = s_ && mail_.structure() != structure_;
     if (!restructure || duck_ <= 0.0f)
-        if (const FxSettings* ns = mail_.fetch()) apply(*ns);
+        if (FxSettings* ns = mail_.fetch()) apply(*ns);
     const float to = s_ && mail_.structure() != structure_ ? 0.0f : 1.0f;
-    if (!s_ || (trivial_ && settled_ && to == 1.0f && duck_ == 1.0f)) {
+    if (!s_ || (trivial_ && settled_ && wide_ == 0.0f && side_ * s_->width == 0.0f && to == 1.0f && duck_ == 1.0f)) {
         main_(ctx_, x, y, n, 0);
+        if (song_on_) song_ += (double)n / cfg_.fs * song_bpm_ / 60.0;
         return;
     }
     const FxSettings& s = *s_;
@@ -1218,7 +1482,12 @@ void FxRack::process(const float* x, const float* side, float* y, int n) {
         duck0_ = duck_;
         duck_ = to > duck_ ? std::min(to, duck_ + st) : std::max(to, duck_ - st);
         glide();
-        update_mods(x + o, side ? side + o : nullptr, m);
+        {
+            const float w = side_ * s.width;
+            wide_ += (1.0f - std::exp(-(float)m / (0.01f * fs))) * (w - wide_);
+            if (std::fabs(wide_ - w) < 1e-4f) wide_ = w;
+        }
+        update_mods((env_in ? env_in : x) + o, side ? side + o : nullptr, m);
         // Chain input: the input plus the loop's return.
         const bool loop = fbs.on || fb_amt_ != 0.0f;
         if (loop) {

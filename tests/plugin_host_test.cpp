@@ -11,47 +11,7 @@
 #include <string>
 #include <random>
 #include <thread>
-using namespace Steinberg; using namespace Steinberg::Vst;
-#include "pluginterfaces/vst/ivstevents.h"
-// Minimal host-side event list and parameter changes (one point per queue).
-struct Events : IEventList {
-  std::vector<Event> ev;
-  tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
-  uint32 PLUGIN_API addRef() override { return 1; } uint32 PLUGIN_API release() override { return 1; }
-  int32 PLUGIN_API getEventCount() override { return (int32)ev.size(); }
-  tresult PLUGIN_API getEvent(int32 i, Event& e) override { if(i<0||i>=(int32)ev.size()) return kResultFalse; e=ev[i]; return kResultOk; }
-  tresult PLUGIN_API addEvent(Event& e) override { ev.push_back(e); return kResultOk; }
-};
-struct Queue : IParamValueQueue {
-  ParamID id; ParamValue v;
-  Queue(ParamID i, ParamValue x) : id(i), v(x) {}
-  tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
-  uint32 PLUGIN_API addRef() override { return 1; } uint32 PLUGIN_API release() override { return 1; }
-  ParamID PLUGIN_API getParameterId() override { return id; }
-  int32 PLUGIN_API getPointCount() override { return 1; }
-  tresult PLUGIN_API getPoint(int32, int32& off, ParamValue& val) override { off=0; val=v; return kResultTrue; }
-  tresult PLUGIN_API addPoint(int32, ParamValue, int32&) override { return kResultFalse; }
-};
-struct Changes : IParameterChanges {
-  std::vector<Queue> q;
-  tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
-  uint32 PLUGIN_API addRef() override { return 1; } uint32 PLUGIN_API release() override { return 1; }
-  int32 PLUGIN_API getParameterCount() override { return (int32)q.size(); }
-  IParamValueQueue* PLUGIN_API getParameterData(int32 i) override { return i>=0&&i<(int32)q.size()? &q[i] : nullptr; }
-  IParamValueQueue* PLUGIN_API addParameterData(const ParamID&, int32&) override { return nullptr; }
-};
-// A host that restarts the plugin when asked, as hosts do for a latency change.
-struct Handler : IComponentHandler {
-  IComponent* c=nullptr; int restarts=0;
-  tresult PLUGIN_API queryInterface(const TUID, void**) override { return kNoInterface; }
-  uint32 PLUGIN_API addRef() override { return 1; } uint32 PLUGIN_API release() override { return 1; }
-  tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
-  tresult PLUGIN_API performEdit(ParamID, ParamValue) override { return kResultOk; }
-  tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
-  tresult PLUGIN_API restartComponent(int32) override { ++restarts;
-    // from another thread, as some hosts do, while the plugin waits
-    std::thread([&]{ c->setActive(false); c->setActive(true); }).join(); return kResultOk; }
-};
+#include "mini_host.h"
 int main(){
 #ifdef _WIN32
   _putenv_s("KC_STARTUP_SEED","5");
@@ -63,6 +23,7 @@ int main(){
   ProcessSetup ps{kRealtime, kSample32, 512, 48000.0}; p->setupProcessing(ps);
   // wait for the worker to build the phantom IR at 48 kHz
   for(int i=0;i<200 && p->painter().worker().last_ir().empty();++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  { auto& fx=p->painter().model().fx; fx.stereo=false; fx.limiter=false; fx.s.width=0; }  // the plain mono path (plugin_stereo_test.cpp has the rest)
   p->edit_param(kcvst::kDry,0.0,1); p->edit_param(kcvst::kWet,1.0,1);
   p->setActive(true); p->setProcessing(true);
   std::vector<float> h = p->painter().worker().last_ir();

@@ -233,6 +233,11 @@ struct FxState {
     bool kernel_zero_mean = true;
     // kc::FxRack::Config::fast_frames; applied when the host makes the rack.
     bool fast_frames = true;
+    // Off in projects from before 0.15, which keep their sound; a new
+    // instance starts with both on (fx_new_instance).
+    bool stereo = false;    // both channels processed on their own
+    bool limiter = false;   // kc::Limiter at the output
+    float scene_glide_s = 0.5f;  // how long a scene button takes
 };
 // Rack blob ("FX01", appended to the state from version 9). Frames are
 // written as 16-bit samples unless with_frames is false (text presets).

@@ -105,7 +105,7 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     rc.block = kConvBlock;
     rc.fast_frames = c.fast_frames;
     rc.max_frame = rack_max_frame_ = (int)std::ceil(2.0 * dev_.sampleRate);
-    std::size_t bytes = kc::ZlConvolver::bytes_needed(kConvBlock, c.max_ir_samples, kMaxStage) + kc::LiveIr::bytes_needed(maxWin) +
+    std::size_t bytes = 2 * kc::ZlConvolver::bytes_needed(kConvBlock, c.max_ir_samples, kMaxStage) + kc::FxRack::bytes_needed(rc) + kc::LiveIr::bytes_needed(maxWin) +
                         kc::FxRack::bytes_needed(rc) + kc::TestSound::bytes_needed(rc.fs) + kc::KeySynth::bytes_needed(rc.fs) + (1 << 20);
     mem_.assign(bytes, 0);
     arena_.reset(mem_.data(), mem_.size());
@@ -125,6 +125,12 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
         stop();
         return false;
     }
+    if (!right_.conv.init(arena_, kConvBlock, c.max_ir_samples, fade_blocks < 1 ? 1 : fade_blocks, kMaxStage) ||
+        !right_.init_rack(arena_, rc)) {
+        error_ = "out of memory for stereo";
+        stop();
+        return false;
+    }
     if (!test_.init(arena_, rc.fs) || !keys_.init(arena_, rc.fs)) {
         error_ = "out of memory for the test sound";
         stop();
@@ -139,6 +145,8 @@ bool Engine::start(const Config& c, const std::vector<float>& initial_ir) {
     }
     xbuf_.assign(kChunk, 0.0f);
     ybuf_.assign(kChunk, 0.0f);
+    xr_.assign(kChunk, 0.0f);
+    yr_.assign(kChunk, 0.0f);
     sbuf_.assign(kChunk, 0.0f);
     ddl_.assign(8192, 0.0f);
     self_.assign(1024, 0.0f);
@@ -169,7 +177,7 @@ void Engine::stop() {
 
 bool Engine::try_load_ir(const float* h, int len) {
     if (!running_) return false;
-    return sw_.try_load(h, len);
+    return both_sides().try_load(h, len);
 }
 
 // One frame of the latency measurement: x = input, y = output (replaced).
@@ -304,6 +312,10 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
     const bool side_self = cfg_.side_source == 2;
     float spk = 0.0f;
     const int smask = (int)self_.size() - 1, dmask = (int)ddl_.size() - 1;
+    const bool two = right_.begin(play_channels_ > 1);
+    const float fs_now = sample_rate_.load(std::memory_order_relaxed);
+    const float gstep = 1.0f / (0.02f * fs_now), lim_a = kc::Limiter::speed(fs_now);
+    const float keep_to = limiter.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
 
     for (ma_uint32 f0 = 0; f0 < frames; f0 += kChunk) {
         const int n = (int)(frames - f0 < (ma_uint32)kChunk ? frames - f0 : (ma_uint32)kChunk);
@@ -331,27 +343,48 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
                 }
             }
             x *= ig;
+            if (!std::isfinite(x)) x = 0.0f;
             ipk = std::fmax(ipk, std::fabs(x));
             xbuf_[j] = x;
         }
         test_.add(xbuf_.data(), n);
         keys_.add(xbuf_.data(), n);
-        rack_.process(xbuf_.data(), (side_cap || side_file || side_self) ? sbuf_.data() : nullptr, ybuf_.data(), n);
+        const float* sd = (side_cap || side_file || side_self) ? sbuf_.data() : nullptr;
+        if (two) {
+            const float g = right_.level();
+            rack_.set_side(-g);
+            right_.rack.set_side(g);
+            right_.rack.follow(rack_);
+            for (int j = 0; j < n; ++j) xr_[j] = right_.step_in(gstep) * xbuf_[j];
+            rack_.process(xbuf_.data(), sd, ybuf_.data(), n);
+            right_.rack.process(xr_.data(), sd, yr_.data(), n);
+            for (int j = 0; j < n; ++j) yr_[j] = ybuf_[j] + right_.step(gstep) * (yr_[j] - ybuf_[j]);
+        } else {
+            rack_.set_side(0.0f);
+            rack_.process(xbuf_.data(), sd, ybuf_.data(), n);
+            std::copy(ybuf_.begin(), ybuf_.begin() + n, yr_.begin());
+        }
         const int lat = std::min(rack_.latency(), dmask);
         for (int j = 0; j < n; ++j) {
-            self_[(std::size_t)((self_w_ + j) & smask)] = ybuf_[j];
+            self_[(std::size_t)((self_w_ + j) & smask)] = 0.5f * (ybuf_[j] + yr_[j]);
             ddl_[(std::size_t)((dd_w_ + j) & dmask)] = xbuf_[j];
         }
         const bool meas = meas_state_.load(std::memory_order_acquire) == 1 && in && cap_channels_ > 0 && !cfg_.use_file;
         for (int j = 0; j < n; ++j) {
             const float dry_x = ddl_[(std::size_t)((dd_w_ + j - lat) & dmask)];  // matches the rack's latency
             lev_.step(dg, wg, og, byp ? 1.0f : 0.0f, la);
-            float y = lev_.mix(xbuf_[j], dry_x, ybuf_[j]);
-            if (meas) measure_frame(xbuf_[j], y);
-            if (y > 1.0f) y = 1.0f;
-            if (y < -1.0f) y = -1.0f;
-            opk = std::fmax(opk, std::fabs(y));
-            for (int c = 0; c < play_channels_; ++c) out[(std::size_t)(f0 + j) * play_channels_ + c] = y;
+            float y = lev_.mix(xbuf_[j], dry_x, ybuf_[j]), yr = lev_.mix(xbuf_[j], dry_x, yr_[j]);
+            lim_keep_ += la * (keep_to - lim_keep_);
+            if (std::fabs(keep_to - lim_keep_) < 1e-4f) lim_keep_ = keep_to;
+            lim_.process(y, yr, lim_keep_, lim_a);
+            if (meas) {
+                measure_frame(xbuf_[j], y);
+                yr = y;
+            }
+            y = std::fmin(1.0f, std::fmax(-1.0f, y));
+            yr = std::fmin(1.0f, std::fmax(-1.0f, yr));
+            opk = std::fmax(opk, std::fmax(std::fabs(y), std::fabs(yr)));
+            for (int c = 0; c < play_channels_; ++c) out[(std::size_t)(f0 + j) * play_channels_ + c] = c & 1 ? yr : y;
         }
         self_w_ = (self_w_ + n) & smask;
         dd_w_ = (dd_w_ + n) & dmask;

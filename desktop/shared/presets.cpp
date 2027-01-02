@@ -1868,6 +1868,11 @@ void apply_preset(CanvasModel& m, const ParsedPreset& p, const PresetParts& part
             for (int k = 0; k < kc::kFxFrames; ++k) fx.frame[k] = m.fx.frame[k];
         }
         fx.fast_frames = m.fx.fast_frames;
+        // How the plugin is set up, not part of a sound.
+        fx.stereo = m.fx.stereo;
+        fx.limiter = m.fx.limiter;
+        fx.s.width = m.fx.s.width;
+        fx.scene_glide_s = m.fx.scene_glide_s;
         m.fx = std::move(fx);
     }
     if (parts.canvas) {

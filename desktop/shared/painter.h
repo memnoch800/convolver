@@ -168,6 +168,10 @@ public:
     };
     void set_home(HomeHost h) { home_ = std::move(h); }
     void service(float fs);
+    // A scene button: glides the board there. False when it is not stored.
+    bool go_scene(int k);
+    // True while a scene button moves the knobs.
+    bool scene_moving() const { return scene_glide_.running(); }
     const MidiMapper& midi_mapper() const { return mapper_; }
     // The floating mapping window (drawn by draw_main).
     bool show_midi_window = false;
@@ -225,6 +229,11 @@ private:
     bool rack_drop(const std::string& path);
     void draw_mod_source(int src);  // details of an LFO, envelope or macro
     RackBoard board_;
+    FxSceneGlide scene_glide_;
+    std::chrono::steady_clock::time_point scene_time_;
+    void tick_scenes();
+    void draw_scenes();
+    void draw_steps();
     bool rack_gesture_ = false;  // an undo step was made for the drag or click in progress
     SoundPanel sound_;
     HomeHost home_;

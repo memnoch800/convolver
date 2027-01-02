@@ -3,6 +3,7 @@
 // share state directly.
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -10,6 +11,7 @@
 
 #include "../core/fx.h"
 #include "../core/levels.h"
+#include "../core/stereo_rack.h"
 #include "../core/key_synth.h"
 #include "../core/test_sound.h"
 #include "../core/instant_live.h"
@@ -29,6 +31,10 @@ enum ParamIds : ParamID {
     kDry = 1,
     kOut = 2,
     kBypass = 3,
+    // The pedalboard: kc::kAuto... numbers (macros, scene, width, feedback and
+    // on / mix / ten knobs for each of the eight places on the board).
+    kRackBase = 100,
+    kRackEnd = kRackBase + kc::kAutoCount,
     // Hidden parameters that receive MIDI CCs, aftertouch and pitch bend
     // through IMidiMapping (VST3 has no CC events): kMidiBase + 0..127 for
     // CCs, + 128 aftertouch, + 129 pitch bend.
@@ -60,6 +66,7 @@ public:
     tresult PLUGIN_API setState(IBStream* state) SMTG_OVERRIDE;
     tresult PLUGIN_API getState(IBStream* state) SMTG_OVERRIDE;
     tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue value) SMTG_OVERRIDE;
+    tresult PLUGIN_API getParamStringByValue(ParamID id, ParamValue value, String128 string) SMTG_OVERRIDE;
     IPlugView* PLUGIN_API createView(FIDString name) SMTG_OVERRIDE;
 
     // IMidiMapping: CCs, aftertouch and pitch bend on any channel of the
@@ -105,10 +112,20 @@ public:
 
 private:
     bool sink(const float* h, int n);
+    // Right side on or off as the settings ask (UI or control thread, dsp_mu_ held).
+    void manage_stereo();
+    // Pedalboard knobs between host and model (painter lock held).
+    void rack_from_host();
+    void rack_to_host(bool ui_thread);
+    void forget_rack_values();
     void live_tick(kcui::LiveRunner& r);
     void control_loop();
     void push_midi(ProcessData& data);
     void apply_param(ParamID id, double normalized);
+    // Audio thread: the board's knobs for samples from..to-1. right: that side
+    // runs now (otherwise another thread may be preparing it).
+    void automate(ProcessData& data, int from, int to, bool right);
+    kc::IrTarget* right_target() { return right_.on() ? &right_.conv : nullptr; }
     // The rack's writer side: settings and frames from the painter.
     void feed_rack(bool ui_thread);
     // Response path inside the rack (Response stage): convolver plus the
@@ -153,6 +170,28 @@ private:
     kc::Levels lev_;
     std::vector<float> tbuf_;
     kcui::FxFeeder feeder_;
+    // Stereo: the second side, and its own feeder.
+    kc::StereoRight<kc::ZlDual> right_;
+    kcui::FxFeeder feeder_r_;
+    std::vector<float> xl_, xr_, yr_;
+    std::atomic<bool> want_limit_{false};
+    kc::Limiter lim_;
+    float lim_keep_ = 1.0f;  // 1 = limiter out, 0 = in
+    std::atomic<bool> mono_out_{false};
+    std::uint32_t auto_count_ = 0;  // audio thread
+    // Automation: the audio thread puts the newest value of each knob here (value,
+    // then its number); the painter's thread copies it to the model.
+    std::atomic<float> auto_v_[kc::kAutoCount] = {};
+    std::atomic<std::uint32_t> auto_n_[kc::kAutoCount] = {};
+    std::atomic<std::uint32_t> auto_last_{0}, blocks_{0};
+    // Painter's thread: numbers and values already dealt with.
+    std::uint32_t auto_done_[kc::kAutoCount] = {}, auto_seq_ = 0, blocks_seen_ = 0;
+    int still_ = 0;  // ticks without audio
+    float known_[kc::kAutoCount] = {};  // what the host has
+    std::chrono::steady_clock::time_point touched_[kc::kAutoCount] = {};
+    // Set by the host while no audio runs (see held_ below).
+    std::atomic<float> rack_held_[kc::kAutoCount];
+    bool sync_host_ = false;  // ask the host to read all values again
     int rack_max_frame_ = 0;
     std::atomic<bool> want_fast_{true};  // the model's fast_frames, for setActive()
     bool asked_fast_ = true;  // last value the host was asked to restart for (UI thread)

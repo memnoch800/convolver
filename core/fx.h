@@ -20,9 +20,11 @@
 //   Kernel     2nd-order Volterra kernel (a picture as K(i, j)), run as a few
 //              squared FIR filters (its eigenvectors)
 //   Echo       a delay line with repeats: time or note value, damping, low cut
+//   Talkbox    drive into mouth-shaped resonances; the sidechain (a voice) can
+//              shape the sound instead, without delay
 //
-// Modulation: 2 LFOs, 2 envelope followers and 4 macros (set by the host,
-// e.g. from MIDI) drive any stage parameter through 8 matrix slots.
+// Modulation: 2 LFOs, 2 envelope followers, a step sequencer and 4 macros (set
+// by the host, e.g. from MIDI) drive any stage parameter through 8 matrix slots.
 // Feedback: the chain's output, delayed, damped and saturated, is added to
 // its input.
 //
@@ -36,6 +38,7 @@
 
 #include "arena.h"
 #include "fft.h"
+#include "fx_talkbox.h"
 #include "zl_convolver.h"
 
 namespace kc {
@@ -50,7 +53,8 @@ enum FxType {
     kFxMorph,
     kFxHarmonic,
     kFxKernel,
-    kFxEcho,  // numbers are saved in projects: add new types here
+    kFxEcho,
+    kFxTalkbox,  // numbers are saved in projects: add new types here
     kFxTypes,
     kFxFeedback = 100  // the feedback loop's own parameter set (not a chain stage)
 };
@@ -64,7 +68,8 @@ constexpr int kFxKernelN = 64, kFxKernelRank = 16;
 constexpr int kFxFrames = 8;    // morph / harmonic response bank
 constexpr int kFxHarmonics = 4;
 // How many stages of each type a chain may hold (pools in the rack).
-constexpr int kFxMaxOfType[kFxTypes] = {kFxSlots, 1, 3, 2, 3, 2, 1, 1, 1, 2};
+constexpr int kFxMaxOfType[kFxTypes] = {kFxSlots, 1, 3, 2, 3, 2, 1, 1, 1, 2, 2};
+constexpr int kFxSteps = 16;    // step sequencer
 constexpr int kFxSub = 32;      // sub-block: modulation rate and minimum feedback delay
 
 struct FxParamInfo {
@@ -95,6 +100,14 @@ struct FxLfo {
     bool sync = false;      // rate from the tempo: one cycle every `beats`
     float beats = 4.0f;
     float offset = 0.0f;    // -1..1, added to the wave: +1 swings 0..2, -1 swings -2..0
+    bool retrig = false;    // every played note starts the wave again
+};
+// A pattern of levels, one after the other in time with the song.
+struct FxSteps {
+    int n = 8;             // steps in use, 1..kFxSteps
+    float beats = 0.25f;   // length of one step
+    float glide = 0.0f;    // 0 = jumps, 1 = slides during the whole step
+    float v[kFxSteps] = {};  // -1..1
 };
 enum FxEnvSource { kEnvInput = 0, kEnvSidechain, kEnvOutput };
 struct FxEnv {
@@ -112,6 +125,7 @@ enum FxModSource {
     kModMacro2,
     kModMacro3,
     kModMacro4,
+    kModSteps,  // numbers are saved in projects: add new sources here
     kModSources
 };
 struct FxMod {
@@ -120,7 +134,22 @@ struct FxMod {
     int param = 0;  // -1 = the stage's mix
     float amount = 0.0f;  // -1..1 of the parameter's range
     float offset = 0.0f;  // -1..1, a constant shift: adds amount * source + offset
+    float smooth_ms = 0.0f;  // slows the cable's movement down (0 = as it is)
     bool active() const { return src > kModNone && src < kModSources && (amount != 0.0f || offset != 0.0f); }
+};
+
+constexpr int kFxScenes = 4;
+// What a scene remembers. Index kFxSlots of `slot` is the feedback loop.
+// Curves, painted maps, responses and the order of the pedals are not part of it.
+struct FxScene {
+    bool used = false;
+    int n = 0;                            // stages when it was stored
+    FxSlot slot[kFxSlots + 1];
+    FxLfo lfo[kFxLfos];
+    FxEnv env[kFxEnvs];
+    FxSteps steps;
+    float macro[kFxMacros] = {};
+    FxMod mod[kFxModSlots];
 };
 
 struct FxSettings {
@@ -130,6 +159,7 @@ struct FxSettings {
     FxLfo lfo[kFxLfos];
     FxEnv env[kFxEnvs];
     float macro[kFxMacros] = {};
+    FxSteps steps;
     FxMod mod[kFxModSlots];
     // Tables of the k-th stage of a type in the chain.
     float curve[3][kFxCurveN];             // shaper k: y at x = -1 + 2 i / (N-1)
@@ -139,10 +169,30 @@ struct FxSettings {
     float kernel_lambda[kFxKernelRank] = {};
     float kernel_v[kFxKernelRank][kFxKernelN] = {};
     float bpm = 120.0f;
+    float width = 0.0f;  // 0..1: how far stereo processing spreads the two sides
+    FxScene scene[kFxScenes];
+    float scene_pos = 0.0f;  // the scene knob (see fx_scenes.h)
+    // The writer has seen the host's automation up to this number (FxRack::automate).
+    std::uint32_t auto_seq = 0;
     FxSettings();
     // Defaults for a stage of this type (parameters, mix).
     static void defaults(FxSlot& s, int type);
 };
+
+// Knobs a host can automate, as one list of normalized values (0..1). The
+// numbers are saved in the host's projects: only ever add at the end.
+enum {
+    kAutoMacro = 0,       // .. + kFxMacros
+    kAutoScene = 4,       // scene_pos; setting it blends the scenes
+    kAutoWidth = 5,
+    kAutoFbOn = 6,
+    kAutoFb = 7,          // .. + 5: the feedback loop's knobs
+    kAutoPedal = 12,      // per pedal: on, mix, then its kFxParams knobs
+    kAutoPerPedal = 2 + kFxParams,
+    kAutoCount = kAutoPedal + kFxSlots * kAutoPerPedal
+};
+float fx_auto_get(const FxSettings& s, int id);
+void fx_auto_set(FxSettings& s, int id, float v);
 
 // One writer, one reader; the reader always gets the newest complete copy
 // (a triple buffer: the writer fills its own copy and swaps it with the
@@ -153,7 +203,7 @@ public:
     void publish(const FxSettings& s);
     // Reader: the newest copy, or nullptr if nothing new since the last call.
     // The copy stays valid until the next fetch() that returns non-null.
-    const FxSettings* fetch();
+    FxSettings* fetch();  // (the reader may change its copy)
     // Which stages the newest published copy has, in which order: a change here
     // needs a short dip, everything else glides.
     std::uint32_t structure() const { return structure_.load(std::memory_order_acquire); }
@@ -185,8 +235,9 @@ class FxMotion {
 public:
     bool init(Arena& a, int max_samples);
     void reset();
+    // turn: added to the sweep's phase, in rounds (the right side of a stereo pair).
     void process(float rate_hz, float depth_ms, float delay_ms, int voices, float fb, float spread, float* x,
-                 int n, float fs);
+                 int n, float fs, float turn = 0.0f);
 
 private:
     float* buf_ = nullptr;
@@ -212,6 +263,25 @@ private:
     double cur_ = -1.0;  // delay in samples now, < 0 after a reset
     float lp_ = 0.0f, hp_x_ = 0.0f, hp_y_ = 0.0f;
     float rep_ = 0.0f, lev_ = 0.0f;
+};
+
+// Stereo spread of one side: y = (x + w d) / sqrt(1 + w^2), with d a short
+// diffuse echo of x. The two sides use opposite w, so their sum has no echo in
+// it (mono stays clean). w = 0: y = x exactly.
+class FxWiden {
+public:
+    static std::size_t bytes_needed(float fs);
+    bool init(Arena& a, float fs);
+    void reset();
+    void process(float w, float* x, int n);
+
+private:
+    static constexpr int kStages = 4;  // a delay, then three all-passes
+    float* buf_[kStages] = {};
+    int len_[kStages] = {}, at_[kStages] = {};
+    float w_ = 0.0f, rate_ = 0.0f, in_ = 0.0f;  // in_: the echo's input eases in
+    int warm_ = 0, warm_len_ = 0;  // samples until the echo is complete and may be heard
+    bool dirty_ = false;
 };
 
 class FxFilter {
@@ -315,8 +385,29 @@ public:
     bool init(Arena& a, const Config& c, MainFn main, void* ctx);
     // Audio thread. side may be nullptr (no sidechain). Picks up new
     // settings from mailbox() first. y may equal x.
-    void process(const float* x, const float* side, float* y, int n);
+    // env_in: what the envelopes set to Input listen to (nullptr: x); the two
+    // sides of a stereo pair share one, so that the image stays put.
+    void process(const float* x, const float* side, float* y, int n, const float* env_in = nullptr);
     void reset_state();
+    // Which side of a stereo pair this rack is: 0 none (width does nothing), -1
+    // left, 1 right; in between while stereo fades in or out.
+    void set_side(float side) { side_ = side; }
+    // Audio thread: take over LFO phases, envelopes and the step sequencer from
+    // the other side, so that both always move together.
+    void follow(const FxRack& o);
+    // Audio thread: the host's value for one automated knob (kAuto...), from now
+    // on. It holds until settings arrive whose auto_seq is seq or later.
+    void automate(int id, float v, std::uint32_t seq);
+    // Audio thread, before process(): the song's position in beats at its first
+    // sample, so that the step sequencer stays in time.
+    void set_song(double beats, float bpm, bool playing) {
+        song_ = beats;
+        song_bpm_ = bpm;
+        song_on_ = playing;
+    }
+    // Any thread: a note was played (restarts the LFOs set to do so; so does a
+    // clear attack in the input).
+    void note_on() { notes_.fetch_add(1, std::memory_order_relaxed); }
     // Latency of the chain in samples (spectral stages), for the host.
     int latency() const { return latency_.load(std::memory_order_relaxed); }
     FxMailbox& mailbox() { return mail_; }
@@ -345,7 +436,9 @@ public:
     bool trivial() const { return trivial_; }
 
 private:
-    void apply(const FxSettings& s);
+    void apply(FxSettings& s);
+    void find_trivial();
+    void run(const float* x, const float* side, float* y, int n, const float* env_in);
     void update_mods(const float* x, const float* side, int n);
     float eff(int slot, int param, float norm) const;  // modulated normalized value
     void run_stage(int i, float* buf, const float* side, int n, int offset);
@@ -354,7 +447,7 @@ private:
     MainFn main_ = nullptr;
     void* ctx_ = nullptr;
     FxMailbox mail_;
-    const FxSettings* s_ = nullptr;
+    FxSettings* s_ = nullptr;
     bool trivial_ = true;
     std::atomic<int> latency_{0};
     // Knob values on their way to the settings (index 0 = mix, 0 while the
@@ -377,6 +470,9 @@ private:
     FxFilter filter_[3];
     FxSpectral spectral_[2];
     FxKernel kernel_;
+    FxTalkbox talk_[2];
+    FxWiden widen_;
+    float side_ = 0.0f, wide_ = 0.0f;  // wide_: side_ x width, gliding
     FxConvBank morph_, harm_;
     float* mtmp_ = nullptr;  // kFxSub scratch for the banks
     float* macc_ = nullptr;
@@ -400,6 +496,25 @@ private:
     float mods_[kModSources] = {};
     std::atomic<float> modv_[kModSources];
     std::uint32_t rng_ = 12345;
+    double steps_at_ = 0.0;  // the sequencer's position in steps while the song stands still
+    float step_v_ = 0.0f;
+    double song_ = 0.0;
+    float song_bpm_ = 120.0f;
+    bool song_on_ = false;
+    std::atomic<std::uint32_t> notes_{0};
+    std::uint32_t notes_seen_ = 0;
+    float hit_fast_ = 0.0f, hit_slow_ = 0.0f;  // attack detector
+    int hit_wait_ = 0;
+    float cable_[kFxModSlots] = {};
+    bool cable_on_[kFxModSlots] = {};
+    // Automated values the settings do not hold yet.
+    struct Pending {
+        bool on = false;
+        float v = 0.0f;
+        std::uint32_t seq = 0;
+    };
+    Pending pend_[kAutoCount];
+    bool any_pend_ = false;
     float last_out_[kFxSub] = {};
 };
 
