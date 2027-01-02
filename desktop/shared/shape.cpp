@@ -32,8 +32,8 @@ const kc::FxParamInfo kKnobs[kc::kShapeKnobs] = {
     {"Strike Y", 0.0f, 1.0f, 0.4f, 0, "", nullptr},
     {"Listen X", 0.0f, 1.0f, 0.62f, 0, "", nullptr},
     {"Listen Y", 0.0f, 1.0f, 0.57f, 0, "", nullptr},
-    {"Harmony", 0.0f, 1.0f, 1.0f, 0, "", nullptr},
-    {"Bloom", 0.0f, 1.0f, 0.35f, 0, "", nullptr},
+    {"Harmony", 0.0f, 1.0f, 0.5f, 0, "", nullptr},
+    {"Bloom", 0.0f, 1.0f, 0.15f, 0, "", nullptr},
 };
 
 std::uint32_t hash(std::uint32_t x) {
@@ -716,20 +716,20 @@ bool shape_uses(int kind, int k) {
 const std::vector<ShapeStart>& shape_starts() {
     //                                                 size  dim   turn twist speed motion room morph time damp stiff
     static const std::vector<ShapeStart> s = {
-        {"Turning cube", "A cube of sound, slowly turning.", kShCube, kShTorus, 0, {110, 3, 0, 0, 0.1f, 0, 0, 0, 1.5f, 0.3f, 0}, 1.00f, 0.35f, kScFollow},
-        {"Hypercube cloud", "Five dimensions: so many notes that they blur into a shimmer.", kShCube, kShKlein, 0, {82, 5, 0, 0, 0.15f, 0, 0, 0, 3.0f, 0.2f, 0}, 1.00f, 0.60f, kScFollow},
-        {"Klein drone", "A low bottle with no inside, gliding.", kShKlein, kShTorus, 0, {55, 2, 0, 0, 0.08f, 0, 0.15f, 0, 5.0f, 0.35f, 0}, 1.00f, 0.50f, kScFollow},
-        {"4D bells", "The 600-cell, struck like metal.", kSh600Cell, kSh24Cell, 0, {330, 3, 0, 0, 0.2f, 0, 0, 0, 3.0f, 0.25f, 0.6f}, 1.00f, 0.00f, kScFollow},
-        {"Stepping torus", "Sixteen steps a turn, one turn every four beats.", kShTorus, kShCube, 4, {147, 3, 0, 0, 0.1f, 0.5f, 0, 0, 2.0f, 0.2f, 0}, 1.00f, 0.00f, kScMinorPenta},
-        {"Glitch crystal", "A quasicrystal that jumps in time with the beat.", kShQuasi, kSh24Cell, 2, {196, 3, 0, 0, 0.1f, 1.0f, 0, 0, 1.6f, 0.15f, 0}, 1.00f, 0.00f, kScMinorPenta},
-        {"Hyperbolic cavern", "A room that gets roomier the further the sound goes.", kShHyperbolic, kShSphere, 0, {45, 3, 0, 0, 0.05f, 0, 0.6f, 0, 4.0f, 0.4f, 0}, 1.00f, 0.20f, kScFollow},
+        {"Turning cube", "A cube of sound, slowly turning.", kShCube, kShTorus, 0, {110, 3, 0, 0, 0.14f, 0, 0, 0, 1.3f, 0.25f, 0}, 0.50f, 0.15f, kScFollow},
+        {"Hypercube cloud", "Five dimensions: so many notes that they blur into a shimmer.", kShCube, kShKlein, 0, {98, 5, 0, 0, 0.18f, 0, 0, 0, 3.0f, 0.15f, 0}, 0.60f, 0.70f, kScFollow},
+        {"Klein drone", "A low bottle with no inside, gliding.", kShKlein, kShTorus, 0, {55, 2, 0, 0, 0.10f, 0, 0.15f, 0, 5.0f, 0.3f, 0}, 0.40f, 0.60f, kScFollow},
+        {"4D bells", "The 600-cell, struck like metal.", kSh600Cell, kSh24Cell, 0, {330, 3, 0, 0, 0.25f, 0, 0, 0, 3.0f, 0.25f, 0.6f}, 0.30f, 0.00f, kScFollow},
+        {"Stepping torus", "Sixteen steps a turn, one turn every four beats.", kShTorus, kShCube, 4, {147, 3, 0, 0, 0.1f, 0.5f, 0, 0, 1.4f, 0.2f, 0}, 0.55f, 0.00f, kScMinorPenta},
+        {"Glitch crystal", "A quasicrystal that jumps in time with the beat.", kShQuasi, kSh24Cell, 2, {196, 3, 0, 0, 0.1f, 1.0f, 0, 0, 1.0f, 0.1f, 0.2f}, 0.35f, 0.00f, kScMinorPenta},
+        {"Hyperbolic cavern", "A room that gets roomier the further the sound goes.", kShHyperbolic, kShSphere, 0, {45, 3, 0, 0, 0.05f, 0, 0.6f, 0, 4.0f, 0.4f, 0}, 0.50f, 0.20f, kScFollow},
         {"Cube room", "An ordinary room, to compare.", kShCube, kShSphere, 0, {17, 3, 0, 0, 0, 0, 1.0f, 0, 1.2f, 0.5f, 0}, 0.00f, 0.00f, kScFollow},
         {"Room in six dimensions", "Six walls more than usual.", kShCube, kShSphere, 0, {17, 6, 0, 0, 0.05f, 0, 1.0f, 0, 2.5f, 0.4f, 0}, 0.00f, 0.10f, kScFollow},
         {"Butterfly echoes", "Lorenz's chaos as an echo that never repeats.", kShAttractor, kShQuasi, 0, {12, 3, 0, 0, 0.05f, 0, 1.0f, 0, 3.0f, 0.3f, 0}, 0.00f, 0.00f, kScFollow},
         {"Prime echoes", "An echo at the logarithm of every prime.", kShZeta, kShQuasi, 0, {20, 3, 0, 0, 0.1f, 0, 1.0f, 0, 3.0f, 0.4f, 0}, 0.00f, 0.00f, kScFollow},
-        {"Zeta choir", "The zeros of the zeta function, singing.", kShZeta, kShKnot, 0, {110, 3, 0, 0, 0.08f, 0, 0, 0, 3.0f, 0.3f, 0}, 1.00f, 0.50f, kScFollow},
-        {"Snowflake drum", "A drum with an endless rim.", kShFractal, kShHyperbolic, 0, {90, 3, 0, 0, 0.12f, 0, 0, 0, 1.5f, 0.3f, 0}, 1.00f, 0.00f, kScMinorPenta},
-        {"Sphere into Klein bottle", "Turn Morph, or plug an LFO into it.", kShSphere, kShKlein, 0, {110, 3, 0, 0, 0.1f, 0, 0, 0.5f, 2.0f, 0.3f, 0}, 1.00f, 0.30f, kScFollow},
+        {"Zeta choir", "The zeros of the zeta function, singing.", kShZeta, kShKnot, 0, {110, 3, 0, 0, 0.12f, 0, 0, 0, 3.0f, 0.2f, 0}, 0.70f, 0.60f, kScFollow},
+        {"Snowflake drum", "A drum with an endless rim.", kShFractal, kShHyperbolic, 0, {90, 3, 0, 0, 0.15f, 0, 0, 0, 0.8f, 0.2f, 0}, 0.35f, 0.00f, kScMinorPenta},
+        {"Sphere into Klein bottle", "Turn Morph, or plug an LFO into it.", kShSphere, kShKlein, 0, {110, 3, 0, 0, 0.12f, 0, 0, 0.5f, 2.0f, 0.25f, 0}, 0.50f, 0.30f, kScFollow},
     };
     return s;
 }
@@ -912,52 +912,101 @@ void render_partials(const std::vector<Partial>& ps, std::vector<float>& h) {
     }
 }
 
-// Harmony: the energy of the shape's notes goes to the nearest notes that may ring. Which
-// of them are loud is still the shape's doing, and changes as it turns; their pitches stay
-// put, so that a moving shape never slides out of tune. Each becomes five voices a few cents
-// apart, with other phases in each ear: a choir instead of a whistle.
-void tune(const std::vector<Partial>& ps, const ShapeNow& s, float f0, float tau0, float dd, float fs, int ear, std::vector<Partial>& out) {
-    constexpr int kLo = 24, kHi = 117, kN = kHi - kLo + 1;
-    double e[kN] = {};
-    for (const Partial& p : ps) {
-        const float x = 69.0f + 12.0f * std::log2(p.w * fs / 6.2831853f / 440.0f) - kLo;
-        if (x < -6.0f || x > kN + 5.0f) continue;
-        float g[13], sum = 0.0f;
-        const int c = (int)std::lround(x);
-        for (int i = -6; i <= 6; ++i) {
-            const int n = c + i;
-            const float d = (float)n - x;
-            g[i + 6] = n >= 0 && n < kN ? s.pc[(n + kLo) % 12] * std::exp(-d * d / 4.5f) : 0.0f;
-            sum += g[i + 6];
-        }
-        if (!(sum > 1e-12f)) continue;
-        for (int i = -6; i <= 6; ++i)
-            if (g[i + 6] > 0.0f) e[c + i] += (double)p.amp * p.amp * g[i + 6] / sum;
+// A note that starts at one pitch and bends into another, swelling in at its own pace:
+// amp e^(-n / tau) (1 - e^(-n / attack)) sin(phase(n)), w(n) = w1 + (w0 - w1) e^(-n / glide).
+struct Voice { float w0, w1, glide, tau, attack, amp, phase; };
+void render_voices(std::vector<Voice> p, std::vector<float>& h) {
+    const int N = (int)h.size();
+    constexpr int kLanes = 8, kRun = 192;
+    // What nobody can hear is left out: together at most a thousandth of the energy.
+    {
+        double all = 0.0;
+        for (const Voice& q : p) all += (double)q.amp * q.amp * q.tau;
+        const double least = 1e-3 * all / (double)std::max<std::size_t>(1, p.size());
+        p.erase(std::remove_if(p.begin(), p.end(), [&](const Voice& q) { return (double)q.amp * q.amp * q.tau < least; }), p.end());
     }
-    const double top = *std::max_element(e, e + kN);
-    if (!(top > 0.0)) return;
-    const float bloom = std::clamp(s.v[kSkBloom], 0.0f, 1.0f), motion = std::clamp(s.v[kSkMotion], 0.0f, 1.0f);
-    const float contrast = 0.6f + 0.3f * motion;
-    // Every note also has its place around the shape, and each ear hears best those on its
-    // side: turning sends them round the listener. (Arrangement, not geometry.) Steps play a few
-    // notes at a time, a glide most of them.
-    const float focus = 0.65f + 2.6f * motion, look = (float)(kPi / 180.0) * (s.v[kSkTurn] + (ear ? 48.0f : -55.0f)),
+    std::sort(p.begin(), p.end(), [](const Voice& a, const Voice& b) { return a.tau > b.tau; });
+    for (std::size_t at = 0; at < p.size(); at += kLanes) {
+        const int lanes = (int)std::min<std::size_t>(kLanes, p.size() - at), len = std::min(N, (int)(9.0f * p[at].tau) + 1);
+        float cr[kLanes] = {}, ci[kLanes] = {}, re[kLanes] = {}, im[kLanes] = {}, g[kLanes] = {}, dg[kLanes] = {};
+        double ph[kLanes] = {};
+        for (int l = 0; l < lanes; ++l) ph[l] = p[at + (std::size_t)l].phase;
+        float bends = 0.0f, shortest = 1e9f;
+        for (int l = 0; l < lanes; ++l) bends = std::max(bends, p[at + (std::size_t)l].glide), shortest = std::min(shortest, p[at + (std::size_t)l].tau);
+        for (int n0 = 0, n1 = 0; n0 < len; n0 = n1) {
+            n1 = std::min(len, n0 + ((float)n0 > 6.0f * bends && shortest > 3000.0f ? 4 * kRun : kRun));  // arrived: longer runs
+            const int n = n1 - n0;
+            for (int l = 0; l < lanes; ++l) {
+                const Voice& q = p[at + (std::size_t)l];
+                auto env = [&](int t) { return q.amp * std::exp(-(float)t / q.tau) * (1.0f - std::exp(-(float)t / q.attack)); };
+                // The phase is exact at both ends of a run, the pitch steady in between.
+                const double to = q.phase + (double)q.w1 * n1 + (double)(q.w0 - q.w1) * q.glide * (1.0 - std::exp(-(double)n1 / q.glide)), w = (to - ph[l]) / n;
+                re[l] = (float)std::cos(ph[l]);
+                im[l] = (float)std::sin(ph[l]);
+                cr[l] = (float)std::cos(w);
+                ci[l] = (float)std::sin(w);
+                g[l] = env(n0);
+                dg[l] = (env(n1) - g[l]) / (float)n;
+                ph[l] = to;
+            }
+            for (int t = n0; t < n1; ++t) {
+                float y[kLanes], r[kLanes], i[kLanes];  // (separate loops: the compiler does eight at once)
+                for (int l = 0; l < kLanes; ++l) y[l] = g[l] * im[l];
+                for (int l = 0; l < kLanes; ++l) r[l] = re[l] * cr[l] - im[l] * ci[l];
+                for (int l = 0; l < kLanes; ++l) i[l] = re[l] * ci[l] + im[l] * cr[l];
+                for (int l = 0; l < kLanes; ++l) g[l] += dg[l];
+                for (int l = 0; l < kLanes; ++l) re[l] = r[l];
+                for (int l = 0; l < kLanes; ++l) im[l] = i[l];
+                h[(std::size_t)t] += ((y[0] + y[4]) + (y[1] + y[5])) + ((y[2] + y[6]) + (y[3] + y[7]));
+            }
+        }
+    }
+}
+
+// Harmony: as with a bell, the strike belongs to the object and the tail to the music. Every
+// note of the shape starts where the geometry puts it and bends into the nearest note that may
+// ring. It stops a little beside it, on its own side and by its own amount, so that the crowd
+// round one note beats in a way only this shape does. Loudness and decay stay the shape's.
+// Less Harmony: longer bends, wider crowds, and more of the strike left as it was.
+// Returns the largest gain at one pitch.
+float tune(const std::vector<Partial>& ps, const ShapeNow& s, float harmony, float fs, int ear, std::vector<Voice>& out) {
+    constexpr int kLo = 12, kHi = 132;
+    double crowd[kHi + 1] = {}, sum[kHi + 1] = {};
+    const float loose = 1.0f - harmony, bloom = std::clamp(s.v[kSkBloom], 0.0f, 1.0f), motion = std::clamp(s.v[kSkMotion], 0.0f, 1.0f);
+    // Each note has its place around the shape, and each ear hears best those on its side:
+    // turning sends them round the listener. (Arrangement, not geometry.)
+    const float focus = 0.45f + 2.2f * motion, look = (float)(kPi / 180.0) * (s.v[kSkTurn] + (ear ? 48.0f : -55.0f)),
                 tilted = (float)(kPi / 180.0) * s.v[kSkTwist];
-    for (int n = 0; n < kN; ++n) {
-        if (!(e[n] > 1e-9 * top)) continue;
-        const float f = 440.0f * std::pow(2.0f, (float)(n + kLo - 69) / 12.0f), q = f / f0;
-        if (f > 0.45f * fs) continue;
-        // Warm: every octave above 200 Hz 2 dB softer, and nothing muddy below 60 Hz.
-        const float tilt = std::pow(std::max(1.0f, f / 200.0f), -0.35f) * std::min(1.0f, f / 60.0f);
-        const float amp = (float)std::pow(e[n] / top, contrast) * tilt * std::min(1.0f, s.pc[(n + kLo) % 12] * 4.0f) *
-                          std::exp(focus * (std::cos(look - 2.3999632f * (float)n) - 1.0f) + 0.5f * focus * (std::cos(tilted - 3.883222f * (float)n) - 1.0f));
-        const float tau = tau0 * fs / (1.0f + 0.35f * dd * std::max(0.0f, q - 1.0f));
-        for (int k = 0; k < 5; ++k) {
-            const std::uint32_t a = hash((std::uint32_t)(n * 16 + k + 1)), b = hash((std::uint32_t)(n * 16 + k + 1 + 4096 * (ear + 1)));
-            const float cents = ((float)k - 2.0f) * (1.5f + 3.5f * bloom) + 2.0f * ((float)(a & 1023) / 1023.0f - 0.5f);
-            out.push_back({6.2831853f * f * std::pow(2.0f, cents / 1200.0f) / fs, tau, amp * (k == 2 ? 1.0f : 0.6f), 6.2831853f * (float)(b & 4095) / 4096.0f});
+    std::uint32_t id = 0;
+    for (const Partial& p : ps) {
+        ++id;
+        const float x = 69.0f + 12.0f * std::log2(p.w * fs / 6.2831853f / 440.0f);
+        if (x < kLo || x > kHi) continue;
+        int to = -1;
+        float best = 0.0f;
+        for (int n = std::max(kLo, (int)x - 6); n <= std::min(kHi, (int)x + 7); ++n) {
+            const float d = (float)n - x, v = s.pc[n % 12] * std::exp(-d * d / 4.5f);
+            if (v > best) best = v, to = n;
         }
+        if (to < 0) continue;
+        const std::uint32_t a = hash(id * 2), b = hash(id * 2 + 1 + 65536u * (std::uint32_t)(ear + 1));
+        const float ra = (float)(a & 1023) / 1023.0f, d = x - (float)to, rest = (0.07f + 0.33f * loose) * std::tanh(0.6f * d) + 0.03f * (ra - 0.5f);
+        const float w1 = 6.2831853f * 440.0f * std::pow(2.0f, ((float)to + rest - 69.0f) / 12.0f) / fs;
+        if (w1 > 2.9f) continue;
+        const float place = std::exp(focus * (std::cos(look - 2.3999632f * (float)to) - 1.0f) + 0.5f * focus * (std::cos(tilted - 3.883222f * (float)to) - 1.0f));
+        const float phase = 6.2831853f * (float)(b & 4095) / 4096.0f, bite = std::pow(std::clamp(p.w * fs / 6.2831853f / 200.0f, 0.5f, 12.0f), 0.35f), amp = p.amp * place * bite;
+        const float glide = fs * (0.006f + 0.16f * loose * loose * (0.4f + 1.2f * ra)) * std::min(1.0f, 3.0f * p.tau / (0.3f * fs) + 0.2f);
+        const float attack = 1.0f + 0.7f * bloom * std::sqrt(bloom) * p.tau * 6.9f * (float)(a >> 10 & 1023) / 1023.0f;
+        out.push_back({p.w, w1, glide, p.tau, attack, amp, phase});
+        crowd[to] += 0.25 * amp * amp * p.tau * p.tau;
+        sum[to] += 0.5 * std::fabs(amp) * p.tau;
+        // The strike: the shape's own pitch, gone quickly.
+        if (loose > 0.0f) out.push_back({p.w, p.w, 1.0f, std::min(p.tau * 0.3f, 0.09f * fs), 1.0f, amp * 1.6f * std::sqrt(loose), phase + 1.0f});
     }
+    // A crowd adds up to something between its energies and its loudnesses.
+    double top = 0.0;
+    for (int n = 0; n <= kHi; ++n) top = std::max(top, std::sqrt(std::sqrt(crowd[n]) * sum[n]));
+    return (float)top;
 }
 }  // namespace
 
@@ -1031,50 +1080,28 @@ void shape_response(const ShapeChoice& c, const ShapeNow& now, const ShapeMesh* 
             const float edge = std::min(1.0f, (0.47f * fs - f) / (0.07f * fs));
             ps.push_back({6.2831853f * f / fs, tau0 * fs / (1.0f + dd * std::max(0.0f, q - 1.0f)), amp * edge});
         }
-        std::vector<Partial> tuned;
-        if (harmony > 0.0f) tune(ps, s, f0, tau0, dd, fs, ear, tuned);
-        if (harmony < 1.0f) render_partials(ps, h);
+        float top = 0.0f;  // the largest gain at one pitch
+        if (harmony < 0.4f) render_partials(ps, h);  // (from there on only the tuned ones are heard)
+        for (const Partial& p : ps) top = std::max(top, 0.5f * std::fabs(p.amp) * p.tau);
+        std::vector<Voice> tuned;
+        const float top_tuned = harmony > 0.0f ? tune(ps, s, harmony, fs, ear, tuned) : 0.0f;
         if (!tuned.empty()) {
-            // Both equally loud, then from the shape's own notes to the tuned ones.
+            // Both equally loud; the tuned ones have taken over well before half way.
             std::vector<float> t(h.size(), 0.0f);
-            render_partials(tuned, t);
+            render_voices(std::move(tuned), t);
             double eh = 0.0, et = 0.0;
             for (float v : h) eh += (double)v * v;
             for (float v : t) et += (double)v * v;
-            // A little air above the notes: noise over 2.5 kHz, of its own in each ear.
-            {
-                const float k = std::exp(-6.2831853f * 2500.0f / fs), d = std::exp(-1.0f / (0.35f * tau0 * fs));
-                const int len = std::min((int)t.size(), (int)(2.5f * tau0 * fs));
-                std::uint32_t r = 0x9E3779B9u * (std::uint32_t)(ear + 1);
-                float x0 = 0.0f, y0 = 0.0f, y1 = 0.0f, env = 1.0f;
-                std::vector<float> air((std::size_t)len);
-                double ea = 0.0;
-                for (float& v : air) {
-                    r ^= r << 13; r ^= r >> 17; r ^= r << 5;
-                    const float x = (float)(std::int32_t)r * 4.6e-10f, a = k * (y0 + x - x0), b = k * (y1 + a - y0);
-                    x0 = x; y0 = a; y1 = b;
-                    v = env * b;
-                    env *= d;
-                    ea += (double)v * v;
-                }
-                const float g = ea > 0.0 ? (float)std::sqrt(0.06 * et / ea) : 0.0f;
-                for (int i = 0; i < len; ++i) t[(std::size_t)i] += g * air[(std::size_t)i];
-                et *= 1.06;
-            }
-            const float gh = eh > 0.0 ? std::cos(0.5f * (float)kPi * harmony) / (float)std::sqrt(eh) : 0.0f;
-            const float gt = et > 0.0 ? std::sin(0.5f * (float)kPi * harmony) / (float)std::sqrt(et) : 0.0f;
+            const float over = 0.5f * (float)kPi * std::min(1.0f, 2.5f * harmony);
+            const float gh = eh > 0.0 ? std::cos(over) / (float)std::sqrt(eh) : 0.0f, gt = et > 0.0 ? std::sin(over) / (float)std::sqrt(et) : 0.0f;
             for (std::size_t i = 0; i < h.size(); ++i) h[i] = gh * h[i] + gt * t[i];
-            for (Partial& p : ps) p.amp *= gh;
-            for (Partial& p : tuned) p.amp *= gt * 2.0f;  // the voices of a note add up
-            ps.insert(ps.end(), tuned.begin(), tuned.end());
+            top = std::max(top * gh, top_tuned * gt);
         }
         double e = 0.0;
         for (float v : h) e += (double)v * v;
         // A few long notes at unit energy answer their own pitch a hundred times louder
         // than anything else: go half the way (in dB) to a gain of at most 4 (6 when tuned, which
         // sets what you play against fewer notes).
-        float top = 0.0f;
-        for (const Partial& p : ps) top = std::max(top, 0.5f * std::fabs(p.amp) * p.tau);
         const float cap = harmony > 0.0f ? 6.0f : 4.0f, unit = e > 0.0 ? (float)(1.0 / std::sqrt(e)) : 0.0f;
         const float g = std::sqrt(unit * std::min(unit, cap / std::max(top, 1e-9f)));
         const float mix = std::cos(0.5f * (float)kPi * room);
@@ -1132,7 +1159,7 @@ void shape_response(const ShapeChoice& c, const ShapeNow& now, const ShapeMesh* 
     }
     if (bloom > 0.0f) {
         // Swells instead of striking; as loud as before.
-        const float ta = bloom * bloom * 0.3f * T * fs + 1.0f;
+        const float ta = bloom * bloom * (harmony > 0.0f ? 0.08f : 0.3f) * T * fs + 1.0f;
         double e0 = 0.0, e1 = 0.0;
         float g = 1.0f;
         const float k = std::exp(-1.0f / ta);

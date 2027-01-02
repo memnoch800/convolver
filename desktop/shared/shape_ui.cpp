@@ -325,9 +325,9 @@ void Painter::draw_shape_screen(float fs) {
     show(kSkRoom, "%.2f", "0: the shape rings, like something you strike. 1: you are inside it and hear its echoes. Between: both.");
     show(kSkSize, "%.0f Hz", "How large it is, as the pitch of its lowest note. Low is large: below about 30 Hz the echoes of a room come apart.");
     show(kSkDim, "%.2f D", "The number of dimensions, 2 to 8. Values between are real: the next dimension starts infinitely thin and grows.");
-    show(kSkHarmony, "%.2f", "0: the notes the geometry gives, in tune with nothing. 1: only notes that fit what you play (or the scale below); "
-                             "the shape decides which of them are loud.");
-    show(kSkBloom, "%.2f", "0: struck. Up: it swells in behind your playing, wide and soft.");
+    show(kSkHarmony, "%.2f", "How much of it is music, how much is the shape. 0: only the shape, in tune with nothing. In between: the strike is the shape's own, "
+                             "then every note bends into what you play (or the scale below). 1: in tune from the start.");
+    show(kSkBloom, "%.2f", "0: struck, all at once. Up: its notes come in one after the other, each in its own time.");
     show(kSkStiff, "%.2f", "0: a skin or a string. 1: a stiff plate, whose overtones spread apart like those of metal.");
     show(kSkTime, "%.2f s", "How long it sounds after a short hit.");
     show(kSkMaterial, "%.2f", "How much sooner high notes die than low ones: 0 is glass, 1 is wood and cloth.");

@@ -34,15 +34,18 @@ and *Twist* (1,3), (2,4), ....
 
 ### Harmony and Bloom
 
-The notes of a geometric object are in tune with nothing. *Harmony* moves their energy to notes
-that fit: with $E_m$ the energy of note $m$ at pitch $x_m$ (in semitones) and $w_p \in [0, 1]$ the
-weight of pitch class $p$,
+The notes of a geometric object are in tune with nothing. *Harmony* $H$ treats them like a bell: the
+strike belongs to the object, the tail to the music. Note $m$ at pitch $x_m$ (in semitones) goes to the
+allowed note $n$ with the largest $w_{n \bmod 12}\, e^{-(n - x_m)^2 / 4.5}$, where $w_p \in [0, 1]$ is the
+weight of pitch class $p$. It starts at $x_m$ and bends there:
 
-$$E'_n = \sum_m E_m \frac{w_{n \bmod 12}\, e^{-(n - x_m)^2 / 4.5}}{\sum_k w_{k \bmod 12}\, e^{-(k - x_m)^2 / 4.5}}$$
+$$f_m(t) = f_\text{end} + (f(x_m) - f_\text{end})\, e^{-t / \tau_g}, \qquad
+x_\text{end} = n + (0.07 + 0.33\,(1 - H)) \tanh 0.6 (x_m - n) + \text{up to } \pm 0.015$$
 
-Each note is then five voices a few cents apart with other phases in each ear, plus a little
-air (noise above 2.5 kHz). Pitches never slide; only loudness moves. At 0 the response is the
-exact one of the table below, between it is a blend with equal power.
+with $\tau_g$ from 6 ms ($H = 1$) to about 0.1 to 0.25 s ($H \to 0$). Notes that meet at one pitch stop a little
+apart, each on its own side, so they beat in a way that depends on the shape. Every note keeps its own
+loudness and decay (highs are lifted a little), and below $H = 1$ also sounds briefly at its untouched pitch:
+the strike. At $H = 0$ the response is the exact one of the table below; up to 0.4 the two are blended.
 
 The weights are a scale on a key, or **what you play**: every 60 ms the last third of a second of the
 input is analysed (FFT, peaks from 60 Hz to 1.8 kHz, overtones counted less). Notes of a broken chord
@@ -53,7 +56,7 @@ One part of this is arrangement, not geometry: every note also has a place aroun
 (a golden angle from the next), and each ear hears best the notes on its side. Turning sends them round
 you, and with Motion up each step picks a few: a pattern.
 
-*Bloom* lets the response swell in with a time constant of up to 0.3 x Time and spreads the voices.
+*Bloom* lets every note swell in at its own pace, so that they arrive one after the other (without Harmony: all together).
 The two ears hear the shape from 7 degrees apart.
 
 ## 2. The shapes

@@ -393,7 +393,7 @@ int main(int argc, char** argv) {
     // ---- Harmony: only notes of the scale, two different ears; the chord ear
     {
         ShapeChoice c; c.scale = kScMajor; c.key = 2;
-        kc::FxSettings fs; fs.shape[kSkBloom] = 0;
+        kc::FxSettings fs; fs.shape[kSkBloom] = 0; fs.shape[kSkHarmony] = 1;
         ShapeNow n = shape_now(c, fs.shape, nullptr, 0, -1);
         CHECK(n.pc[2] == 1 && n.pc[6] == 1 && n.pc[9] == 1 && n.pc[5] == 0 && n.pc[0] == 0, "D major");
         std::vector<float> l, r;
@@ -402,10 +402,25 @@ int main(int argc, char** argv) {
         auto at = [&](double f) { double a = 0, b = 0; for (size_t i = 0; i < l.size(); ++i) a += l[i] * std::cos(6.283185307 * f * i / 48000), b += l[i] * std::sin(6.283185307 * f * i / 48000); return std::hypot(a, b); };
         double in = 0, off = 0;
         for (int k = 50; k < 86; ++k) { const double v = at(440 * std::pow(2.0, (k - 69) / 12.0)); (n.pc[k % 12] > 0 ? in : off) += v * v; }
-        CHECK(off < 0.01 * in, "outside the scale: %g of %g", off, in);
+        CHECK(off < 0.03 * in, "outside the scale: %g of %g", off, in);
         double a = 0, b = 0, d = 0;
         for (size_t i = 0; i < std::min(l.size(), r.size()); ++i) a += l[i] * r[i], b += l[i] * l[i], d += r[i] * r[i];
         CHECK(std::fabs(a) < 0.8 * std::sqrt(b * d) && d > 0.5 * b && d < 2 * b, "ears: %g, %g, %g", a, b, d);
+        // Half way the strike is the shape's own and the tail is in the scale.
+        n.v[kSkHarmony] = 0.5f;
+        shape_response(c, n, nullptr, nullptr, 48000, 1 << 17, l);
+        auto fits = [&](size_t from, size_t len) {
+            double in2 = 0, all = 0;
+            for (int q = 50 * 5; q < 86 * 5; ++q) {
+                double x = 0, y = 0; const double f = 440 * std::pow(2.0, (q / 5.0 - 69) / 12.0);
+                for (size_t i = 0; i < len; ++i) { const double w = (0.5 - 0.5 * std::cos(6.283185307 * i / len)) * l[from + i]; x += w * std::cos(6.283185307 * f * i / 48000), y += w * std::sin(6.283185307 * f * i / 48000); }
+                const int near = (q + 2) / 5; const double v = x * x + y * y; all += v; if (n.pc[near % 12] > 0) in2 += v;
+            }
+            return in2 / all;
+        };
+        const double strike = fits(0, 6000), tail = fits(24000, 24000);
+        std::printf("in the scale: strike %.2f, tail %.2f\n", strike, tail);
+        CHECK(tail > 0.9 && strike < tail - 0.05, "bends into the scale: %.2f, %.2f", strike, tail);
         // A chord of plucked-like notes, then noise, then silence, through the tap.
         static kc::InputTap tap;
         ChordEar ear;

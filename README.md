@@ -392,9 +392,9 @@ quasicrystal, knots, the Lorenz attractor, the zeta zeros and the primes), your 
 `.stl` files, and films (`.gif`; `.mp4` and `.mov` on Windows and macOS). *Ring / Room*
 goes from "the shape is struck" to "you are inside it". Grab the drawing to turn it, let
 *Speed* turn it, and make it step or jump with *Motion*, in time with the song with
-*Sync*. *Harmony* listens to your chords and
-lets only notes ring that fit them (or a scale you choose), so that the shape plays along with you; *Bloom*
-makes it swell in softly. Right-click a knob to plug in an LFO, envelope, macro or the step sequencer; *Keys*
+*Sync*. *Harmony* listens to your chords: the
+strike stays the shape's own, and its notes bend into yours (or into a scale you choose); *Bloom*
+brings them in one after the other. Right-click a knob to plug in an LFO, envelope, macro or the step sequencer; *Keys*
 tunes it from a MIDI keyboard. All 17 knobs can be automated by the host. *Starting
 points* has ready-made settings. The mathematics, and what is exact in it:
 [docs/SHAPES.md](docs/SHAPES.md).
