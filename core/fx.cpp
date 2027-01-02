@@ -201,6 +201,10 @@ FxSettings::FxSettings() {
         for (int i = 0; i < kFxCurveN; ++i) curve[k][i] = -1.0f + 2.0f * (float)i / (float)(kFxCurveN - 1);
     for (int k = 0; k < 2; ++k)
         for (int i = 0; i < kFxMapT * kFxMapF; ++i) map[k][i] = 0.0f;
+    // The defaults of desktop/shared/shape.cpp, normalized.
+    static const float sh[kShapeKnobs] = {0.45257f, 1.0f / 6.0f, 0.0f, 0.0f, 0.05f, 0.0f, 0.0f, 0.0f,
+                                          0.64193f, 0.3f, 0.0f, 0.3f, 0.4f, 0.62f, 0.57f};
+    for (int k = 0; k < kShapeKnobs; ++k) shape[k] = sh[k];
 }
 
 // ------------------------------------------------------------------ automation
@@ -211,6 +215,7 @@ float fx_auto_get(const FxSettings& s, int id) {
     if (id == kAutoWidth) return s.width;
     if (id == kAutoFbOn) return s.feedback.on ? 1.0f : 0.0f;
     if (id < kAutoPedal) return s.feedback.p[id - kAutoFb];
+    if (id >= kAutoShape) return s.shape[id - kAutoShape];
     const FxSlot& sl = s.slot[(id - kAutoPedal) / kAutoPerPedal];
     const int k = (id - kAutoPedal) % kAutoPerPedal;
     return k == 0 ? (sl.on ? 1.0f : 0.0f) : k == 1 ? sl.mix : sl.p[k - 2];
@@ -227,6 +232,7 @@ void fx_auto_set(FxSettings& s, int id, float v) {
     } else if (id == kAutoWidth) s.width = v;
     else if (id == kAutoFbOn) s.feedback.on = v >= 0.5f;
     else if (id < kAutoPedal) s.feedback.p[id - kAutoFb] = v;
+    else if (id >= kAutoShape) s.shape[id - kAutoShape] = v;
     else {
         FxSlot& sl = s.slot[(id - kAutoPedal) / kAutoPerPedal];
         const int k = (id - kAutoPedal) % kAutoPerPedal;

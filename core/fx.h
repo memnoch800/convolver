@@ -138,6 +138,7 @@ struct FxMod {
     bool active() const { return src > kModNone && src < kModSources && (amount != 0.0f || offset != 0.0f); }
 };
 
+constexpr int kShapeKnobs = 15;  // knobs of a shape (desktop/shared/shape.h)
 constexpr int kFxScenes = 4;
 // What a scene remembers. Index kFxSlots of `slot` is the feedback loop.
 // Curves, painted maps, responses and the order of the pedals are not part of it.
@@ -172,6 +173,9 @@ struct FxSettings {
     float width = 0.0f;  // 0..1: how far stereo processing spreads the two sides
     FxScene scene[kFxScenes];
     float scene_pos = 0.0f;  // the scene knob (see fx_scenes.h)
+    // Knobs of the shape whose sound is the main response, normalized. The rack does
+    // not use them: they are here because hosts automate everything in this struct.
+    float shape[kShapeKnobs];
     // The writer has seen the host's automation up to this number (FxRack::automate).
     std::uint32_t auto_seq = 0;
     FxSettings();
@@ -189,7 +193,8 @@ enum {
     kAutoFb = 7,          // .. + 5: the feedback loop's knobs
     kAutoPedal = 12,      // per pedal: on, mix, then its kFxParams knobs
     kAutoPerPedal = 2 + kFxParams,
-    kAutoCount = kAutoPedal + kFxSlots * kAutoPerPedal
+    kAutoShape = kAutoPedal + kFxSlots * kAutoPerPedal,
+    kAutoCount = kAutoShape + kShapeKnobs
 };
 float fx_auto_get(const FxSettings& s, int id);
 void fx_auto_set(FxSettings& s, int id, float v);
