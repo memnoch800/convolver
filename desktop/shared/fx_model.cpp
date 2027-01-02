@@ -181,7 +181,9 @@ bool FxSceneGlide::start(const FxState& f, int k) {
 bool FxSceneGlide::tick(FxState& f, float dt_s) {
     if (to_ < 0) return false;
     kc::FxSettings& s = f.s;
-    if (!s.scene[to_].used || from_.n != s.n) {  // the board changed meanwhile
+    bool same = from_.n == s.n;
+    for (int i = 0; same && i < s.n && i < kc::kFxSlots; ++i) same = from_.slot[i].type == s.slot[i].type;
+    if (!s.scene[to_].used || !same) {  // the board changed meanwhile
         to_ = -1;
         return false;
     }

@@ -199,6 +199,17 @@ if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP)
   endif()
 endif()
 
+# Loads the built plugin as Windows hosts do (run_win_load_test.sh does the same when cross-building).
+if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND KC_BUILD_TESTS AND WIN32 AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(win_load_test tests/win_load_test.cpp ${SDK}/public.sdk/source/common/memorystream.cpp)
+  target_link_libraries(win_load_test PRIVATE vst3sdk ole32)
+  if(MINGW)
+    target_link_options(win_load_test PRIVATE -municode)
+  endif()
+  add_test(NAME win_load COMMAND win_load_test
+    "${CMAKE_BINARY_DIR}/bundle/K-space Convolver.vst3/Contents/x86_64-win/K-space Convolver.vst3")
+endif()
+
 # The plugin itself, driven like a host would (no window). On Linux, where
 # there is no plugin to ship, tests/stubs stands in for the GL headers.
 if(KC_BUILD_VST3 AND KC_BUILD_DESKTOP AND KC_BUILD_TESTS AND NOT WIN32 AND NOT APPLE)

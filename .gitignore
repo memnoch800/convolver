@@ -4,3 +4,4 @@ data/
 *.pgm
 test_image.bmp
 dist/
+__pycache__/

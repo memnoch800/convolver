@@ -122,10 +122,10 @@ private:
     void control_loop();
     void push_midi(ProcessData& data);
     void apply_param(ParamID id, double normalized);
-    // Audio thread: the board's knobs for samples from..to-1. right: that side
-    // runs now (otherwise another thread may be preparing it).
-    void automate(ProcessData& data, int from, int to, bool right);
-    kc::IrTarget* right_target() { return right_.on() ? &right_.conv : nullptr; }
+    // Audio thread: the board's knobs for samples from..to-1 (the right side takes
+    // them over in follow()).
+    void automate(ProcessData& data, int from, int to);
+    kc::IrTarget* right_target() { return right_.on() && !mono_out_.load() ? &right_.conv : nullptr; }
     // The rack's writer side: settings and frames from the painter.
     void feed_rack(bool ui_thread);
     // Response path inside the rack (Response stage): convolver plus the

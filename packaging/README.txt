@@ -1,4 +1,4 @@
-K-space Convolver 0.14.0
+K-space Convolver 0.15.0
 ========================
 
 Paint on MRI k-space and hear it as a convolution reverb, live.
@@ -24,9 +24,33 @@ VST3 plugin
    C:\Program Files\Common Files\VST3\
 2. Rescan plug-ins in your DAW (Reaper: Options > Preferences > Plug-ins >
    VST > Re-scan) and add "K-space Convolver" to a track.
-Wet, Dry, Output and Bypass are automatable; the canvas and settings are
+Wet, Dry, Output, Bypass and every knob of the pedalboard are automatable; the canvas and settings are
 saved with the project. Latency: none, unless the effects rack holds Spectral stages (then one
 FFT frame per stage, reported to the host).
+
+New in 0.15: stereo, scenes, automation, talkbox
+------------------------------------------------
+- Stereo: left and right get their own reverb and pedals. Width spreads a
+  mono guitar. Costs about twice the CPU. On in new instances; your old
+  projects stay as they were until you switch it on (Effects window).
+- Limiter: holds the output at 0 dB, so runaway feedback cannot hurt. On
+  in new instances.
+- Automation: macros, scenes, width, the feedback loop and every pedal's
+  on / off, mix and knobs are normal parameters in your DAW. They are named
+  by place ("Pedal 2 knob 3"); the value shows what the knob is.
+- Scenes: store up to four settings of the board, then glide between them
+  with a click, one automatable knob, or a MIDI footswitch.
+- Steps: draw a pattern that moves any knob in time with the song. LFOs
+  can restart on every note, and each cable has a Smooth setting.
+- Talkbox pedal: makes a guitar speak. Move Position with an envelope, an
+  LFO or the Steps, or put a mic on the sidechain and turn up Cross.
+- New ready-made boards: Ducking reverb, Talkbox, Talking steps, Talk
+  through a mic.
+- Fixed: in a fast offline bounce the pedals and LFOs could come in
+  seconds late, and differently each time. Now they are there from the
+  first sample, and a bounce repeats exactly.
+- Damaged projects and broken sound from other plugins no longer crash it
+  or leave it silent.
 
 New in 0.14: LFO offset, exact cable ranges
 -------------------------------------------

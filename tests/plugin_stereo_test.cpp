@@ -1,5 +1,6 @@
 // The plugin driven like a host would: stereo, width, the limiter, automation
 // of the pedalboard, scenes, and what a saved project brings back.
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -26,6 +27,9 @@ struct Plug {
         for (int i = 0; i < 300 && p->painter().worker().last_ir().empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if (state) { state->seek(0, IBStream::kIBSeekSet, nullptr); CHECK(p->setState(state) == kResultOk, "setState"); }
         h.c = p;
+        p->set_editor_open(true);  // this thread is the window; else the plugin's own thread does its work
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        std::lock_guard<std::recursive_mutex> l(p->ui_mutex());  // it has finished its last round
     }
     ~Plug() { p->setComponentHandler(nullptr); p->setActive(false); p->terminate(); p->release(); }
     kcui::FxState& fx() { return p->painter().model().fx; }
@@ -245,10 +249,79 @@ int main() {
         a.play(L, L, ol, orr, &c);
         CHECK(std::fabs(a.fx().s.slot[0].mix - 0.5f * s.scene[0].slot[0].mix) < 0.02f && std::fabs(a.fx().s.scene_pos - 0.5f) < 1e-5, "scene knob: mix %g at %g", a.fx().s.slot[0].mix, a.fx().s.scene_pos);
         CHECK(a.h.reread <= r1 + 1, "the host reads again %d times", a.h.reread - r1);
+        // A scene after a knob wins over that knob, on both sides and in the window.
+        Changes c1, c2;
+        c1.q.push_back(Queue(knob(0, 1), 0.9));
+        c2.q.push_back(Queue(kcvst::kRackBase + kc::kAutoScene, 1.0));
+        a.play(V(L.begin(), L.begin() + 256), V(L.begin(), L.begin() + 256), ol, orr, &c1, 256, false);
+        a.play(V(L.begin(), L.begin() + 256), V(L.begin(), L.begin() + 256), ol, orr, &c2, 256, false);
+        a.tick(1);
+        CHECK(a.fx().s.slot[0].mix == 0, "the scene came last, but the mix is %g", a.fx().s.slot[0].mix);
+        // The host's lane and a hand on the same knob: the hand wins for a moment, then the lane.
+        a.h.edits.clear();
+        a.fx().s.macro[3] = 0.8f;
+        a.tick(1);
+        for (int k = 0; k < 50; ++k) {
+            Changes c3;
+            c3.q.push_back(Queue(kcvst::kRackBase + 3, 0.2));
+            a.play(V(L.begin(), L.begin() + 256), V(L.begin(), L.begin() + 256), ol, orr, &c3, 256, false);
+            a.tick(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            if (k == 2) CHECK(a.fx().s.macro[3] == 0.8f, "the hand loses at once");
+        }
+        CHECK(std::fabs(a.fx().s.macro[3] - 0.2f) < 1e-6 && a.h.edits.size() == 1, "a fight over a knob: %g, %d edits", a.fx().s.macro[3], (int)a.h.edits.size());
         CHECK(a.p->painter().go_scene(0), "scene button");
         for (int k = 0; k < 80; ++k) { a.tick(1); std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
         CHECK(a.fx().s.slot[0].mix == a.fx().s.scene[0].slot[0].mix && a.fx().s.scene_pos == 0, "scene button ends at mix %g, knob %g", a.fx().s.slot[0].mix, a.fx().s.scene_pos);
         CHECK(!a.p->painter().go_scene(3), "an empty scene");
+    }
+    { // A project with latency reports it without any window.
+        MemoryStream* ms = new MemoryStream();
+        {
+            Plug a;
+            const int sp = kcui::fx_add_stage(a.fx().s, kc::kFxSpectral);
+            kcui::fx_set(a.fx().s.slot[sp], 0, 2.0f);
+            a.p->getState(ms);
+        }
+        Plug b(ms);
+        b.on();
+        CHECK(b.p->getLatencySamples() == 1024, "latency %d", (int)b.p->getLatencySamples());
+        ms->release();
+    }
+    { // Everything at once, for the thread sanitizer: audio with automation on one
+      // thread, the window, the stereo switch, boards and projects on this one.
+        Plug a;
+        a.p->setComponentHandler(&a.h);
+        a.on();
+        MemoryStream* ms = new MemoryStream();
+        a.p->getState(ms);
+        std::atomic<bool> stop{false}, broken{false};
+        std::thread audio([&] {
+            V x = noise(256, 9), o1, o2;
+            for (int k = 0; !stop; ++k) {
+                Changes c;
+                c.q.push_back(Queue((ParamID)(kcvst::kRackBase + k % kc::kAutoCount), 0.01 * (k % 100)));
+                a.play(x, x, o1, o2, &c, 256, false);
+                for (float v : o1) if (!std::isfinite(v)) broken = true;
+                std::this_thread::sleep_for(std::chrono::microseconds(300));
+            }
+        });
+        for (int k = 0; k < 120; ++k) {
+            {
+                std::lock_guard<std::recursive_mutex> l(a.p->ui_mutex());
+                if (k % 9 == 0) a.fx().stereo = !a.fx().stereo;
+                if (k % 25 == 0) kcui::fx_rack_preset(20 + k / 25, a.fx());
+                a.fx().s.macro[k % 4] = 0.01f * (float)(k % 90);
+                a.tick(1);
+            }
+            a.p->setParamNormalized(kcvst::kRackBase + 9, 0.005 * k);
+            if (k % 40 == 20) { ms->seek(0, IBStream::kIBSeekSet, nullptr); a.p->setState(ms); }
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        }
+        stop = true;
+        audio.join();
+        CHECK(!broken, "output with everything at once");
+        ms->release();
     }
     printf(bad ? "PLUGIN STEREO TEST FAILED\n" : "PLUGIN STEREO TEST PASSED\n");
     return bad ? 1 : 0;

@@ -76,15 +76,6 @@ tresult PLUGIN_API KspacePlugin::initialize(FUnknown* context) {
     parameters.addParameter(new RangeParameter(STR16("Output"), kOut, STR16(""), 0.0, 2.0, 0.7));
     parameters.addParameter(STR16("Bypass"), nullptr, 1, 0,
                             ParameterInfo::kCanAutomate | ParameterInfo::kIsBypass, kBypass);
-    for (int i = 0; i < kMidiEnd - kMidiBase; ++i) {
-        char name[32];
-        if (i < 128) std::snprintf(name, sizeof name, "MIDI CC %d", i);
-        else std::snprintf(name, sizeof name, i == 128 ? "MIDI aftertouch" : "MIDI pitch bend");
-        String128 n16;
-        Steinberg::UString(n16, 128).fromAscii(name);
-        parameters.addParameter(n16, nullptr, 0, i == 129 ? 0.5 : 0.0,
-                                ParameterInfo::kCanAutomate | ParameterInfo::kIsHidden, (ParamID)(kMidiBase + i));
-    }
 
     painter_ = std::make_unique<kcui::Painter>([this](const float* h, int n) { return sink(h, n); });
     kcui::fx_new_instance(painter_->model().fx);
@@ -96,6 +87,16 @@ tresult PLUGIN_API KspacePlugin::initialize(FUnknown* context) {
         known_[i] = kc::fx_auto_get(painter_->model().fx.s, i);
         parameters.addParameter(n16, nullptr, rack_switch(i) ? 1 : 0, known_[i], ParameterInfo::kCanAutomate,
                                 (ParamID)(kRackBase + i));
+    }
+    // Last: nobody looks for these in the host's list.
+    for (int i = 0; i < kMidiEnd - kMidiBase; ++i) {
+        char name[32];
+        if (i < 128) std::snprintf(name, sizeof name, "MIDI CC %d", i);
+        else std::snprintf(name, sizeof name, i == 128 ? "MIDI aftertouch" : "MIDI pitch bend");
+        String128 n16;
+        Steinberg::UString(n16, 128).fromAscii(name);
+        parameters.addParameter(n16, nullptr, 0, i == 129 ? 0.5 : 0.0,
+                                ParameterInfo::kCanAutomate | ParameterInfo::kIsHidden, (ParamID)(kMidiBase + i));
     }
     runner_ = std::make_unique<kcui::LiveRunner>([this](kcui::LiveRunner& r) { live_tick(r); },
                                                  [this] { painter_->worker().resend(); });
@@ -242,18 +243,21 @@ void KspacePlugin::rack_from_host() {
     // A knob the user holds in the window ignores the host's echo of it.
     auto held_by_user = [&](int id) { return now - touched_[id] < std::chrono::milliseconds(250); };
     auto set = [&](int id, float v) {
+        if (held_by_user(id)) return;  // known_ stays too, or rack_to_host() would answer the echo
         known_[id] = v;
-        if (!held_by_user(id)) kc::fx_auto_set(s, id, v);
+        kc::fx_auto_set(s, id, v);
     };
     const std::uint32_t last = auto_last_.load(std::memory_order_acquire);
-    auto take = [&](int id) {
+    // In the order they came: the scene knob moves the others.
+    int ids[kc::kAutoCount], n = 0;
+    for (int id = 0; id < kc::kAutoCount; ++id) {
         const std::uint32_t k = auto_n_[id].load(std::memory_order_acquire);
-        if (k == auto_done_[id]) return;
+        if (k == auto_done_[id]) continue;
         auto_done_[id] = k;
-        set(id, auto_v_[id].load(std::memory_order_relaxed));
-    };
-    take(kc::kAutoScene);  // first: it moves the others
-    for (int id = 0; id < kc::kAutoCount; ++id) take(id);
+        ids[n++] = id;
+    }
+    std::sort(ids, ids + n, [this](int a, int b) { return (std::int32_t)(auto_done_[a] - auto_done_[b]) < 0; });
+    for (int k = 0; k < n; ++k) set(ids[k], auto_v_[ids[k]].load(std::memory_order_relaxed));
     auto_seq_ = last;
     // Values set while no audio runs: nothing else would ever deliver them.
     const std::uint32_t b = blocks_.load(std::memory_order_relaxed);
@@ -307,7 +311,8 @@ void KspacePlugin::forget_rack_values() {
     const kc::FxSettings& s = painter_->model().fx.s;
     auto_seq_ = auto_last_.load(std::memory_order_acquire);
     for (int id = 0; id < kc::kAutoCount; ++id) {
-        auto_done_[id] = auto_n_[id].load(std::memory_order_acquire);
+        const std::uint32_t k = auto_n_[id].load(std::memory_order_acquire);
+        if ((std::int32_t)(k - auto_seq_) <= 0) auto_done_[id] = k;  // what came since is news
         rack_held_[id] = -1.0f;
         known_[id] = kc::fx_auto_get(s, id);
         EditControllerEx1::setParamNormalized((ParamID)(kRackBase + id), known_[id]);
@@ -316,7 +321,7 @@ void KspacePlugin::forget_rack_values() {
 
 // Linear between the host's points, as VST 3 defines them; one value per chunk,
 // the knobs glide in between.
-void KspacePlugin::automate(ProcessData& data, int from, int to, bool right) {
+void KspacePlugin::automate(ProcessData& data, int from, int to) {
     IParameterChanges* pc = data.inputParameterChanges;
     if (!pc) return;
     const int32 n = pc->getParameterCount();
@@ -345,7 +350,6 @@ void KspacePlugin::automate(ProcessData& data, int from, int to, bool right) {
             const float f = (float)std::clamp(v, 0.0, 1.0);
             const std::uint32_t seq = ++auto_count_;
             rack_.automate(id, f, seq);
-            if (right) right_.rack.automate(id, f, seq);
             auto_v_[id].store(f, std::memory_order_relaxed);
             auto_n_[id].store(seq, std::memory_order_release);
             auto_last_.store(seq, std::memory_order_release);
@@ -412,7 +416,10 @@ void KspacePlugin::push_midi(ProcessData& data) {
             Event e;
             if (data.inputEvents->getEvent(i, e) != kResultOk) continue;
             kcui::MidiMsg m;
-            if (e.type == Event::kNoteOnEvent) {
+            if (e.type == Event::kNoteOnEvent && std::lround(e.noteOn.velocity * 127.0f) < 1) {
+                m.status = (std::uint8_t)(0x80 | (e.noteOn.channel & 15));  // as in MIDI: a note off
+                m.d1 = (std::uint8_t)(e.noteOn.pitch & 127);
+            } else if (e.type == Event::kNoteOnEvent) {
                 rack_.note_on();
                 m.status = (std::uint8_t)(0x90 | (e.noteOn.channel & 15));
                 m.d1 = (std::uint8_t)(e.noteOn.pitch & 127);
@@ -596,11 +603,13 @@ tresult PLUGIN_API KspacePlugin::setActive(TBool state) {
                 const kcui::CanvasModel& m = painter_->model();
                 const float bpm = kcui::effective_bpm(m.prm, painter_->worker().host_bpm());
                 run_inst_ = false;
+                mono_out_ = false;  // the buses may have changed; process() knows
                 right_.fill(rack_, [&] { return feeder_.feed(m.fx, bpm, rack_, rc.fs, rack_max_frame_, auto_seq_); });
                 sw_.reset_state();
                 want_limit_ = m.fx.limiter;
                 lim_keep_ = m.fx.limiter ? 0.0f : 1.0f;
                 manage_stereo();
+                reported_lat_ = rack_.latency();  // hosts ask after activating
             }
             active_ = true;
         } else {
@@ -658,7 +667,7 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
     push_midi(data);
     blocks_.fetch_add(1, std::memory_order_relaxed);
     if (data.numSamples <= 0 || data.numInputs < 1 || data.numOutputs < 1 || !active_) {
-        if (active_) automate(data, 0, 1 << 30, false);  // values without sound (the host flushes them)
+        if (active_) automate(data, 0, 1 << 30);  // values without sound (the host flushes them)
         return kResultOk;
     }
 
@@ -735,7 +744,7 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
     // spectral stages may), mix with the dry sound delayed to match.
     for (int32 f0 = 0; f0 < data.numSamples; f0 += kChunk) {
         const int n = std::min<int>(kChunk, data.numSamples - f0);
-        automate(data, f0, f0 + n, two);
+        automate(data, f0, f0 + n);
         for (int j = 0; j < n; ++j) {
             const int32 f = f0 + j;
             float l = nin > 0 && !(isil & 1) ? in[0][f] : 0.0f;
@@ -818,9 +827,8 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
         self_w_ = (self_w_ + n) & smask;
         rd_w_ = (rd_w_ + n) & dmask;
     }
-    if (polling) live_lock_.store(false, std::memory_order_release);
     if (!inst && mode_g_ <= 0.0f) inst_running_ = false;
-    if (inst) {
+    if (inst && polling) {  // live_ is ours
         runner_->report(instant_.last_result(), live_.last_rms(), (int)instant_.loads());
         if (live_.last_len() > 0) ir_len_ = live_.last_len();
         // Now and then, a copy of the response for the UI.
@@ -833,6 +841,7 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
             disp_clock_ = 0;
         }
     }
+    if (polling) live_lock_.store(false, std::memory_order_release);
     // Tell the host which output channels are exactly silent (input silent
     // and the reverb tail over; the convolver costs almost nothing then).
     ob.silenceFlags = (nout > 0 && !nz_l ? 1u : 0u) | (nout > 1 && !nz_r ? 2u : 0u);

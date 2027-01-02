@@ -19,36 +19,43 @@ public:
     FxRack rack;
 
     bool init_rack(Arena& a, const FxRack::Config& c) {
-        ready_ = busy_ = false;
+        ready_ = false;
+        busy_ = false;
+        live_ = false;
         g_ = 0.0f;
         return rack.init(a, c, [](void* ctx, const float* in, float* out, int n, int) {
             static_cast<StereoRight*>(ctx)->conv.process(in, out, n);
         }, this);
     }
 
-    // ---- writer side
-    bool on() const { return ready_.load(std::memory_order_acquire); }
+    // ---- writer side. ready_ and busy_ are a handshake: each side writes its
+    // own flag, then reads the other's, which only works in one common order
+    // (sequentially consistent, the default).
+    bool on() const { return ready_.load(); }
     // Asks the audio thread to stop using this side; it fades out first.
-    void stop() { ready_.store(false, std::memory_order_release); }
+    void stop() { ready_.store(false); }
     // True when the audio thread is not using this side: conv and rack may be
     // changed and run from the writer side. Then start() hands them over.
-    bool idle() const { return !on() && !busy_.load(std::memory_order_acquire); }
+    bool idle() const { return !on() && !busy_.load(); }
     // at_once: without fading in (no audio runs now).
     void start(bool at_once = false) {
         g_ = in_ = at_once ? 1.0f : 0.0f;
         warm_ = at_once ? 0.0f : 20.0f;
-        ready_.store(true, std::memory_order_release);
+        ready_.store(true);
     }
 
     // ---- audio side
     // Once per block: whether this side runs now. want: false = fade out
     // and stop for now (e.g. a mono output) although it is on.
     bool begin(bool want) {
-        busy_.store(true, std::memory_order_release);
-        to_ = want && ready_.load(std::memory_order_acquire) ? 1.0f : 0.0f;
-        const bool run = to_ > 0.0f || g_ > 0.0f;
-        if (!run) busy_.store(false, std::memory_order_release);
-        return run;
+        busy_.store(true);
+        const bool go = want && ready_.load();
+        if (go || live_) {  // else the writer may be at work: touch nothing
+            to_ = go ? 1.0f : 0.0f;
+            live_ = go || g_ > 0.0f;
+        }
+        if (!live_) busy_.store(false);
+        return live_;
     }
     // Per sample: the share of stereo, 0 = both sides play the mono sound.
     float step(float d) {
@@ -98,6 +105,7 @@ public:
 
 private:
     std::atomic<bool> ready_{false}, busy_{false};
+    bool live_ = false;  // audio side: ran in the last block
     float g_ = 0.0f, to_ = 0.0f, in_ = 0.0f, warm_ = 0.0f;  // warm_: in lengths of the fade
 };
 

@@ -73,7 +73,7 @@ public:
     kc::FxRack& rack() { return rack_; }
     // Stereo: the right side. A new response goes to both (both_sides).
     kc::StereoRight<kc::ZlConvolver>& right() { return right_; }
-    kc::PairTarget both_sides() { return kc::PairTarget(sw_, right_.on() ? &right_.conv : nullptr); }
+    kc::PairTarget both_sides() { return kc::PairTarget(sw_, right_.on() && can_stereo() ? &right_.conv : nullptr); }
     bool can_stereo() const { return play_channels_ > 1; }
     std::atomic<bool> limiter{true};
     // The built-in guitar chord and drum hit, added to the input.

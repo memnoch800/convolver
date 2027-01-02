@@ -137,6 +137,22 @@ musical names now:
 | Amp model | Harmonic |
 | Grit | Kernel |
 | Echo | new: a delay with repeats, by time or note length |
+| Talkbox | the same: mouth-shaped resonances, or the sidechain's voice |
+
+Since 0.15, above the board:
+
+* **Scenes 1-4** remember all knobs, lamps and cables. Click an empty one to
+  store, a stored one to glide there (the time is beside it), right-click to
+  store again. *blend* goes through them by hand, from your DAW (*Scene*) or
+  from MIDI.
+* **Stereo** gives left and right their own reverb and pedals, *width* spreads
+  them; about twice the CPU. **Limiter** holds the output at 0 dB. Both are on
+  in new instances and off in projects from before 0.15.
+* **Steps** (beside the LFOs) is a pattern in time with the song. LFOs can
+  *Restart on notes*, and every cable has a *Smooth* time.
+
+To let a voice speak through a guitar: board *Talk through a mic*, with the mic
+on the sidechain.
 
 *Basics only* hides the less common pedals and the detailed pages (modulation list,
 Morph sounds = frames, Copy a pedal = capture, Grit shape = kernel,
@@ -409,8 +425,14 @@ the artefacts and the swept-sine capture.**
 4. Ctrl+Z / Ctrl+Y work even when the host keeps the keyboard (the plugin
    handles VST3 `onKeyDown`); the Undo/Redo buttons always do.
 
-Notes: stereo or mono in and out (the convolution runs on the mono sum; dry
-keeps its stereo image). A second input bus, *Sidechain*, feeds live mode
+Automation: besides those four, the host sees 108 parameters of the
+pedalboard: *Macro 1-4*, *Scene*, *Stereo width*, *Feedback ...*, and for each
+of the eight places on the board *on*, *mix* and *knob 1-10*. They belong to
+the place, not the pedal: after moving a pedal, its automation stays where it
+was. The value the host shows names the knob.
+
+Notes: stereo or mono in and out (with *Stereo* off, and in instant live mode,
+the effects run on the mono sum; dry keeps its stereo image). A second input bus, *Sidechain*, feeds live mode
 (in Reaper: send the second track to channels 3/4 of this track and connect
 the plug-in's input pins 3/4). The plug-in has no latency (reported as 0):
 playing through it live adds only the host's own buffers. Since 0.11 the
@@ -434,8 +456,14 @@ with MSVC (below) avoids most of them.
 Native (Linux/macOS, needs X11 or Cocoa dev headers for the app):
 
     cmake -B build -G Ninja && cmake --build build
-    ./build/test_core && ./build/test_model && ./build/test_presets tests/data && ./build/test_preset_window && ./build/test_echo && ./build/test_clicks && ./build/test_front_model && ./build/test_front_page && ./build/test_rack_board
-    sh tests/run_plugin_host_test.sh
+    ctest --test-dir build -j4 --output-on-failure     # everything, about a minute
+
+Without X11 headers, add `-DKC_BUILD_APP=OFF -DCMAKE_CXX_FLAGS=-I$PWD/tests/stubs`.
+Every pull request runs these tests on Linux (also with the address, undefined
+and thread sanitizers) and on Windows (`.github/workflows/tests.yml`). Before a
+release, also play the built plugin in REAPER, which needs a copy of it:
+
+    REAPER_DIR=/path/to/reaper sh tests/reaper/run.sh
 
 Core and model only (no GUI libraries needed):
 
@@ -447,7 +475,7 @@ Windows `.exe` and `.vst3` from Linux/macOS with zig as the cross-compiler:
     cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/windows-zig.cmake
     cmake --build build-win
     sh tests/run_win_load_test.sh          # optional: builds a .vst3 load test (runs it under Wine if present)
-    sh packaging/make_zip.sh build-win     # dist/KspaceConvolver-0.5.0.zip and release/KspaceConvolver/
+    sh packaging/make_zip.sh build-win     # dist/KspaceConvolver-<version>.zip and release/KspaceConvolver/
 
 On Windows with Visual Studio, plain
 `cmake -B build && cmake --build build --config Release` works (MinGW too).
@@ -698,14 +726,14 @@ and a stand-in MIDI driver (`tests/midi_sim/winmm.c`), and the plug-in in
 DawDreamer, a JUCE host: keys, chords, sustain, unplugging, an input held by
 another program, and the plug-in window.
 
-Not tested here (Linux container, no Windows, no DAW, no sound card, no
-MIDI hardware): the GUI and audio inside a DAW (including how a host
-treats the new zero latency), the app's audio path with a real device, the plugin's sidechain
-routing and MIDI routing in a real host, any real MIDI instrument (the
+Since 0.15 `tests/reaper/run.sh` renders with the Windows plug-in in REAPER
+(tried under Wine): sound, stereo, automation of a pedal, saving and reopening,
+and the limiter.
+
+Not tested (no sound card, no MIDI hardware): playing live through a device, on
+Windows or macOS, the plug-in's sidechain and MIDI routing in a real host, any real MIDI instrument (the
 KeyStep 37's knob CCs are an assumption; learn fixes them), the app's
-Windows MIDI input, the clipboard inside a DAW window,
-the Windows binaries running (they are cross-built and inspected only), and
-live audio through a device. The plugin's processing, state and sidechain
+Windows MIDI input, and the clipboard inside a DAW window. The plugin's processing, state and sidechain
 path are tested by driving the processor directly (`plugin_host_test`).
 
 ## Licences

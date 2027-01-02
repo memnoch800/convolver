@@ -974,6 +974,7 @@ bool FxRack::init(Arena& a, const Config& c, MainFn main, void* ctx) {
     trivial_ = true;
     for (auto& p : pend_) p.on = false;
     any_pend_ = false;
+    auto_last_ = 0;
     wide_ = 0.0f;
     reset_state();
     return true;
@@ -1018,6 +1019,7 @@ void FxRack::reset_state() {
 void FxRack::automate(int id, float v, std::uint32_t seq) {
     if (id < 0 || id >= kAutoCount || !(v >= 0.0f && v <= 1.0f)) return;
     pend_[id] = {true, v, seq};
+    auto_last_ = seq;
     any_pend_ = true;
     if (!s_) return;
     if (id == kAutoFbOn && v >= 0.5f && !s_->feedback.on && fb_amt_ == 0.0f && fb_)
@@ -1027,7 +1029,26 @@ void FxRack::automate(int id, float v, std::uint32_t seq) {
     find_trivial();
 }
 
+int FxRack::pending_in_order(int* ids) const {
+    int n = 0;
+    if (!any_pend_) return 0;
+    for (int id = 0; id < kAutoCount; ++id)
+        if (pend_[id].on) ids[n++] = id;
+    std::sort(ids, ids + n, [this](int a, int b) { return (std::int32_t)(pend_[a].seq - pend_[b].seq) < 0; });
+    return n;
+}
+
 void FxRack::follow(const FxRack& o) {
+    if (o.auto_last_ != auto_last_) {
+        int ids[kAutoCount];
+        const int n = o.pending_in_order(ids);
+        for (int k = 0; k < n; ++k) {
+            const Pending& p = o.pend_[ids[k]];
+            if ((std::int32_t)(p.seq - auto_last_) > 0 && !(s_ && (std::int32_t)(p.seq - s_->auto_seq) <= 0))
+                automate(ids[k], p.v, p.seq);
+        }
+        auto_last_ = o.auto_last_;
+    }
     for (int k = 0; k < kFxLfos; ++k) {
         lfo_ph_[k] = o.lfo_ph_[k];
         lfo_hold_[k] = o.lfo_hold_[k];
@@ -1064,20 +1085,19 @@ void FxRack::find_trivial() {
 }
 
 void FxRack::apply(FxSettings& s) {
-    // Automated values that these settings are too old to hold stay in force:
-    // the scene knob first, since it moves the others.
+    // Automated values that these settings are too old to hold stay in force, in
+    // the order they came (the scene knob moves the others).
     if (any_pend_) {
+        int ids[kAutoCount];
+        const int n = pending_in_order(ids);
         any_pend_ = false;
-        auto keep = [&](int id) {
-            Pending& p = pend_[id];
-            if (p.on && (std::int32_t)(p.seq - s.auto_seq) <= 0) p.on = false;
-            if (!p.on) return;
-            fx_auto_set(s, id, p.v);
+        for (int k = 0; k < n; ++k) {
+            Pending& p = pend_[ids[k]];
+            p.on = (std::int32_t)(p.seq - s.auto_seq) > 0;
+            if (!p.on) continue;
+            fx_auto_set(s, ids[k], p.v);
             any_pend_ = true;
-        };
-        keep(kAutoScene);
-        for (int id = 0; id < kAutoCount; ++id)
-            if (id != kAutoScene) keep(id);
+        }
     }
     const bool first = !s_;
     if (first) {

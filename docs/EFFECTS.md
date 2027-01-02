@@ -331,6 +331,26 @@ response that the input is convolved with. It is a feedback loop through the
 the sound. Expect it to develop and collapse in unpredictable ways. Lower the
 live level and use the crossfade to tame it.
 
+### 3.10 Talkbox: a mouth, or a voice
+
+Drive (tanh, levelled so that the loudness stays) makes harmonics, then one of
+two things shapes them. Everything runs without latency.
+
+**Resonances** (Cross = 0). Four parallel band-pass filters (TPT state-variable,
+peak gain 1) sit where the resonances of a mouth sit. Position runs through
+five shapes, ah, eh, ee, oh, oo, with frequencies interpolated on a log scale
+and levels in dB. Neighbouring filters have opposite signs, so that they do not
+cancel between their peaks. Resonance sets their width, 250 down to 35 Hz, and
+Shift moves all of them: a smaller or a larger mouth.
+
+**The sidechain** (Cross = 1) is a channel vocoder: 16 bands from 120 Hz to
+7 kHz, each two band-passes deep. The level of each band in the sidechain
+(3 ms attack, 25 ms release) sets the level of the same band in the driven
+sound. Spectral's Cross does the same with finer detail, but one frame late.
+
+Nothing here is a special control: Position, Resonance, Shift and Cross mean
+what they mean on Morph, Filter and Spectral.
+
 ---
 
 ## 4. Modulation
@@ -353,9 +373,48 @@ live level and use the crossfade to tame it.
   Ctrl+click to type. To below From inverts the movement. Both move along when
   the knob or the LFO's Offset is turned.
 
+* **Steps**: up to 16 levels (−1..1), one after the other, each a number of
+  beats long. While the song plays the position comes from the host's song
+  position, so a loop or a jump stays in time. Glide slides to the next level
+  during the last part of a step.
+* **Restart on notes** (per LFO): a MIDI note, or an attack in the input, starts
+  the wave again. An attack is a peak level more than twice its recent average
+  (80 ms), at most every 60 ms.
+* **Smooth** (per cable): a one-pole low-pass on what the cable carries.
+
 Modulation is applied to the normalized value (so a log-scaled cutoff sweeps
 musically) and updated every 32 samples. When stages are moved, routing slots
 follow their stage.
+
+---
+
+## 4b. Stereo, scenes, automation, limiter
+
+**Stereo** runs a second convolver and a second rack (`core/stereo_rack.h`).
+The right rack copies LFO phases, envelopes and the step position from the left
+one before every block, and both listen to the same mono envelope input, so the
+image never wanders. **Width** adds a short diffuse echo `d` of the reverb (a
+7 ms delay and three all-passes) with opposite signs on the two sides:
+
+    y_left = (x − w d) / √(1 + w²),     y_right = (x + w d) / √(1 + w²)
+
+In the sum of both sides `d` cancels, so a mono speaker plays the plain sound.
+The Chorus pedal also turns its sweep by up to a quarter round on the right.
+Switching on: the right side is filled in the background, plays 0.4 s unheard,
+and then fades in. Instant live mode and mono outputs run in mono.
+
+**Scenes** (`core/fx_scenes.h`) hold all knobs, lamps and cables, but not curves,
+maps, frames or the order of the pedals. Between two scenes knobs move in their
+normalized values, and a pedal that is off in one of them fades by its mix.
+
+**Automation.** `fx_auto_get / fx_auto_set` number 108 knobs. The audio thread
+applies the host's points at once (`FxRack::automate`, one value per 256
+samples, gliding in between), which also holds in an offline render. Each value
+carries a number; the window's settings carry the number they have seen, so an
+older copy from the window can never undo newer automation.
+
+**The limiter** is a shared gain that drops at once at a peak and recovers with
+a 50 ms time constant. Below full scale it does not touch the sound.
 
 ---
 

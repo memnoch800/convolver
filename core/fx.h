@@ -392,8 +392,8 @@ public:
     // Which side of a stereo pair this rack is: 0 none (width does nothing), -1
     // left, 1 right; in between while stereo fades in or out.
     void set_side(float side) { side_ = side; }
-    // Audio thread: take over LFO phases, envelopes and the step sequencer from
-    // the other side, so that both always move together.
+    // Audio thread: take over LFO phases, envelopes, the step sequencer and new
+    // automation from the other side, so that both always move together.
     void follow(const FxRack& o);
     // Audio thread: the host's value for one automated knob (kAuto...), from now
     // on. It holds until settings arrive whose auto_seq is seq or later.
@@ -515,6 +515,8 @@ private:
     };
     Pending pend_[kAutoCount];
     bool any_pend_ = false;
+    std::uint32_t auto_last_ = 0;  // number of the newest one seen
+    int pending_in_order(int* ids) const;  // oldest first
     float last_out_[kFxSub] = {};
 };
 

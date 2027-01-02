@@ -326,6 +326,7 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
                 sx = side_self   ? self_[(std::size_t)((self_w_ + j - kChunk) & smask)]
                      : side_file ? (f < dec_buf_.size() ? file[f] : 0.0f)
                                  : in[(std::size_t)f * cap_channels_ + cfg_.side_channel];
+                if (!std::isfinite(sx)) sx = 0.0f;
                 spk = std::fmax(spk, std::fabs(sx));
                 live_.push1(sx);
             }
@@ -376,7 +377,7 @@ void Engine::process(float* out, const float* in, ma_uint32 frames) {
             float y = lev_.mix(xbuf_[j], dry_x, ybuf_[j]), yr = lev_.mix(xbuf_[j], dry_x, yr_[j]);
             lim_keep_ += la * (keep_to - lim_keep_);
             if (std::fabs(keep_to - lim_keep_) < 1e-4f) lim_keep_ = keep_to;
-            lim_.process(y, yr, lim_keep_, lim_a);
+            lim_.process(y, yr, std::fmax(lim_keep_, lev_.byp), lim_a);
             if (meas) {
                 measure_frame(xbuf_[j], y);
                 yr = y;
