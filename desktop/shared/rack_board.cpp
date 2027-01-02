@@ -1378,13 +1378,13 @@ void RackBoard::draw(FxState& f, std::string& message, float height) {
                                     0.0f, 1.0f);
             const float def_norm = (std::log(0.5f) - lo_log) / (hi_log - lo_log);
             char vbuf[32];
-            if (lfo.rate_hz >= 10.0f) std::snprintf(vbuf, sizeof vbuf, "%.1f Hz", lfo.rate_hz);
-            else std::snprintf(vbuf, sizeof vbuf, "%.2f Hz", lfo.rate_hz);
+            if (lfo.rate_hz >= 10.0f) std::snprintf(vbuf, sizeof vbuf, "%.1f", lfo.rate_hz);
+            else std::snprintf(vbuf, sizeof vbuf, "%.2f", lfo.rate_hz);
             std::snprintf(id_buf, sizeof id_buf, "##srcknob%d", src);
             ImVec2 kc_pt;
             bool khov = false;
             if (board_knob(id_buf, "Rate", vbuf, &norm, def_norm, 12.0f, scol, false,
-                           "Speed of this wave.", ImVec2(mbb.Min.x + 35.0f, mbb.Min.y + 24.0f),
+                           "Speed of this wave in Hz (rounds per second).", ImVec2(mbb.Min.x + 35.0f, mbb.Min.y + 24.0f),
                            34.0f, kc_pt, khov, child_clip)) {
                 lfo.rate_hz = std::exp(lo_log + norm * (hi_log - lo_log));
             }
