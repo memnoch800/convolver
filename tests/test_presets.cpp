@@ -230,7 +230,7 @@ static void pasted() {
             if (b == t) continue;
             ParsedPreset p;
             // The old format's zero runs: some changes unpack to the very same data, which is no damage.
-            CHECK(!parse_preset_text(b, p, e) || (v && equal_all(want, p.model, 0)), "changed character %zu noticed, KSC%d", at, v ? 1 : 2);
+            CHECK(!parse_preset_text(b, p, e) || (v && equal_all(parse(t).model, p.model, 0)), "changed character %zu noticed, KSC%d", at, v ? 1 : 2);
         }
     }
     std::string e;
