@@ -1,7 +1,6 @@
 // The talkbox by itself: where its resonances lie, level, clicks, the sidechain
 // voice, latency, wild input and speed.
 #include "../core/fx_talkbox.h"
-#define _USE_MATH_DEFINES
 #include <algorithm>
 #include <cmath>
 #include <cstdio>

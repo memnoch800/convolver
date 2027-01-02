@@ -35,6 +35,11 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+if(MSVC)
+  add_compile_definitions(NOMINMAX _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+  add_compile_options(/utf-8 /bigobj)
+endif()
+
 option(KC_BUILD_TESTS "Build the core tests" ON)
 option(KC_BUILD_DESKTOP "Build the painter libraries (ImGui + miniaudio) used by the app and plugins" ON)
 if(APPLE)
