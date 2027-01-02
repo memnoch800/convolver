@@ -49,6 +49,7 @@ static void rack_title(int id, char* t, size_t n) {
     else if (id == kc::kAutoWidth) std::snprintf(t, n, "Stereo width");
     else if (id == kc::kAutoFbOn) std::snprintf(t, n, "Feedback on");
     else if (id < kc::kAutoPedal) std::snprintf(t, n, "Feedback %s", fb[id - kc::kAutoFb]);
+    else if (id >= kc::kAutoShape) std::snprintf(t, n, "Shape %s", kcui::shape_knob(id - kc::kAutoShape).name);
     else {
         const int i = (id - kc::kAutoPedal) / kc::kAutoPerPedal + 1, k = (id - kc::kAutoPedal) % kc::kAutoPerPedal;
         if (k == 0) std::snprintf(t, n, "Pedal %d on", i);
@@ -57,7 +58,7 @@ static void rack_title(int id, char* t, size_t n) {
     }
 }
 static bool rack_switch(int id) {
-    return id == kc::kAutoFbOn || (id >= kc::kAutoPedal && (id - kc::kAutoPedal) % kc::kAutoPerPedal == 0);
+    return id == kc::kAutoFbOn || (id >= kc::kAutoPedal && id < kc::kAutoShape && (id - kc::kAutoPedal) % kc::kAutoPerPedal == 0);
 }
 KspacePlugin::~KspacePlugin() {}
 
@@ -361,6 +362,12 @@ tresult PLUGIN_API KspacePlugin::getParamStringByValue(ParamID id, ParamValue va
     if (id < kRackBase || id >= kRackEnd) return SingleComponentEffect::getParamStringByValue(id, value, string);
     const int a = (int)(id - kRackBase);
     char t[64];
+    if (a >= kc::kAutoShape) {
+        const kc::FxParamInfo& p = kcui::shape_knob(a - kc::kAutoShape);
+        std::snprintf(t, sizeof t, "%.2f %s", kc::fx_to_plain(p, (float)value), p.unit);
+        Steinberg::UString(string, 128).fromAscii(t);
+        return kResultOk;
+    }
     if (rack_switch(a)) std::snprintf(t, sizeof t, "%s", value >= 0.5 ? "On" : "Off");
     else std::snprintf(t, sizeof t, "%.0f %%", 100.0 * value);
     // A pedal's knob: its name and value on the board as it is now.
@@ -662,6 +669,7 @@ tresult PLUGIN_API KspacePlugin::process(ProcessData& data) {
         const ProcessContext* c = data.processContext;
         const std::uint32_t need = ProcessContext::kPlaying | ProcessContext::kTempoValid | ProcessContext::kProjectTimeMusicValid;
         const bool song = c && (c->state & need) == need && c->tempo > 0.0;
+        painter_->set_song(song ? c->projectTimeMusic : 0.0, song);
         rack_.set_song(song ? c->projectTimeMusic : 0.0, song ? (float)c->tempo : 120.0f, song);
     }
     push_midi(data);

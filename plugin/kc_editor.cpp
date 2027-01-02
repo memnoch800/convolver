@@ -186,7 +186,7 @@ long long KspaceEditor::handle_message(void* hwnd, unsigned msg, unsigned long l
         }
         case kMsgOpenFile: {
             std::string path;
-            if (kcui::open_file_dialog(hwnd, path, wp == 2)) {
+            if (kcui::open_file_dialog(hwnd, path, (int)wp)) {
                 std::lock_guard<std::recursive_mutex> ul(plugin_->ui_mutex());
                 plugin_->painter().handle_drop(path);
             }

@@ -81,7 +81,13 @@ endif()
 
 add_library(kc_model STATIC desktop/shared/canvas_model.cpp desktop/shared/image_io.cpp
   desktop/shared/live_runner.cpp desktop/shared/midi_map.cpp desktop/shared/presets.cpp
-  desktop/shared/fx_model.cpp desktop/shared/front_model.cpp desktop/shared/shape.cpp desktop/shared/shape_solve.cpp)
+  desktop/shared/fx_model.cpp desktop/shared/front_model.cpp desktop/shared/shape.cpp desktop/shared/shape_solve.cpp
+  desktop/shared/shape_film.cpp)
+if(APPLE)
+  target_sources(kc_model PRIVATE desktop/shared/shape_film_mac.mm)
+  set_source_files_properties(desktop/shared/shape_film_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(kc_model PUBLIC "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-framework Foundation")
+endif()
 find_package(Threads REQUIRED)
 target_include_directories(kc_model PUBLIC desktop/shared)
 target_include_directories(kc_model PRIVATE third_party/stb)
@@ -120,9 +126,10 @@ if(KC_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   add_executable(test_shape tests/test_shape.cpp)
   target_link_libraries(test_shape PRIVATE kc_model)
   enable_testing()
-  foreach(t shape core model key_synth echo front_model clicks talkbox scenes robust)
+  foreach(t core model key_synth echo front_model clicks talkbox scenes robust)
     add_test(NAME ${t} COMMAND test_${t})
   endforeach()
+  add_test(NAME shape COMMAND test_shape ${CMAKE_SOURCE_DIR}/tests/data)
   add_test(NAME pictures COMMAND test_pictures ${CMAKE_SOURCE_DIR}/tests/data)
   add_test(NAME presets COMMAND test_presets ${CMAKE_SOURCE_DIR}/tests/data)
 endif()
@@ -142,7 +149,7 @@ if(KC_BUILD_DESKTOP)
 
   # Painting UI + impulse-response worker, shared by the app and the plugin.
   add_library(kc_painter STATIC desktop/shared/painter.cpp desktop/shared/rack_ui.cpp desktop/shared/preset_browser.cpp
-    desktop/shared/rack_board.cpp desktop/shared/sound_panel.cpp desktop/shared/keyboard_panel.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp
+    desktop/shared/rack_board.cpp desktop/shared/sound_panel.cpp desktop/shared/keyboard_panel.cpp desktop/shared/shape_ui.cpp desktop/shared/audio_clip.cpp desktop/cfl_io.cpp
     third_party/barlow/barlow.cpp)
   if(APPLE)
     target_sources(kc_painter PRIVATE desktop/shared/audio_clip_mac.mm)

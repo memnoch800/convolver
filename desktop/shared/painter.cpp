@@ -111,8 +111,10 @@ void IrWorker::run() {
             resend_ = false;
         }
         std::vector<float> h;
+        std::chrono::steady_clock::time_point t0;
         if (build) {
             const float hb = host_bpm();
+            t0 = std::chrono::steady_clock::now();
             build_ir(c, p, fs, h, hb);
             built_bpm = effective_bpm(p, hb);
             fade_ms_.store(p.canvas_fade_ms, std::memory_order_relaxed);
@@ -127,9 +129,19 @@ void IrWorker::run() {
             h = last_ir();
             if (h.empty()) continue;
         }
+        bool first = true;
+        std::chrono::steady_clock::duration built{};
         // Hand over; retry while a crossfade is running, unless newer work arrives.
         for (;;) {
-            if (sink_(h.data(), (int)h.size())) break;
+            const auto t1 = std::chrono::steady_clock::now();
+            const bool taken = sink_(h.data(), (int)h.size());
+            if (build) {  // without the wait for a crossfade to end
+                const auto t2 = std::chrono::steady_clock::now();
+                if (first) built = t1 - t0;
+                first = false;
+                build_ms_.store(std::chrono::duration<float, std::milli>(built + (t2 - t1)).count(), std::memory_order_relaxed);
+            }
+            if (taken) break;
             {
                 std::lock_guard<std::mutex> l(mu_);
                 if (pending_ || quit_) break;
@@ -301,6 +313,8 @@ void Painter::handle_drop(const std::string& p) {
     } else if (ends_with(p, ".cfl") || ends_with(p, ".hdr")) {
         std::snprintf(cfl_path_, sizeof cfl_path_, "%s", p.c_str());
         load_cfl_path(p);
+    } else if (ends_with(p, ".stl") || (is_film_file(p) && (!ends_with(p, ".gif") || (m_.prm.ir_source == 2 && !m_.prm.live_on)))) {
+        load_shape_file(p);
     } else if (is_image_file(p)) {
         std::snprintf(image_path_, sizeof image_path_, "%s", p.c_str());
         // In the spectrogram mapping a dropped picture becomes the spectrogram.
@@ -308,7 +322,7 @@ void Painter::handle_drop(const std::string& p) {
     } else {
         const std::size_t slash = p.find_last_of("/\\");
         message = "Cannot use " + (slash == std::string::npos ? p : p.substr(slash + 1)) +
-                  ". Drop a picture (png, jpg, webp, gif, tiff ...), a sound (wav, mp3, flac), a preset or a .cfl scan.";
+                  ". Drop a picture (png, jpg, webp, gif, tiff ...), a sound (wav, mp3, flac), a 3D file (stl), a film (mp4, gif), a preset or a .cfl scan.";
     }
 }
 
@@ -392,7 +406,10 @@ void Painter::apply_midi() {
     last_midi_ = now;
     MidiMsg msg;
     int n = 0;
-    while (n++ < 256 && midi_q_.pop(msg)) mapper_.handle(msg, m_, h);
+    while (n++ < 256 && midi_q_.pop(msg)) {
+        if ((msg.status & 0xF0) == 0x90 && msg.d2 > 0) shape_note_ = msg.d1 & 127, shape_note_new_ = true;
+        mapper_.handle(msg, m_, h);
+    }
     std::uint32_t play = 0;
     if (m_.prm.midi_on)
         for (const MidiBinding& b : m_.midi.b)
@@ -485,7 +502,19 @@ void Painter::update(float fs) {
 }
 
 void Painter::post_if_changed(float fs) {
-    const bool changed = force_post_ || posted_rev_ != m_.revision() || m_.prm != posted_prm_;
+    tick_shape();
+    const bool shape = m_.prm.ir_source == 2;
+    shape_moved_ = false;
+    if (shape && auto_apply_ && std::memcmp(m_.prm.shape_at.v, posted_prm_.shape_at.v, sizeof m_.prm.shape_at.v)) {
+        // A moving shape is built anew again and again: every 40 ms, or as often as
+        // keeps the worker below a quarter of one core. A key is heard at once.
+        const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - last_post_).count();
+        shape_moved_ = true;
+        if (shape_note_new_ || ms >= std::clamp(4.0f * worker_.build_ms(), 40.0f, 400.0f)) post_now(fs);
+        return;
+    }
+    const bool changed = force_post_ || (!shape && posted_rev_ != m_.revision()) || m_.prm != posted_prm_ ||
+                         (shape && (m_.cv.mesh != posted_mesh_ || m_.cv.film != posted_film_));
     // Post every change: the worker always takes the newest job, so a fast
     // drag costs nothing extra and the first stroke is heard at once.
     if (changed && auto_apply_) post_now(fs);
@@ -493,7 +522,20 @@ void Painter::post_if_changed(float fs) {
 
 void Painter::post_now(float fs) {
     sync_live();
-    worker_.post(m_.cv, m_.prm, fs);
+    if (m_.prm.ir_source == 2) {  // without the painted layers
+        Canvas c;
+        c.mesh = posted_mesh_ = m_.cv.mesh;
+        c.film = posted_film_ = m_.cv.film;
+        Params p = m_.prm;
+        // While it moves, one response blends into the next all the time; jumps stay jumps.
+        const float every = std::clamp(4.0f * worker_.build_ms(), 40.0f, 400.0f);
+        if (shape_moved_ && !shape_note_new_)
+            p.canvas_fade_ms = std::clamp(0.9f * every * (1.0f - 0.8f * p.shape_at.v[kSkMotion]), 8.0f, kCanvasFadeMaxMs);
+        worker_.post(c, p, fs);
+        shape_note_new_ = false;
+    } else {
+        worker_.post(m_.cv, m_.prm, fs);
+    }
     posted_prm_ = m_.prm;
     posted_rev_ = m_.revision();
     force_post_ = false;
@@ -584,14 +626,14 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel, cons
     const bool side = advanced_;
     const float side_w = side ? panel_width(vp->WorkSize.x) : 0.0f;
     const bool live_mode = live_ && m_.prm.live_on;
-    const bool file_mode = !live_mode && m_.prm.ir_source == 1;
+    const bool file_mode = !live_mode && m_.prm.ir_source == 1, shape_mode = !live_mode && m_.prm.ir_source == 2;
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::BeginChild("stage", ImVec2(side ? -(side_w + st.ItemSpacing.x) : 0.0f, below), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleColor();
     const ImVec2 s0 = ImGui::GetWindowPos(), ssz = ImGui::GetWindowSize();
-    if (live_mode || file_mode) {
+    if (live_mode || file_mode || shape_mode) {
         // The same sound panel as beside the canvas (Advanced has it in its own panel).
         const float all = ImGui::GetContentRegionAvail().x;
         const float col_w = advanced_ ? 0.0f : std::clamp(all * 0.36f, 300.0f, 440.0f);
@@ -599,6 +641,7 @@ void Painter::draw_main(float fs, const std::function<void()>& extra_panel, cons
         ImGui::BeginChild("screen", ImVec2(advanced_ ? 0.0f : all - col_w - st.ItemSpacing.x, 0.0f), ImGuiChildFlags_None);
         ImGui::PopStyleColor();
         if (live_mode) draw_live_screen(fs);
+        else if (shape_mode) draw_shape_screen(fs);
         else draw_file_screen(fs);
         ImGui::EndChild();
         if (!advanced_) {
@@ -740,6 +783,7 @@ void Painter::draw_sound_panel(float fs) {
             e.d2 = (std::uint8_t)std::lround(127.0f * v);
             apply_midi();  // the click may just have switched the keyboard on
             if (kc::KeySynth* s = home_.synth()) play_midi(e, *s, 1);
+            if (v > 0.0f) shape_note_ = note, shape_note_new_ = true;
             MidiHost mh;
             mh.set_mix = mix_;
             mh.live = live_;
@@ -762,17 +806,18 @@ void Painter::draw_topbar(float fs) {
             ImGui::SameLine();
         }
         Params& p = m_.prm;
-        int mode = (live_ && p.live_on) ? 2 : (p.ir_source == 1 ? 1 : 0);
-        const char* names[3] = {narrow ? "Canvas" : "Painted canvas", narrow ? "File" : "Audio file",
+        int mode = (live_ && p.live_on) ? 3 : p.ir_source;
+        const char* names[4] = {narrow ? "Canvas" : "Painted canvas", narrow ? "File" : "Audio file", "Shape",
                                 narrow ? "Sidechain" : "Live sidechain"};
-        if (segmented("mode", &mode, names, live_ ? 3 : 2, 0.0f, mode == 2 ? col::kLive : col::kAccent)) {
-            p.live_on = mode == 2;
-            if (mode < 2) p.ir_source = mode;
+        if (segmented("mode", &mode, names, live_ ? 4 : 3, 0.0f, mode == 3 ? col::kLive : col::kAccent)) {
+            p.live_on = mode == 3;
+            if (mode < 3) p.ir_source = mode;
         }
         tip("Where the effect's 'room' comes from.\n\nPainted canvas: the picture you paint is turned "
             "into an echo / reverb pattern.\n\nAudio file: any recording (wav, mp3, flac) becomes the "
             "room. A clap or a drum hit sounds like a space; a longer clip smears your playing into its "
-            "texture.\n\nLive sidechain: a second sound (e.g. a drum track sent to this plug-in's "
+            "texture.\n\nShape: geometry becomes the room, or something that rings: cubes in up to eight dimensions, Klein "
+            "bottles, your own 3D files and films. It can turn, step and glitch while you play.\n\nLive sidechain: a second sound (e.g. a drum track sent to this plug-in's "
             "sidechain input) is used as the room, live, so your guitar or bass takes on its rhythm "
             "and tone.");
     }

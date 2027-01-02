@@ -17,6 +17,10 @@ namespace kcui {
 // (end 0: source lowest, 1: source highest). Drag, or Ctrl+click to type.
 bool mod_range_field(const char* label, const kc::FxSettings& s, kc::FxMod& m, int end);
 
+// Colour and name of a cable's source (kc::FxModSource).
+unsigned int mod_source_color(int src);
+const char* mod_source_name(int src);
+
 class RackBoard {
 public:
     // Set once by the host.

@@ -202,7 +202,7 @@ FxSettings::FxSettings() {
     for (int k = 0; k < 2; ++k)
         for (int i = 0; i < kFxMapT * kFxMapF; ++i) map[k][i] = 0.0f;
     // The defaults of desktop/shared/shape.cpp, normalized.
-    static const float sh[kShapeKnobs] = {0.45257f, 1.0f / 6.0f, 0.0f, 0.0f, 0.05f, 0.0f, 0.0f, 0.0f,
+    static const float sh[kShapeKnobs] = {0.400219f, 1.0f / 6.0f, 0.0f, 0.0f, 0.05f, 0.0f, 0.0f, 0.0f,
                                           0.64193f, 0.3f, 0.0f, 0.3f, 0.4f, 0.62f, 0.57f};
     for (int k = 0; k < kShapeKnobs; ++k) shape[k] = sh[k];
 }

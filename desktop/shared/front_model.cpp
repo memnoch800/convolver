@@ -36,6 +36,9 @@ float full_length_s(const Canvas& c, const Params& p, float fs, float host_bpm) 
             len = std::min(len, std::max(0.0f, (float)c.clip->s.size() / c.clip->fs - p.file_start_s));
         return len + pre;
     }
+    if (p.ir_source == 2)
+        return std::min(1.15f * p.shape_at.v[kSkTime], std::min(p.max_len_s, (float)kMaxIrSamples / std::max(fs, 1.0f))) +
+               std::max(0.0f, p.predelay_ms) * 0.001f;
     const IrSpan span = ir_span(p, fs, host_bpm);
     return (float)(span.kept / std::max(fs, 1.0f));
 }
@@ -50,6 +53,13 @@ std::string sound_name(const CanvasModel& m) {
         const std::size_t dot = name.find_last_of('.');
         if (dot != std::string::npos) name.erase(dot);
         return name.empty() ? "Audio file" : name;
+    }
+    if (m.prm.ir_source == 2) {
+        const ShapeChoice& c = m.prm.shape;
+        const float v = m.fx.s.shape[kSkMorph];
+        std::string n = shape_name(v > 0.99f ? c.b : c.a);
+        if (v > 0.01f && v < 0.99f && c.a != c.b) n += std::string(" + ") + shape_name(c.b);
+        return n;
     }
     if (m.cv.bg_tag >= 100) {
         const int k = m.cv.bg_tag - 100;

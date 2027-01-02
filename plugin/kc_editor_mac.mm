@@ -262,7 +262,7 @@ using kcvst::KspaceEditor;
         __weak KCEditorView* weak = self;
         dispatch_async(dispatch_get_main_queue(), ^{
             std::string path;
-            if (!kcui::open_file_dialog(nullptr, path, kind == 2)) return;
+            if (!kcui::open_file_dialog(nullptr, path, kind)) return;
             KCEditorView* v = weak;
             if (v && v->editor) v->editor->drop_file(path.c_str());
         });

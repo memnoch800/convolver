@@ -1,12 +1,15 @@
 #include "image_io.h"
+#include "shape.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 
 #include "../../core/kspace_ir.h"
 #include "src/webp/decode.h"
@@ -364,6 +367,28 @@ void image_to_kspace(const std::vector<float>& img, int n, std::vector<float>& r
     g.re = re.data();
     g.im = im.data();
     k.forward(img.data(), g);
+}
+
+// One frame at a time: a long GIF is hundreds of megabytes when unpacked at once.
+bool decode_gif(const std::vector<unsigned char>& b, FilmMaker& out) {
+    stbi__context s;
+    stbi__start_mem(&s, b.data(), (int)std::min<std::size_t>(b.size(), 0x7fffffff));
+    if (!stbi__gif_test(&s)) return false;
+    std::unique_ptr<stbi__gif, void (*)(void*)> g((stbi__gif*)std::calloc(1, sizeof(stbi__gif)), std::free);
+    if (!g) return false;
+    std::vector<unsigned char> keep;  // what "restore to previous" goes back to
+    int n = 0;
+    for (; n < 5000; ++n) {
+        int comp = 0;
+        unsigned char* px = stbi__gif_load_next(&s, g.get(), &comp, 4, keep.empty() ? nullptr : keep.data());
+        if (!px || px == (unsigned char*)&s) break;
+        if ((long long)g->w * g->h > 40LL * 1000 * 1000) break;
+        const int rgb[3] = {0, 1, 2};
+        out.add(px, g->w, g->h, 4, 4 * (std::ptrdiff_t)g->w, rgb);
+        if ((g->eflags & 0x1c) != 0x0c) keep.assign(px, px + 4 * (std::size_t)g->w * g->h);
+    }
+    STBI_FREE(g->out);
+    return n > 0;
 }
 
 bool is_image_file(const std::string& p) {

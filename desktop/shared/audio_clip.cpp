@@ -88,23 +88,25 @@ bool load_audio_clip(const std::string& path, AudioClip& out, bool* truncated, s
 }
 
 #ifdef _WIN32
-bool open_file_dialog(void* owner, std::string& path, bool picture) {
+bool open_file_dialog(void* owner, std::string& path, int kind) {
     wchar_t file[2048] = L"";
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof ofn;
     ofn.hwndOwner = (HWND)owner;
-    ofn.lpstrFilter = picture ? L"Pictures\0*.png;*.jpg;*.jpeg;*.jfif;*.webp;*.gif;*.bmp;*.tif;*.tiff;*.heic;*.heif;*.avif;*.tga;*.psd;*.pgm;*.ppm;*.pnm\0All files\0*.*\0"
+    ofn.lpstrFilter = kind == 3 ? L"3D files (stl)\0*.stl\0All files\0*.*\0"
+                      : kind == 4 ? L"Films (gif, mp4, mov)\0*.gif;*.mp4;*.mov;*.m4v\0All files\0*.*\0"
+                      : kind == 2 ? L"Pictures\0*.png;*.jpg;*.jpeg;*.jfif;*.webp;*.gif;*.bmp;*.tif;*.tiff;*.heic;*.heif;*.avif;*.tga;*.psd;*.pgm;*.ppm;*.pnm\0All files\0*.*\0"
                               : L"Audio files (wav, mp3, flac)\0*.wav;*.mp3;*.flac\0All files\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = 2048;
-    ofn.lpstrTitle = picture ? L"Choose a picture to hear" : L"Choose a sound to use as the effect";
+    ofn.lpstrTitle = kind == 3 ? L"Choose a 3D file to hear" : kind == 4 ? L"Choose a film to hear" : kind == 2 ? L"Choose a picture to hear" : L"Choose a sound to use as the effect";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     if (!GetOpenFileNameW(&ofn)) return false;
     path = narrow(file);
     return true;
 }
 #elif !defined(__APPLE__)
-bool open_file_dialog(void*, std::string&, bool) { return false; }
+bool open_file_dialog(void*, std::string&, int) { return false; }
 #endif  // macOS: audio_clip_mac.mm
 
 }  // namespace kcui

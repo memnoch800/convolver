@@ -16,6 +16,7 @@
 #include "../../core/kspace_ir.h"
 #include "../../core/fx.h"
 #include "../../core/live_ir.h"
+#include "shape.h"
 
 namespace kcui {
 
@@ -63,7 +64,7 @@ struct Params {
     bool midi_on = false;
     // v7: the response from an audio file (Canvas::clip) instead of the
     // canvas. live_on still takes priority over both.
-    int ir_source = 0;            // 0 canvas, 1 audio file
+    int ir_source = 0;            // 0 canvas, 1 audio file, 2 shape (its knobs: fx.s.shape)
     float file_start_s = 0.0f;    // where in the file the response starts
     float file_len_s = 3.0f;      // how much of it is used
     bool file_reverse = false;    // play that part backwards
@@ -81,6 +82,9 @@ struct Params {
     int art_seed = 1;          // random choices of motion and spike
     // Saved after the rack (optional, see serialize): brightness of the response.
     float tone = 0.0f;         // -1 dark .. 0 as made .. 1 bright
+    ShapeChoice shape;         // the shape source
+    // The moment to build, from shape_now(): not saved, not compared.
+    ShapeNow shape_at;
     bool artefacts_on() const;
     bool operator==(const Params& o) const;
     bool operator!=(const Params& o) const { return !(*this == o); }
@@ -105,6 +109,8 @@ struct Canvas {
     Layer bg;     // loaded k-space or phantom
     Layer paint;  // everything the brushes do
     std::shared_ptr<const AudioClip> clip;  // audio-file response (may be empty)
+    std::shared_ptr<const ShapeMesh> mesh;  // the shapes "Your 3D file" and "Your film"
+    std::shared_ptr<const ShapeFilm> film;
     float peak = 1.0f;  // 0 dB reference, fixed when the background is loaded
     void set_peak();     // from the background
     // Where the background came from, so a preset can refer to it instead of

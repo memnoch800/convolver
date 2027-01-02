@@ -576,7 +576,7 @@ std::shared_ptr<const FxFrame> fx_make_frame(const float* h, int n, int fs, cons
 std::shared_ptr<const FxFrame> fx_frame_from_response(const Canvas& c, const Params& p, float fs, float host_bpm) {
     std::vector<float> h;
     const int n = build_ir(c, p, fs, h, host_bpm);
-    return fx_make_frame(h.data(), n, (int)std::lround(fs), p.ir_source == 1 && c.clip ? c.clip->name : "canvas");
+    return fx_make_frame(h.data(), n, (int)std::lround(fs), p.ir_source == 2 ? shape_name(p.shape.a) : p.ir_source == 1 && c.clip ? c.clip->name : "canvas");
 }
 
 const char* fx_strip_mode_name(int mode) {

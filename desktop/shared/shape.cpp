@@ -17,7 +17,7 @@ constexpr int kMaxDims = 8;
 constexpr int kLambdaMax = 4096;  // lattice shapes: notes up to 64 times the lowest
 
 const kc::FxParamInfo kKnobs[kc::kShapeKnobs] = {
-    {"Size", 10.0f, 2000.0f, 110.0f, 1, "Hz", nullptr},
+    {"Size", 10.0f, 4000.0f, 110.0f, 1, "Hz", nullptr},
     {"Dimension", 2.0f, 8.0f, 3.0f, 0, "D", nullptr},
     {"Turn", 0.0f, 360.0f, 0.0f, 0, "deg", nullptr},
     {"Twist", 0.0f, 360.0f, 0.0f, 0, "deg", nullptr},
@@ -703,6 +703,37 @@ bool shape_uses(int kind, int k) {
         return !(kind == kShFilm || (k != kSkStrikeX && (kind == kShQuasi || kind == kShZeta || kind == kShAttractor)));
     return true;
 }
+const std::vector<ShapeStart>& shape_starts() {
+    //                                                 size  dim   turn twist speed motion room morph time damp stiff
+    static const std::vector<ShapeStart> s = {
+        {"Turning cube", "A cube of sound, slowly turning.", kShCube, kShTorus, 0, {110, 3, 0, 0, 0.1f, 0, 0, 0, 1.5f, 0.3f, 0}},
+        {"Hypercube cloud", "Five dimensions: so many notes that they blur into a shimmer.", kShCube, kShKlein, 0, {82, 5, 0, 0, 0.15f, 0, 0, 0, 3.0f, 0.2f, 0}},
+        {"Klein drone", "A low bottle with no inside, gliding.", kShKlein, kShTorus, 0, {55, 2, 0, 0, 0.08f, 0, 0.15f, 0, 5.0f, 0.35f, 0}},
+        {"4D bells", "The 600-cell, struck like metal.", kSh600Cell, kSh24Cell, 0, {330, 3, 0, 0, 0.2f, 0, 0, 0, 3.0f, 0.25f, 0.6f}},
+        {"Stepping torus", "Sixteen steps a turn, one turn every four beats.", kShTorus, kShCube, 4, {147, 3, 0, 0, 0.1f, 0.5f, 0, 0, 0.5f, 0.3f, 0}},
+        {"Glitch crystal", "A quasicrystal that jumps in time with the beat.", kShQuasi, kSh24Cell, 2, {196, 3, 0, 0, 0.1f, 1.0f, 0.25f, 0, 0.35f, 0.2f, 0}},
+        {"Hyperbolic cavern", "A room that gets roomier the further the sound goes.", kShHyperbolic, kShSphere, 0, {45, 3, 0, 0, 0.05f, 0, 1.0f, 0, 4.0f, 0.5f, 0}},
+        {"Cube room", "An ordinary room, to compare.", kShCube, kShSphere, 0, {17, 3, 0, 0, 0, 0, 1.0f, 0, 1.2f, 0.5f, 0}},
+        {"Room in six dimensions", "Six walls more than usual.", kShCube, kShSphere, 0, {17, 6, 0, 0, 0.05f, 0, 1.0f, 0, 2.5f, 0.4f, 0}},
+        {"Butterfly echoes", "Lorenz's chaos as an echo that never repeats.", kShAttractor, kShQuasi, 0, {12, 3, 0, 0, 0.05f, 0, 1.0f, 0, 3.0f, 0.3f, 0}},
+        {"Prime echoes", "An echo at the logarithm of every prime.", kShZeta, kShQuasi, 0, {20, 3, 0, 0, 0.1f, 0, 1.0f, 0, 3.0f, 0.4f, 0}},
+        {"Zeta choir", "The zeros of the zeta function, singing.", kShZeta, kShKnot, 0, {110, 3, 0, 0, 0.08f, 0, 0, 0, 3.0f, 0.3f, 0}},
+        {"Snowflake drum", "A drum with an endless rim.", kShFractal, kShHyperbolic, 0, {90, 3, 0, 0, 0.12f, 0, 0.1f, 0, 0.8f, 0.5f, 0}},
+        {"Sphere into Klein bottle", "Turn Morph, or plug an LFO into it.", kShSphere, kShKlein, 0, {110, 3, 0, 0, 0.1f, 0, 0, 0.5f, 2.0f, 0.3f, 0}},
+    };
+    return s;
+}
+void apply_shape_start(const ShapeStart& s, ShapeChoice& c, float* knobs) {
+    const bool keys = c.keys;
+    c = ShapeChoice();
+    c.keys = keys;
+    c.a = s.a;
+    c.b = s.b;
+    c.sync = s.beats > 0.0f;
+    if (c.sync) c.beats = s.beats;
+    for (int k = 0; k < kc::kShapeKnobs; ++k)
+        knobs[k] = kc::fx_to_norm(kKnobs[k], k < kSkStrikeX ? s.v[k] : kKnobs[k].def);
+}
 bool ShapeChoice::operator==(const ShapeChoice& o) const {
     return a == o.a && b == o.b && sync == o.sync && beats == o.beats && keys == o.keys &&
            std::equal(src, src + kc::kShapeKnobs, o.src) && std::equal(amt, amt + kc::kShapeKnobs, o.amt);
@@ -710,9 +741,8 @@ bool ShapeChoice::operator==(const ShapeChoice& o) const {
 ShapeNow::ShapeNow() {
     for (int k = 0; k < kc::kShapeKnobs; ++k) v[k] = kKnobs[k].def;
 }
-float shape_motion(double turns, float m) {
-    const double whole = std::floor(turns);
-    if (!(m > 0.01f)) return (float)(turns - whole);
+double shape_motion(double turns, float m) {
+    if (!(m > 0.01f)) return turns;
     const double x = turns * 16.0, i = std::floor(x), f = x - i;
     // Up to 0.5 the glide between steps gets shorter; above, steps jump anywhere.
     const double glide = std::max(0.02, 1.0 - 2.0 * m), g = std::clamp(f / glide, 0.0, 1.0);
@@ -721,8 +751,7 @@ float shape_motion(double turns, float m) {
         const double jump = std::clamp((m - 0.5) * 2.0, 0.0, 1.0);
         return (h & 1023) / 1024.0 < jump ? k / 16.0 + (double)(h >> 12 & 15) / 16.0 : k / 16.0;
     };
-    const double p = place(i - 1.0) * (1.0 - g) + place(i) * g + (1.0 / 16.0) * std::max(0.0, 1.0 - 2.0 * m);
-    return (float)(p - std::floor(p));
+    return place(i) * (1.0 - g) + place(i + 1.0) * g;
 }
 
 // ------------------------------------------------------------------ both ways
@@ -865,6 +894,23 @@ void render_partials(const std::vector<Partial>& ps, std::vector<float>& h) {
 }
 }  // namespace
 
+ShapeNow shape_now(const ShapeChoice& c, const float* knobs, const float* mod, double turns, int note) {
+    ShapeNow s;
+    float n[kc::kShapeKnobs];
+    for (int k = 0; k < kc::kShapeKnobs; ++k) {
+        n[k] = knobs[k];
+        if (k == kSkSize && c.keys && note >= 0)
+            n[k] = kc::fx_to_norm(kKnobs[k], 440.0f * std::pow(2.0f, (note - 69) / 12.0f));
+        if (mod && c.src[k] > kc::kModNone && c.src[k] < kc::kModSources && std::isfinite(mod[c.src[k]])) n[k] += c.amt[k] * mod[c.src[k]];
+        if (k != kSkTurn && k != kSkTwist) s.v[k] = kc::fx_to_plain(kKnobs[k], std::clamp(n[k], 0.0f, 1.0f));
+    }
+    const double p = shape_motion(turns, s.v[kSkMotion]);
+    auto wrap = [](double t) { return (float)(360.0 * (t - std::floor(t))); };
+    s.v[kSkTurn] = wrap(n[kSkTurn] + p);
+    s.v[kSkTwist] = wrap(n[kSkTwist] + p * (kPhi - 1.0) * 0.618);  // never the same picture twice
+    return s;
+}
+
 void shape_response(const ShapeChoice& c, const ShapeNow& s, const ShapeMesh* mesh, const ShapeFilm* film, float fs,
                     int max_len, std::vector<float>& h) {
     auto there = [&](int k) { return (k != kShMesh || mesh) && (k != kShFilm || (film && film->frames > 0)); };
@@ -910,10 +956,12 @@ void shape_response(const ShapeChoice& c, const ShapeNow& s, const ShapeMesh* me
         render_partials(ps, h);
         double e = 0.0;
         for (float v : h) e += (double)v * v;
-        // One long note answers its own pitch far louder than noise: hold that back.
+        // A few long notes at unit energy answer their own pitch a hundred times louder
+        // than anything else: go half the way (in dB) to a gain of at most 8.
         float top = 0.0f;
         for (const Partial& p : ps) top = std::max(top, 0.5f * std::fabs(p.amp) * p.tau);
-        const float g = e > 0.0 ? std::min((float)(1.0 / std::sqrt(e)), 8.0f / std::max(top, 1e-9f)) : 0.0f;
+        const float unit = e > 0.0 ? (float)(1.0 / std::sqrt(e)) : 0.0f;
+        const float g = std::sqrt(unit * std::min(unit, 8.0f / std::max(top, 1e-9f)));
         const float mix = std::cos(0.5f * (float)kPi * room);
         for (float& v : h) v *= g * mix;
     }

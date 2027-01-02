@@ -479,7 +479,7 @@ int main() {
         glfwSwapBuffers(win);
         if (const int kind = painter.take_open_request()) {
             std::string path;
-            if (kcui::open_file_dialog(nullptr, path, kind == 2)) painter.handle_drop(path);
+            if (kcui::open_file_dialog(nullptr, path, kind)) painter.handle_drop(path);
         }
     }
 

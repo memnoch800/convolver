@@ -18,6 +18,7 @@
 // points instead of tracing rays. Late echoes, too many to list, are random
 // with the right loudness.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -56,13 +57,25 @@ struct ShapeMesh {
 // Binary or text STL.
 bool load_stl(const std::string& path, ShapeMesh& out, std::string& error);
 
-// Pictures in a row (GIF, animated WebP gives one, MP4 through the system).
+// Pictures in a row (GIF; MP4 and MOV through Windows or macOS), squeezed into a square.
 constexpr int kFilmW = 64, kFilmH = 64, kFilmMax = 64;
 struct ShapeFilm {
     std::string name;
     int frames = 0;
     std::vector<std::uint8_t> px;  // frames x kFilmH x kFilmW, brightness, top row first
 };
+// Collects any number of frames and keeps kFilmMax evenly spread ones.
+class FilmMaker {
+public:
+    // Brightness 0..255 of one frame, w x h, `step` bytes from pixel to pixel
+    // and `stride` from row to row; rgb: the offsets of the three colours.
+    void add(const std::uint8_t* px, int w, int h, int step, std::ptrdiff_t stride, const int rgb[3]);
+    bool finish(ShapeFilm& out);
+private:
+    int every_ = 1, seen_ = 0;
+    std::vector<std::uint8_t> px_;
+};
+bool decode_gif(const std::vector<unsigned char>& file, FilmMaker& out);  // image_io.cpp
 bool load_film(const std::string& path, ShapeFilm& out, std::string& error);
 bool is_film_file(const std::string& path);  // .gif .mp4 .mov .m4v
 
@@ -84,7 +97,20 @@ struct ShapeNow {
 };
 // Position in the turn (in turns) after the Motion knob: 0 smooth, then steps
 // (16 per turn), then jumps to places that depend only on the step's number.
-float shape_motion(double turns, float motion);
+double shape_motion(double turns, float motion);
+// Knobs (normalized) + cables (mod: one value per kc::FxModSource, may be null) + motion
+// + the last key (-1 none) -> the moment to build. turns: time as turns of the shape.
+ShapeNow shape_now(const ShapeChoice& c, const float* knobs, const float* mod, double turns, int note);
+
+// Ready-made settings to start from.
+struct ShapeStart {
+    const char *name, *help;
+    int a, b;
+    float beats;          // > 0: one turn every so many beats
+    float v[kSkStrikeX];  // Size .. Stiffness, plain units
+};
+const std::vector<ShapeStart>& shape_starts();
+void apply_shape_start(const ShapeStart& s, ShapeChoice& c, float* knobs);
 
 // One note: frequency relative to the lowest one, loudness (signed).
 struct ShapeTone { float ratio, amp; };

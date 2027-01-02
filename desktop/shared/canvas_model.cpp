@@ -29,7 +29,7 @@ bool Params::operator==(const Params& o) const {
            file_len_s == o.file_len_s && file_reverse == o.file_reverse && canvas_fade_ms == o.canvas_fade_ms &&
            art_motion == o.art_motion && art_ghost == o.art_ghost && art_under == o.art_under &&
            art_partial == o.art_partial && art_gibbs == o.art_gibbs && art_offres == o.art_offres &&
-           art_spike == o.art_spike && art_seed == o.art_seed && tone == o.tone;
+           art_spike == o.art_spike && art_seed == o.art_seed && tone == o.tone && shape == o.shape;
 }
 
 bool Params::artefacts_on() const {
@@ -1264,6 +1264,101 @@ bool deserialize_fx(const std::uint8_t* data, std::size_t size, std::size_t* use
     return true;
 }
 
+// "SHP1", length, contents: the shape source. Left out when it was never used;
+// versions before 0.16 skip it and play the canvas.
+static void put_shape(Writer& w, const CanvasModel& m) {
+    const ShapeChoice& c = m.prm.shape;
+    const kc::FxSettings def;
+    if (m.prm.ir_source != 2 && c == ShapeChoice() && !m.cv.mesh && !m.cv.film &&
+        std::equal(m.fx.s.shape, m.fx.s.shape + kc::kShapeKnobs, def.shape))
+        return;
+    std::vector<std::uint8_t> b;
+    Writer s{b};
+    s.put(std::uint8_t(m.prm.ir_source == 2));
+    s.put(std::int32_t(c.a)); s.put(std::int32_t(c.b));
+    s.put(std::uint8_t(c.sync)); s.put(c.beats); s.put(std::uint8_t(c.keys));
+    s.put(std::uint32_t(kc::kShapeKnobs));
+    for (int k = 0; k < kc::kShapeKnobs; ++k) {
+        s.put(m.fx.s.shape[k]); s.put(std::int32_t(c.src[k])); s.put(c.amt[k]);
+    }
+    auto name = [&](const std::string& n) {
+        const std::uint32_t l = (std::uint32_t)std::min<std::size_t>(n.size(), 255);
+        s.put(l);
+        b.insert(b.end(), n.begin(), n.begin() + l);
+    };
+    const ShapeMesh* q = m.cv.mesh.get();
+    s.put(std::uint32_t(q ? q->p.size() / 3 : 0));
+    if (q) {
+        s.put(std::uint32_t(q->t.size() / 3));
+        name(q->name);
+        for (std::size_t i = 0; i < q->p.size() / 3 * 3; ++i) s.put(q->p[i]);
+        for (std::size_t i = 0; i < q->t.size() / 3 * 3; ++i) s.put(q->t[i]);
+    }
+    const ShapeFilm* f = m.cv.film.get();
+    s.put(std::uint32_t(f ? f->frames : 0));
+    if (f) {
+        name(f->name);
+        b.insert(b.end(), f->px.begin(), f->px.end());
+    }
+    w.put(std::uint32_t(0x31504853));
+    w.put(std::uint32_t(b.size()));
+    w.o.insert(w.o.end(), b.begin(), b.end());
+}
+static bool get_shape(Reader& r, Params& p, FxState& f, Canvas& c) {
+    std::uint32_t tag = 0, len = 0;
+    if (!r.get(tag) || tag != 0x31504853) return true;  // something newer: leave it
+    if (!r.get(len) || len > r.n - r.at) return false;
+    Reader s{r.p + r.at, len};
+    r.at += len;
+    const ShapeChoice d;
+    ShapeChoice& q = p.shape;
+    std::uint8_t use = 0, sync = 0, keys = 0;
+    std::int32_t a = 0, b = 0;
+    std::uint32_t nk = 0, np = 0, nt = 0, nf = 0;
+    if (!(s.get(use) && s.get(a) && s.get(b) && s.get(sync) && s.get(q.beats) && s.get(keys) && s.get(nk)) || nk > 1000) return false;
+    if (use) p.ir_source = 2;
+    q.a = a >= 0 && a < kShapeKinds ? a : d.a;
+    q.b = b >= 0 && b < kShapeKinds ? b : d.b;
+    q.sync = sync != 0;
+    q.keys = keys != 0;
+    q.beats = clean(q.beats, 0.0625f, 256.0f, d.beats);
+    for (std::uint32_t k = 0; k < nk; ++k) {
+        float v = 0.0f, amt = 0.0f;
+        std::int32_t src = 0;
+        if (!(s.get(v) && s.get(src) && s.get(amt))) return false;
+        if (k >= (std::uint32_t)kc::kShapeKnobs) continue;  // of a newer version
+        f.s.shape[k] = clean(v, 0.0f, 1.0f, f.s.shape[k]);
+        q.src[k] = src >= 0 && src < kc::kModSources ? src : 0;
+        q.amt[k] = clean(amt, -1.0f, 1.0f, 0.0f);
+    }
+    auto name = [&](std::string& n) {
+        std::uint32_t l = 0;
+        if (!s.get(l) || l > 255 || l > s.n - s.at) return false;
+        n.assign((const char*)s.p + s.at, l);
+        s.at += l;
+        return true;
+    };
+    if (!s.get(np)) return false;
+    if (np) {
+        auto m = std::make_shared<ShapeMesh>();
+        if (np > (std::uint32_t)kMeshMaxVerts || !s.get(nt) || nt > 20000 || !name(m->name) || s.n - s.at < 12u * np + 6u * nt) return false;
+        m->p.resize(3 * np);
+        m->t.resize(3 * nt);
+        for (float& v : m->p) { s.get(v); v = clean(v, -2.0f, 2.0f, 0.0f); }
+        for (std::uint16_t& v : m->t) { s.get(v); if (v >= np) v = 0; }
+        c.mesh = std::move(m);
+    }
+    if (!s.get(nf)) return false;
+    if (nf) {
+        auto m = std::make_shared<ShapeFilm>();
+        if (nf > (std::uint32_t)kFilmMax || !name(m->name) || s.n - s.at < (std::size_t)nf * kFilmW * kFilmH) return false;
+        m->frames = (int)nf;
+        m->px.assign(s.p + s.at, s.p + s.at + (std::size_t)nf * kFilmW * kFilmH);
+        c.film = std::move(m);
+    }
+    return true;
+}
+
 void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     out.clear();
     Writer w{out};
@@ -1299,7 +1394,8 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     w.put(std::uint8_t(p.live_instant)); w.put(p.live_instant_blocks);
     // version 7: audio-file response settings and the clip itself (16-bit,
     // scaled by its peak).
-    w.put(p.ir_source); w.put(p.file_start_s); w.put(p.file_len_s); w.put(std::uint8_t(p.file_reverse));
+    w.put(p.ir_source == 2 ? 0 : p.ir_source);  // (2: in the shape trailer)
+    w.put(p.file_start_s); w.put(p.file_len_s); w.put(std::uint8_t(p.file_reverse));
     const AudioClip* a = cv.clip.get();
     const std::uint32_t na = a ? (std::uint32_t)a->s.size() : 0u;
     w.put(na);
@@ -1327,6 +1423,7 @@ void CanvasModel::serialize(std::vector<std::uint8_t>& out) const {
     w.put(std::int32_t(cv.bg_tag));
     w.put(std::uint32_t(0x314E4F54));  // "TON1"
     w.put(p.tone);
+    put_shape(w, *this);
 }
 
 // Version 1: "KCV1", 1, v1 Params fields, n, re[n], im[n], peak (one layer,
@@ -1364,7 +1461,7 @@ static void sanitize(Params& p) {
     fix(p.live_edge_ms, 0.0f, 60000.0f, d.live_edge_ms);
     fix(p.live_gate_db, -200.0f, 0.0f, d.live_gate_db);
     p.live_instant_blocks = std::clamp(p.live_instant_blocks, 2, 1 << 20);
-    p.ir_source = std::clamp(p.ir_source, 0, 1);
+    p.ir_source = std::clamp(p.ir_source, 0, 2);
     fix(p.file_start_s, 0.0f, 1e5f, d.file_start_s);
     fix(p.file_len_s, 0.0f, 1e5f, d.file_len_s);
     fix(p.canvas_fade_ms, kCanvasFadeMinMs, kCanvasFadeMaxMs, d.canvas_fade_ms);
@@ -1514,6 +1611,8 @@ bool CanvasModel::deserialize(const std::uint8_t* data, std::size_t size) {
             return false;
         }
     }
+    if (ver >= 9 && r.n - r.at >= 8 && !get_shape(r, p, f, c)) return false;
+    p.shape_at = shape_now(p.shape, f.s.shape, nullptr, 0.0, -1);
     sanitize(p);
     sanitize(c);
     end_stroke();
@@ -1595,8 +1694,36 @@ static void apply_tone(std::vector<float>& h, float tone, float fs, float predel
     }
 }
 
+// A shape, then the same Length, Pre-delay and Tone as everywhere. Its loudness is kept,
+// not raised to unit energy: shape_response holds single long notes back.
+static int build_shape_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& h) {
+    const int pre = std::clamp((int)(p.predelay_ms * 0.001f * fs + 0.5f), 0, kMaxIrSamples / 2);
+    shape_response(p.shape, p.shape_at, c.mesh.get(), c.film.get(), fs, std::min(max_ir_len(p, fs), kMaxIrSamples - pre), h);
+    if (p.decay_s > 0.0f && h.size() > 1) {
+        double a = 0.0, b = 0.0;
+        for (float v : h) a += (double)v * v;
+        const double k = std::exp(-1.0 / (p.decay_s * fs));
+        double g = 1.0;
+        std::size_t n = h.size();
+        for (std::size_t i = 0; i < h.size(); ++i, g *= k) {
+            h[i] = (float)(h[i] * g);
+            b += (double)h[i] * h[i];
+            if (g < 1e-4) { n = i + 1; break; }
+        }
+        h.resize(n);
+        const float up = b > 0.0 ? (float)std::sqrt(a / b) : 1.0f;
+        for (float& v : h) v *= up;
+    }
+    if (pre) h.insert(h.begin(), (std::size_t)pre, 0.0f);
+    apply_tone(h, p.tone, fs, p.predelay_ms);
+    for (float& v : h)
+        if (!std::isfinite(v)) v = 0.0f;
+    return (int)h.size();
+}
+
 int build_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& h, float host_bpm) {
     if (p.ir_source == 1) return build_file_ir(c, p, fs, h);
+    if (p.ir_source == 2) return build_shape_ir(c, p, fs, h);
     std::vector<int> order(NY);
     std::vector<float> re, im;
     composite(c, p, re, im);

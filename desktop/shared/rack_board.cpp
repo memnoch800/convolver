@@ -89,6 +89,7 @@ ImU32 pedal_color(int type) {
     }
 }
 
+}  // namespace
 ImU32 mod_source_color(int src) {
     switch (src) {
         case kc::kModLfo1:   return IM_COL32(72, 212, 240, 255);
@@ -119,6 +120,7 @@ const char* mod_source_name(int src) {
     }
 }
 
+namespace {
 const char* mod_source_tip(int src) {
     switch (src) {
         case kc::kModLfo1:

@@ -59,7 +59,7 @@ static void write_stl(const ShapeMesh& m, const std::string& path, bool text) {
     }
 }
 
-int main() {
+int main(int argc, char** argv) {
     std::vector<ShapeTone> t, u;
     std::vector<ShapeEcho> e;
     ShapeNow s;
@@ -213,9 +213,9 @@ int main() {
         CHECK(std::fabs(c / expect - 1) < 0.15, "Bolza surface: %d copies within 6, expected %.0f", c, expect);
     }
     // ---- motion
-    CHECK(std::fabs(shape_motion(3.3, 0) - 0.3f) < 1e-5, "smooth");
+    CHECK(std::fabs(shape_motion(3.3, 0) - 3.3) < 1e-5, "smooth");
     for (float m : {0.0f, 0.3f, 0.5f, 0.75f, 1.0f})
-        for (double x = 0; x < 3; x += 0.01) { const float q = shape_motion(x, m); CHECK(q >= 0 && q <= 1 && q == shape_motion(x, m), "motion %g %g: %g", m, x, q); }
+        for (double x = 0; x < 3; x += 0.01) { const double q = shape_motion(x, m); CHECK(q >= 0 && q <= x + 1.1 && q == shape_motion(x, m), "motion %g %g: %g", m, x, q); }
     // ---- STL both ways, damage, simplification
     {
         const auto dir = std::filesystem::temp_directory_path();
@@ -298,6 +298,93 @@ int main() {
         ShapeChoice c; c.a = kShMesh; std::vector<float> h;
         shape_response(c, s, nullptr, nullptr, 48000, 1000, h);
         CHECK(h.size() == 1 && h[0] == 1, "no file yet: unchanged sound");
+    }
+    // ---- films
+    if (argc > 1) {
+        const std::string dir = std::string(argv[1]) + "/films/";
+        for (const char* n : {"bar.gif", "bar.mp4"}) {  // a white bar at the left for a second, then at the right
+            ShapeFilm f; std::string err;
+            const bool ok = load_film(dir + n, f, err);
+            if (!ok) std::printf("%s: %s\n", n, err.c_str());
+#if !defined(_WIN32) && !defined(__APPLE__)
+            if (n[4] == 'm') { CHECK(!ok && err.find("GIF") != std::string::npos, "says what works"); continue; }
+#elif defined(_WIN32)
+            if (n[4] == 'm' && !ok) { std::puts("(no Media Foundation here)"); continue; }
+#endif
+            CHECK(ok && f.frames >= 2, "%s: %d frames", n, f.frames);
+            if (!ok) continue;
+            auto at = [&](int k, int x) { return (int)f.px[(size_t)k * kFilmW * kFilmH + 32 * kFilmW + x]; };
+            const int last = f.frames - 1;
+            CHECK(at(0, 6) > 220 && at(0, 32) < 30 && at(0, 58) < 30 && at(last, 6) < 30 && at(last, 58) > 220, "%s: %d %d %d, %d %d %d", n, at(0, 6), at(0, 32), at(0, 58), at(last, 6), at(last, 32), at(last, 58));
+        }
+        std::ifstream in(dir + "bar.gif", std::ios::binary);
+        const std::string raw((std::istreambuf_iterator<char>(in)), {});
+        const std::string tmp = (std::filesystem::temp_directory_path() / "kc_film_test.gif").string();
+        for (int k = 0; k < 300; ++k) {
+            std::string b = raw;
+            for (int j = 0; j < 1 + k % 8; ++j) b[6 + g() % (b.size() - 6)] = (char)g();
+            if (k % 3 == 0) b.resize(g() % b.size());
+            std::ofstream(tmp, std::ios::binary | std::ios::trunc) << b;
+            ShapeFilm f; std::string err;
+            if (load_film(tmp, f, err)) CHECK(f.px.size() == (size_t)f.frames * kFilmW * kFilmH, "damaged film %d", k);
+        }
+        std::filesystem::remove(tmp);
+    }
+    // ---- frames are picked evenly however many come
+    for (int n : {1, 2, 64, 65, 127, 128, 129, 1000, 4097}) {
+        FilmMaker mk; ShapeFilm f;
+        std::vector<std::uint8_t> px(3 * 8 * 8);
+        for (int i = 0; i < n; ++i) { std::fill(px.begin(), px.end(), (std::uint8_t)(250.0 * i / std::max(1, n - 1))); const int rgb[3] = {0, 1, 2}; mk.add(px.data(), 8, 8, 3, 24, rgb); }
+        CHECK(mk.finish(f) && f.frames >= std::min(n, 2) && f.frames <= kFilmMax && f.px[0] <= 1, "%d frames give %d", n, f.frames);
+        for (int i = 1; i < f.frames; ++i) CHECK(std::abs(f.px[(size_t)i * 4096] - 250.0 * i / f.frames) < 9 || n < 3, "%d frames: %d is %d", n, i, f.px[(size_t)i * 4096]);
+    }
+    // ---- the model: saved and loaded, heard, and nothing added to projects without a shape
+    {
+        CanvasModel a, b;
+        std::vector<std::uint8_t> plain, blob;
+        a.serialize(plain);
+        for (int k = 0; k < kc::kShapeKnobs; ++k) {
+            CHECK(std::fabs(a.fx.s.shape[k] - kc::fx_to_norm(shape_knob(k), shape_knob(k).def)) < 2e-5, "default of knob %d", k);
+            a.fx.s.shape[k] = 0.1f + 0.05f * k;
+        }
+        a.prm.ir_source = 2;
+        a.prm.shape.a = kShMesh; a.prm.shape.b = kShFilm; a.prm.shape.sync = a.prm.shape.keys = true; a.prm.shape.beats = 8;
+        a.prm.shape.src[kSkMorph] = kc::kModLfo2; a.prm.shape.amt[kSkMorph] = -0.5f;
+        a.cv.mesh = std::make_shared<ShapeMesh>(m); a.cv.film = std::make_shared<ShapeFilm>(film);
+        a.serialize(blob);
+        CHECK(blob.size() > plain.size() + 20000, "shape saved");
+        CHECK(b.deserialize(blob.data(), blob.size()), "loads");
+        CHECK(b.prm == a.prm, "settings"); CHECK(b.cv.mesh && b.cv.mesh->t == m.t, "mesh"); CHECK(b.cv.film && b.cv.film->px == film.px, "film"); for (int k = 0; k < kc::kShapeKnobs; ++k) CHECK(a.fx.s.shape[k] == b.fx.s.shape[k], "knob %d", k);
+        CHECK(b.prm == a.prm && std::equal(a.fx.s.shape, a.fx.s.shape + kc::kShapeKnobs, b.fx.s.shape) &&
+              b.cv.mesh->p == m.p && b.cv.mesh->t == m.t && b.cv.film->px == film.px, "shape comes back");
+        std::vector<std::uint8_t> again; b.serialize(again);
+        CHECK(again == blob, "and is the same");
+        for (int k = 0; k < 400; ++k) {  // damaged
+            auto d = blob;
+            for (int j = 0; j < 1 + k % 5; ++j) d[plain.size() + g() % std::min<size_t>(d.size() - plain.size(), k % 2 ? 300 : d.size())] = (std::uint8_t)g();
+            if (k % 4 == 0) d.resize(plain.size() + g() % (d.size() - plain.size()));
+            CanvasModel q;
+            if (q.deserialize(d.data(), d.size()) && k % 8 == 0) { std::vector<float> h; build_ir(q.cv, q.prm, 48000, h); for (float v : h) if (!std::isfinite(v)) { CHECK(false, "damaged %d", k); break; } }
+        }
+        // Length, pre-delay and tone
+        Params p; p.ir_source = 2; p.decay_s = 0.05f; p.predelay_ms = 20; p.tone = 0.5f;
+        std::vector<float> h; build_ir(a.cv, p, 48000, h);
+        CHECK(h[500] == 0 && h[959] == 0 && h.size() > 4800 && h.size() < 48000, "length, pre-delay: %zu", h.size());
+        // cables, keys, motion
+        ShapeChoice c; c.keys = true; c.src[kSkDim] = kc::kModLfo1; c.amt[kSkDim] = 0.5f;
+        float mod[kc::kModSources] = {}; mod[kc::kModLfo1] = 1;
+        const kc::FxSettings fs;
+        ShapeNow n = shape_now(c, fs.shape, mod, 0.25, 69);
+        CHECK(std::fabs(n.v[kSkSize] - 440) < 0.1 && std::fabs(n.v[kSkDim] - 6) < 1e-3 && std::fabs(n.v[kSkTurn] - 90) < 0.01, "%g Hz, %g D, %g degrees", n.v[kSkSize], n.v[kSkDim], n.v[kSkTurn]);
+        for (const ShapeStart& q : shape_starts()) {
+            float v[kc::kShapeKnobs]; apply_shape_start(q, c, v);
+            n = shape_now(c, v, nullptr, 0, -1);
+            CHECK(std::fabs(n.v[kSkSize] / q.v[0] - 1) < 1e-3 && std::fabs(n.v[kSkTime] / q.v[kSkTime] - 1) < 1e-3, "%s", q.name);
+            auto t0 = std::chrono::steady_clock::now();
+            shape_response(c, n, nullptr, nullptr, 48000, 480000, h);
+            double e = 0, pk = 0; for (float x : h) e += x * x, pk = std::max<double>(pk, std::fabs(x));
+            std::printf("%-26s %6.1f ms, %5.2f s, energy %.3f, peak %.3f\n", q.name, ms_since(t0), h.size() / 48000.0, e, pk);
+        }
     }
     std::printf(fails ? "%d FAILED\n" : "SHAPES PASSED\n", fails);
     return fails != 0;
