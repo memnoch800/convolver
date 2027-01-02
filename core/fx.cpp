@@ -905,7 +905,7 @@ void FxRack::apply(const FxSettings& s) {
     int lat = 0;
     bool has_mod = false;
     for (const FxMod& m : s.mod)
-        if (m.src != kModNone && m.amount != 0.0f) has_mod = true;
+        if (m.active()) has_mod = true;
     for (int i = 0; i < kFxSlots; ++i) {
         const int t = i < s.n ? s.slot[i].type : kFxNone;
         int inst = -1;
@@ -989,7 +989,7 @@ void FxRack::update_mods(const float* x, const float* side, int n) {
                 break;
             }
         }
-        mods_[kModLfo1 + k] = v;
+        mods_[kModLfo1 + k] = v + l.offset;
         lfo_ph_[k] += (double)rate * n / fs;
         if (lfo_ph_[k] >= 1.0) {
             lfo_ph_[k] -= std::floor(lfo_ph_[k]);
@@ -1016,9 +1016,9 @@ void FxRack::update_mods(const float* x, const float* side, int n) {
     for (int k = 0; k < kModSources; ++k) modv_[k].store(mods_[k], std::memory_order_relaxed);
     std::memset(off_, 0, sizeof off_);
     for (const FxMod& m : s.mod) {
-        if (m.src <= kModNone || m.src >= kModSources || m.amount == 0.0f) continue;
+        if (!m.active()) continue;
         if (m.slot < 0 || m.slot > kFxSlots || m.param < -1 || m.param >= kFxParams) continue;
-        off_[m.slot][m.param + 1] += m.amount * mods_[m.src];
+        off_[m.slot][m.param + 1] += m.amount * mods_[m.src] + m.offset;
     }
 }
 

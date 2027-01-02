@@ -634,6 +634,11 @@ void Painter::draw_mod_source(int src) {
     if (l.sync) knob("Beats", &l.beats, 0.25f, 64.0f, "%.2f", o);
     else knob("Rate", &l.rate_hz, 0.01f, 20.0f, "%.2f Hz", o);
     tip("%s", l.sync ? "Beats for one round." : "Rounds per second.");
+    ImGui::SameLine();
+    KnobOpt off;
+    off.def = 0.0f;
+    knob("Offset", &l.offset, -1.0f, 1.0f, "%+.2f", off);
+    tip("Shifts the whole wave. 0: it swings both ways around the knob. +1: only upwards. -1: only downwards.");
 }
 
 void Painter::draw_rack_mod() {
@@ -665,6 +670,11 @@ void Painter::draw_rack_mod() {
             knob("Rate", &l.rate_hz, 0.01f, 20.0f, "%.2f Hz", o);
             tip("Cycles per second.");
         }
+        ImGui::SameLine();
+        KnobOpt off;
+        off.def = 0.0f;
+        knob("Offset", &l.offset, -1.0f, 1.0f, "%+.2f", off);
+        tip("Added to the wave: 0 swings -1..1, +1 swings 0..2 (only upwards), -1 swings -2..0.");
         ImGui::SameLine();
         meter("##m", 0.5f + 0.5f * meter_of(kc::kModLfo1 + k), ImVec2(8.0f, knob_cell_height() - 8.0f));
         tip("The LFO's value now.");
@@ -721,13 +731,16 @@ void Painter::draw_rack_mod() {
     ImGui::NewLine();
     ImGui::EndChild();
     section("ROUTING  (source -> stage parameter)");
-    hint("Each row adds the source times Amount to a parameter (in its own range: amount 0.5 sweeps half of "
-         "the knob's travel). Rows add up; the knob sets the centre.");
-    if (ImGui::BeginTable("mods", 5, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
+    hint("Each row adds source x Amount + Offset to a parameter, as a share of the knob's travel. From and To are "
+         "the same thing in the knob's own units: where it goes at the source's lowest and highest. Rows add up.");
+    if (ImGui::BeginTable("mods", 8, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
         ImGui::TableSetupColumn("Source", 0, 100.0f);
-        ImGui::TableSetupColumn("Stage", 0, 150.0f);
+        ImGui::TableSetupColumn("Stage", 0, 130.0f);
         ImGui::TableSetupColumn("Parameter", 0, 130.0f);
-        ImGui::TableSetupColumn("Amount", 0, 160.0f);
+        ImGui::TableSetupColumn("Amount", 0, 80.0f);
+        ImGui::TableSetupColumn("Offset", 0, 80.0f);
+        ImGui::TableSetupColumn("From", 0, 105.0f);
+        ImGui::TableSetupColumn("To", 0, 105.0f);
         ImGui::TableSetupColumn("Now", 0, 50.0f);
         ImGui::TableHeadersRow();
         for (int r = 0; r < kc::kFxModSlots; ++r) {
@@ -767,13 +780,24 @@ void Painter::draw_rack_mod() {
             if (P && m.param >= 0 && m.param < np) tip("%s", param_help(type, m.param));
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-1);
-            ImGui::SliderFloat("##amt", &m.amount, -1.0f, 1.0f, "%.2f");
+            ImGui::DragFloat("##amt", &m.amount, 0.002f, -1.0f, 1.0f, "%+.3f", ImGuiSliderFlags_AlwaysClamp);
             tip("How far the source moves the parameter, as a share of its whole range. Negative: the other way. "
                 "Ctrl+click to type a value.");
             ImGui::TableNextColumn();
-            if (m.src != kc::kModNone) ImGui::Text("%+.2f", meter_of(m.src) * m.amount);
+            ImGui::SetNextItemWidth(-1);
+            ImGui::DragFloat("##off", &m.offset, 0.002f, -1.0f, 1.0f, "%+.3f", ImGuiSliderFlags_AlwaysClamp);
+            tip("Shifts this row's range by a fixed share of the knob's travel.");
+            for (int end = 0; end < 2; ++end) {
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-1);
+                if (m.src != kc::kModNone && (m.slot < s.n || m.slot == kc::kFxSlots))
+                    mod_range_field(end ? "##to" : "##from", s, m, end);
+                else ImGui::TextDisabled("-");
+            }
+            ImGui::TableNextColumn();
+            if (m.src != kc::kModNone) ImGui::Text("%+.2f", meter_of(m.src) * m.amount + m.offset);
             else ImGui::TextDisabled("off");
-            tip("What this row adds now (source x amount).");
+            tip("What this row adds now (source x amount + offset).");
             ImGui::PopID();
         }
         ImGui::EndTable();

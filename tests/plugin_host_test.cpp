@@ -115,6 +115,25 @@ int main(){
   tresult sr = q->setState(ms);
   std::vector<uint8_t> a,b; p->painter().serialize(a); q->painter().serialize(b);
   printf("state: %lld bytes, setState %s, painter blobs equal %d\n", (long long)sz, sr==kResultOk?"ok":"FAILED", (int)(a==b));
+  // Knobs the host set while no audio runs are in the next save; once audio
+  // has taken a newer value, that one is.
+  bool held_ok = true;
+  {
+    auto* h = new kcvst::KspacePlugin(); h->initialize(nullptr);
+    const double want[4] = {0.25, 0.0, 0.5, 1.0};
+    for (int i = 0; i < 4; ++i) h->setParamNormalized((ParamID)i, want[i]);
+    auto saved = [&](int i) {
+      auto* st = new MemoryStream(); h->getState(st); double v[4]; int32 r = 0;
+      st->seek(8, IBStream::kIBSeekSet, nullptr); st->read(v, sizeof v, &r); st->release();
+      return i == kcvst::kWet || i == kcvst::kOut ? v[i] / 2.0 : v[i];
+    };
+    for (int i = 0; i < 4; ++i) held_ok = held_ok && std::fabs(saved(i) - want[i]) < 1e-6;
+    Changes late; late.q.emplace_back(kcvst::kDry, 0.75);
+    ProcessData d{}; d.inputParameterChanges = &late; h->process(d);
+    held_ok = held_ok && std::fabs(saved(kcvst::kDry) - 0.75) < 1e-6 && std::fabs(saved(kcvst::kWet) - 0.25) < 1e-6;
+    h->terminate(); h->release();
+    printf("host knobs set without audio are saved: %d\n", (int)held_ok);
+  }
   // host tempo: a tempo-synced coarse grid follows ProcessContext::tempo
   { auto& m = p->painter().model();
     m.clear_paint(); m.prm.mapping=0; m.prm.painted_only=true; m.prm.cells_per_row=16; m.prm.tempo_sync=true;
@@ -338,5 +357,5 @@ int main(){
     fast_ok=f0&&!f1&&r1==1&&f2&&r2==2&&!f3; }
   p->setActive(false); q->setActive(false); p->terminate(); q->terminate(); ms->release(); p->release(); q->release();
   printf("flags: conv %d silence %d state %d tempo %d live %d instant %d midi %d file %d rack %d fast %d test %d\n", (int)(err/pk<1e-5), (int)sil_ok, (int)(sr==kResultOk && a==b), (int)(tempo_at==16*7200), (int)live_ok, (int)inst_ok, (int)ks_ok, (int)file_ok, (int)rack_ok, (int)fast_ok, (int)test_ok);
-  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok && file_ok && rack_ok && fast_ok && test_ok && key_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
+  bool ok = err/pk<1e-5 && sil_ok && sr==kResultOk && a==b && tempo_at==16*7200 && live_ok && inst_ok && ks_ok && file_ok && rack_ok && fast_ok && test_ok && key_ok && held_ok; printf(ok?"PLUGIN HOST TEST PASSED\n":"PLUGIN HOST TEST FAILED\n"); return ok?0:1;
 }
