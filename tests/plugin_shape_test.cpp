@@ -37,6 +37,8 @@ struct Plug {
         f(p->painter().model());
     }
     V ir() { return p->painter().worker().last_ir(); }
+    // Plays until a new response has arrived (a sanitizer build is slow).
+    void settle(const V& old);
     // In step with the clock on the wall, as in a song.
     void play(const V& x, V& l, V& r, Changes* c = nullptr) {
         l.assign(x.size(), 0);
@@ -57,6 +59,7 @@ struct Plug {
     }
 };
 static V sine(double f, double secs) { V v((size_t)(secs * kFs)); for (size_t i = 0; i < v.size(); ++i) v[i] = (float)(0.25 * std::sin(6.283185307 * f * (double)i / kFs) * std::min(1.0, i / 4800.0)); return v; }
+void Plug::settle(const V& old) { V l, r; for (int k = 0; k < 100 && ir() == old; ++k) play(V(4800, 0.0f), l, r); }
 static double rms(const V& x, size_t a, size_t b) { double s = 0; for (size_t i = a; i < b; ++i) s += (double)x[i] * x[i]; return std::sqrt(s / (double)(b - a)); }
 // Largest 1 ms of what lies above 6 kHz: a click in a low sine shows here.
 static double click(V x, size_t a) {
@@ -112,6 +115,8 @@ int main(int argc, char** argv) {
     const double c0 = cpu();
     a.play(x, l, r);
     const double still_cpu = cpu() - c0;
+    for (V h; h != a.ir();) { h = a.ir(); a.play(sine(220, 1.0), l, r); }  // the last one has arrived
+    a.play(x, l, r);
     const V h0 = a.ir();
     const double still = click(l, 30000);
     CHECK(rms(l, 60000, l.size()) > 1e-4, "silent");
@@ -137,7 +142,9 @@ int main(int argc, char** argv) {
     a.edit([](kcui::CanvasModel& m) { m.fx.s.shape[kcui::kSkSpeed] = 0; });
     Changes c;
     c.q.push_back(Queue(size, 0.8));
+    V was = a.ir();
     a.play(sine(220, 0.4), l, r, &c);
+    a.settle(was);
     a.edit([](kcui::CanvasModel& m) { CHECK(std::fabs(m.fx.s.shape[kcui::kSkSize] - 0.8f) < 1e-5, "automation: %g", m.fx.s.shape[kcui::kSkSize]); });
     const V h2 = a.ir();
     CHECK(alike(h0, h2) < 0.9, "automation is not heard");
@@ -151,8 +158,10 @@ int main(int argc, char** argv) {
     // Keys.
     a.edit([](kcui::CanvasModel& m) { m.prm.shape.keys = true; });
     kcui::MidiMsg on; on.status = 0x90; on.d1 = 45; on.d2 = 100;
+    was = a.ir();
     a.p->painter().midi_queue().push(on);
     a.play(sine(220, 0.3), l, r);
+    a.settle(was);
     a.edit([](kcui::CanvasModel& m) { CHECK(std::fabs(m.prm.shape_at.v[kcui::kSkSize] - 110) < 0.01, "key: %g Hz", m.prm.shape_at.v[kcui::kSkSize]); });
     CHECK(alike(h2, a.ir()) < 0.9, "the key is not heard");
     // A cable from an LFO, set in the pedalboard.

@@ -1,4 +1,4 @@
-K-space Convolver 0.15.0
+K-space Convolver 0.16.0
 ========================
 
 Paint on MRI k-space and hear it as a convolution reverb, live.
@@ -44,6 +44,18 @@ New in 0.15: stereo, scenes, automation, talkbox
   can restart on every note, and each cable has a Smooth setting.
 - Talkbox pedal: makes a guitar speak. Move Position with an envelope, an
   LFO or the Steps, or put a mic on the sidechain and turn up Cross.
+- New look: the same colours, flatter and softer, with one typeface on every
+  system.
+- Shape: a new place for the sound to come from, next to Canvas, File and
+  Sidechain. Cubes, tori, Klein bottles and more in up to eight dimensions,
+  hyperbolic space, fractals, knots, chaos and prime numbers, your own 3D files
+  (.stl) and films (.gif, .mp4, .mov) ring like a bell or surround you like a
+  room. Grab the drawing to turn it, or let it turn, step and jump with the
+  beat. Right-click a knob to plug in an LFO. Render moving shapes in real time.
+- Pictures: an Open picture button, and many more formats: WebP, GIF, TIFF,
+  TGA, PSD, and HEIC or AVIF where Windows or macOS can read them. Phone
+  photos stand upright, see-through parts are silent, and a file that
+  cannot be used says why.
 - New ready-made boards: Ducking reverb, Talkbox, Talking steps, Talk
   through a mic.
 - Fixed: in a fast offline bounce the pedals and LFOs could come in

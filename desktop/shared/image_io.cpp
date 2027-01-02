@@ -310,7 +310,7 @@ bool load_image_grey(const std::string& path, std::vector<float>& px, int& w, in
         ok = from_webp(b, px, w, h, why);
     } else {
         ok = from_stb(b, px, w, h, why);
-        if (!ok && why.rfind("too large", 0) != 0) ok = from_system(b, px, w, h);
+        if (!ok && k != Kind::kPng && why.rfind("too large", 0) != 0) ok = from_system(b, px, w, h);
     }
     if (!ok) {
         px.clear();
