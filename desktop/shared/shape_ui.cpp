@@ -209,7 +209,7 @@ void Painter::draw_shape_view(float w, float h) {
     const float lh = ImGui::GetTextLineHeight();
     const char* caption[2] = {"Strike", "Listen"};
     dl->AddText(ImVec2(q0.x, q0.y - lh - 3.0f), colour[0], caption[0]);
-    dl->AddText(ImVec2(q1.x - ImGui::CalcTextSize(caption[1]).x, q0.y - lh - 3.0f), colour[1], caption[1]);
+    dl->AddText(ImVec2(q0.x, q0.y - 2.0f * lh - 3.0f), colour[1], caption[1]);
     dl->PopClipRect();
 
     const ImVec2 mp = io.MousePos;
@@ -298,8 +298,8 @@ void Painter::draw_shape_screen(float fs) {
     // ---- drawing, response
     const int n_knobs = 11;
     const int per = std::max(1, (int)((avail_w + st.ItemSpacing.x) / (76.0f + st.ItemSpacing.x)));
-    const int rows = (n_knobs + 2 + per - 1) / per;
-    const float below = rows * (knob_cell_height() + st.ItemSpacing.y) + 2.0f * ImGui::GetTextLineHeightWithSpacing() + 24.0f;
+    const int rows = (n_knobs + 1 + per - 1) / per;
+    const float below = rows * (knob_cell_height() + st.ItemSpacing.y) + ImGui::GetTextLineHeightWithSpacing() + 14.0f;
     const float rest = std::max(200.0f, ImGui::GetContentRegionAvail().y - below);
     const float resp = std::clamp(0.22f * rest, 50.0f, 110.0f);
     draw_shape_view(avail_w, rest - resp);
@@ -330,7 +330,7 @@ void Painter::draw_shape_screen(float fs) {
     show(kSkMotion, "%.2f", "How it turns. 0: smoothly. 0.5: in 16 clear steps a turn. 1: it jumps to a new place at every step.");
     next();
     ImGui::BeginGroup();
-    const float bh = 0.5f * (knob_cell_height() - st.ItemSpacing.y);
+    const float bh = (knob_cell_height() - 2.0f * st.ItemSpacing.y) / 3.0f;
     bool sync = c.sync, keys = c.keys;
     if (toggle_button("Sync", &sync, ImVec2(76.0f, bh))) {
         m_.push_undo_all();
@@ -354,13 +354,12 @@ void Painter::draw_shape_screen(float fs) {
         }
         tip("One full turn takes this long; with Motion up, each of its 16 steps a sixteenth of that.");
     }
-    ImGui::EndGroup();
-    next();
     if (toggle_button("Keys", &keys, ImVec2(76.0f, bh))) {
         m_.push_undo_all();
         c.keys = keys;
     }
     tip("The last key played on a MIDI keyboard (or on the keyboard panel) tunes the shape's lowest note.");
+    ImGui::EndGroup();
 }
 
 }  // namespace kcui
