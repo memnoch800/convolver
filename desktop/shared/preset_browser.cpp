@@ -696,7 +696,7 @@ void PresetBrowser::draw(CanvasModel& m, std::string& message) {
 
             const float details_row_end = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
             // 1. Details of the selected preset.
-            section("DETAILS");
+            section("Details");
             if (sel_kind_ == Kind::None) {
                 hint("Select a preset on the left to inspect its details or load it.");
                 ImGui::BeginDisabled(true);
@@ -796,7 +796,7 @@ void PresetBrowser::draw(CanvasModel& m, std::string& message) {
             ImGui::Spacing();
 
             // 2. Save the current sound.
-            section("SAVE THE CURRENT SOUND");
+            section("Save the current sound");
             const float save_label_w = std::max({ImGui::CalcTextSize("Name").x, ImGui::CalcTextSize("Category").x,
                                                  ImGui::CalcTextSize("Notes").x});
 
@@ -840,7 +840,7 @@ void PresetBrowser::draw(CanvasModel& m, std::string& message) {
             ImGui::Spacing();
 
             // 3. Share as text.
-            section("SHARE AS TEXT");
+            section("Share as text");
             const float share_row_end = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
             if (ImGui::Button("Copy current sound")) {
                 PresetMeta meta;

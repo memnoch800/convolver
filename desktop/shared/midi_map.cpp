@@ -80,6 +80,11 @@ const MidiActionInfo& midi_action_info(int a) {
         {"Keys", "Keys: play notes through the effect", kKindKeys, 0, 0, false, "transpose",
          "Each key plays a plucked string that goes through the canvas and the pedals like your own sound. The "
          "sustain pedal holds the notes."},
+        {"Rack", "Scene 1", kKindTrigger, 0, 1, false, "", "Glides the pedalboard to scene 1."},
+        {"Rack", "Scene 2", kKindTrigger, 0, 1, false, "", "Glides the pedalboard to scene 2."},
+        {"Rack", "Scene 3", kKindTrigger, 0, 1, false, "", "Glides the pedalboard to scene 3."},
+        {"Rack", "Scene 4", kKindTrigger, 0, 1, false, "", "Glides the pedalboard to scene 4."},
+        {"Rack", "Scene knob", kKindValue, 0, 1, false, "", "Blends between the stored scenes, like the Scene knob."},
     };
     return t[a >= 0 && a < kActCount ? a : 0];
 }
@@ -432,6 +437,10 @@ void MidiMapper::value_action(int a, float x, CanvasModel& m, const MidiHost& h)
             std::snprintf(buf, sizeof buf, "macro %d: %.2f", k + 1, m.fx.s.macro[k]);
             break;
         }
+        case kActScenePos:
+            kc::fx_auto_set(m.fx.s, kc::kAutoScene, std::clamp(x, 0.0f, 1.0f));
+            std::snprintf(buf, sizeof buf, "scene knob %.2f", x);
+            break;
         case kActFeedbackAmt:
             m.fx.s.feedback.p[0] = kc::fx_to_norm(kc::fx_params(kc::kFxFeedback)[0], x);
             std::snprintf(buf, sizeof buf, "feedback %.2f", x);
@@ -487,6 +496,14 @@ void MidiMapper::trigger(int a, CanvasModel& m, const MidiHost& h) {
             m.fx.s.feedback.on = !m.fx.s.feedback.on;
             last_action = m.fx.s.feedback.on ? "feedback loop on" : "feedback loop off";
             break;
+        case kActScene1:
+        case kActScene2:
+        case kActScene3:
+        case kActScene4: {
+            const int k = a - kActScene1;
+            last_action = "scene " + std::to_string(k + 1) + (h.scene && h.scene(k) ? "" : " is empty");
+            break;
+        }
         case kActCursorStart:
             cursor_x = 0;
             raster_offset = 0;

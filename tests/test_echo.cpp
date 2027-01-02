@@ -23,7 +23,7 @@ struct Rig {
 };
 static float tone_at(const std::vector<float>& y, int a, int n, double f, double fs) { double c = 0, s = 0; for (int i = 0; i < n; ++i) { double w = 0.5 - 0.5 * std::cos(6.283185307179586 * i / n); c += w * y[(std::size_t)(a + i)] * std::cos(6.283185307179586 * f * i / fs); s += w * y[(std::size_t)(a + i)] * std::sin(6.283185307179586 * f * i / fs); } return (float)(4 * std::hypot(c, s) / n); }
 int main() {
-    CHECK(kFxEcho == 9 && kFxTypes == 10 && std::string(fx_type_name(kFxEcho)) == "Echo" && fx_param_count(kFxEcho) == 7, "type");
+    CHECK(kFxEcho == 9 && kFxTypes == 11 && std::string(fx_type_name(kFxEcho)) == "Echo" && fx_param_count(kFxEcho) == 7, "type");
     { FxSlot d; FxSettings::defaults(d, kFxEcho); CHECK(d.mix == 1.0f && std::fabs(fx_to_plain(fx_params(kFxEcho)[0], d.p[0]) - 375) < 0.5f, "defaults"); }
     { // Echoes of a tone burst: time, level, repeats.
         Rig r; r.set("Time", 250); r.set("Repeats", 0.5f); r.set("Level", 0.6f); r.set("Tone", 20000); r.set("Low cut", 20);

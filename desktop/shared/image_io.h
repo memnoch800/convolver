@@ -1,5 +1,6 @@
-// image_io.h - pictures into the canvas: load (PNG / JPEG / BMP via
-// stb_image), fit into the 256 x 256 grid, and convert to k-space.
+// image_io.h - pictures into the canvas: load (PNG, JPEG, GIF, BMP, TGA, PSD
+// and PNM via stb_image, WebP via libwebp, TIFF / HEIC / AVIF via Windows or
+// macOS; what a file is goes by its content, not its name), fit into the 256 x 256 grid, and convert to k-space.
 //
 // Image -> k-space (the red river hog recipe): greyscale -> fit into
 // 256 x 256 (letterboxed, or cropped to fill) -> centred 2-D FFT,
@@ -12,7 +13,8 @@
 
 namespace kcui {
 
-// Greyscale brightness 0..1, row-major, top row first.
+// Greyscale brightness 0..1, row-major, top row first, turned upright (EXIF).
+// Transparent parts are black. An animation gives its first frame.
 bool load_image_grey(const std::string& path, std::vector<float>& px, int& w, int& h,
                      std::string& error);
 
@@ -25,7 +27,7 @@ void fit_image(const std::vector<float>& src, int w, int h, int n, bool crop,
 void image_to_kspace(const std::vector<float>& img, int n, std::vector<float>& re,
                      std::vector<float>& im);
 
-// True for file names the image loader takes.
+// True for file names that are pictures (some, like .svg, only to say why not).
 bool is_image_file(const std::string& path);
 
 }  // namespace kcui

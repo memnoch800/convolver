@@ -34,7 +34,7 @@ void fx_set(kc::FxSlot& s, int param, float plain);
 float fx_get(const kc::FxSlot& s, int param);
 // Appends a stage with its defaults; returns its index or -1 (chain full,
 // or no free instance of that type).
-int fx_add_stage(kc::FxSettings& s, int type);
+int fx_add_stage(kc::FxSettings& s, int type);  // stored scenes follow every change of the board
 void fx_remove_stage(kc::FxSettings& s, int index);
 // Moves a stage; modulation slots that point at stages follow them.
 void fx_move_stage(kc::FxSettings& s, int from, int to);
@@ -48,6 +48,25 @@ void fx_mod_set_range(const kc::FxSettings& s, kc::FxMod& m, float from, float t
 int fx_latency(const kc::FxSettings& s);
 // How many more stages of this type the chain can take.
 int fx_free_of_type(const kc::FxSettings& s, int type);
+
+// What a new instance has that older projects do not: stereo, spread, limiter.
+void fx_new_instance(FxState& f);
+
+// Scene buttons: glides the board from where it is to scene k.
+class FxSceneGlide {
+public:
+    // False when scene k is not in use.
+    bool start(const FxState& f, int k);
+    // dt_s since the last call. True while it moves the board.
+    bool tick(FxState& f, float dt_s);
+    bool running() const { return to_ >= 0; }
+    void stop() { to_ = -1; }
+
+private:
+    kc::FxScene from_;
+    int to_ = -1;
+    float t_ = 0.0f;
+};
 
 // ---------------------------------------------------------------- frames
 // Frame from samples (cut to kFxFrameMaxS, trailing silence removed).
@@ -127,7 +146,8 @@ void fx_capture_apply(const CaptureResult& r, int first_frame, FxState& f, const
 class FxFeeder {
 public:
     // Returns true when everything is loaded.
-    bool feed(const FxState& f, float bpm, kc::FxRack& rack, float fs, int max_frame);
+    // seq: the host's automation that f already holds (kc::FxSettings::auto_seq).
+    bool feed(const FxState& f, float bpm, kc::FxRack& rack, float fs, int max_frame, std::uint32_t seq = 0);
     // After the rack was (re)initialised: send everything again.
     void invalidate();
 
@@ -138,6 +158,7 @@ private:
     bool morph_set_[kc::kFxFrames] = {};
     bool harm_set_[kc::kFxHarmonics] = {};
     float last_bpm_ = -1.0f, fs_ = 0.0f;
+    std::uint32_t last_seq_ = 0;
     kc::FxSettings pub_;
     std::vector<float> tmp_;
 };

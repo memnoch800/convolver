@@ -130,6 +130,11 @@ enum MidiAction {
     kActFeedbackOn,   // trigger: toggle the rack's feedback loop
     kActFeedbackAmt,  // value: feedback amount
     kActKeysPlay,     // keys: play a plucked string through the effect (kc::KeySynth, at the host)
+    kActScene1,       // trigger: glide to scene 1 (..4)
+    kActScene2,
+    kActScene3,
+    kActScene4,
+    kActScenePos,     // value 0..1: the scene knob
     kActCount
 };
 
@@ -166,6 +171,7 @@ void midi_setup_steps(CanvasModel& m);
 struct MidiHost {
     std::function<void(int which, float value)> set_mix;  // 0 wet, 1 dry
     LiveRunner* live = nullptr;
+    std::function<bool(int k)> scene;  // glide to scene k (0..3); false: not stored
 };
 
 class MidiMapper {

@@ -6,6 +6,7 @@
 
 #include "../core/fx.h"
 #include "../core/levels.h"
+#include "../core/stereo_rack.h"
 #include "../core/key_synth.h"
 #include "../core/test_sound.h"
 #include "../core/zl_convolver.h"
@@ -60,7 +61,7 @@ public:
     std::string status() const;
 
     // Writer side (one thread only): returns false if a fade is in progress.
-    bool try_load_ir(const float* h, int len);
+    bool try_load_ir(const float* h, int len, const float* hr = nullptr);
 
     int sample_rate() const { return (int)sample_rate_.load(); }
     int block_size() const { return B_; }
@@ -70,6 +71,11 @@ public:
     // Effects rack around the response (writer side: the UI thread, with
     // the same lock as try_load_ir).
     kc::FxRack& rack() { return rack_; }
+    // Stereo: the right side. A new response goes to both (both_sides).
+    kc::StereoRight<kc::ZlConvolver>& right() { return right_; }
+    kc::PairTarget both_sides(const float* hr = nullptr) { return kc::PairTarget(sw_, right_.on() && can_stereo() ? &right_.conv : nullptr, hr); }
+    bool can_stereo() const { return play_channels_ > 1; }
+    std::atomic<bool> limiter{true};
     // The built-in guitar chord and drum hit, added to the input.
     kc::TestSound& test_sound() { return test_; }
     kc::KeySynth& key_synth() { return keys_; }
@@ -109,6 +115,10 @@ private:
     kc::TestSound test_;
     kc::KeySynth keys_;
     kc::Levels lev_;
+    kc::StereoRight<kc::ZlConvolver> right_;
+    kc::Limiter lim_;
+    float lim_keep_ = 0.0f;
+    std::vector<float> xr_, yr_;
     int rack_max_frame_ = 0;
     static void rack_main(void* ctx, const float* in, float* out, int n, int off);
     std::vector<float> sbuf_, ddl_, self_;  // sidechain chunk, dry delay, own output

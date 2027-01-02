@@ -13,6 +13,7 @@
 #include "painter.h"
 #include "style.h"
 #include "widgets.h"
+#include "../../core/fx_scenes.h"
 
 namespace kcui {
 namespace {
@@ -21,7 +22,7 @@ namespace {
 const char* type_help(int t) {
     switch (t) {
         case kc::kFxResponse:
-            return "The reverb itself: what the Home and Edit sound pages make. Pedals before it change what goes "
+            return "The reverb itself: what the main window makes from the canvas, the file or the sidechain. Pedals before it change what goes "
                    "into the room, pedals after it change what comes out.";
         case kc::kFxShaper:
             return "Overdrive to fuzz: the harder you play, the more it bites. Draw its curve yourself or pick one. "
@@ -35,6 +36,9 @@ const char* type_help(int t) {
         case kc::kFxEcho:
             return "Repeats what you play, like a delay pedal. Time sets the gap, Repeats how many you hear, Level "
                    "how loud they are. Switch Sync on to follow the song's tempo.";
+        case kc::kFxTalkbox:
+            return "Makes your guitar speak. Plug an envelope, an LFO or the Steps into Position and it moves from "
+                   "ah to oo; turn Cross up and a voice on the sidechain does the talking.";
         case kc::kFxSpectral:
             return "Freezes a moment into an endless pad, blurs it, shifts its pitch, or opens and closes pitch bands "
                    "in a pattern you paint. Adds a short delay to the whole sound, shown at the top of this window.";
@@ -63,6 +67,7 @@ const char* tech_name(int t) {
         case kc::kFxHarmonic: return "Chebyshev-Hammerstein model";
         case kc::kFxKernel: return "second-order Volterra kernel";
         case kc::kFxEcho: return "delay line with a filtered feedback path";
+        case kc::kFxTalkbox: return "formant resonators and a zero-latency channel vocoder";
         default: return "";
     }
 }
@@ -137,6 +142,15 @@ const char* param_help(int t, int k) {
                 case 2: return "How many eigen-terms are used (strongest first). Fewer is cheaper and smoother.";
                 default: return "Level after the stage.";
             }
+        case kc::kFxTalkbox:
+            switch (k) {
+                case 0: return "Overdrive before the mouth: a richer sound gives it more to shape.";
+                case 1: return "Where between the mouth shapes: ah, eh, ee, oh, oo. Move it with an envelope, LFO or macro.";
+                case 2: return "How sharp the resonances are: broad and natural, or narrow and vocal.";
+                case 3: return "Moves the whole mouth up (small) or down (large).";
+                case 4: return "0: the mouth shapes above. 1: the sidechain (a mic, for example) shapes the sound instead.";
+                default: return "Level after the talkbox.";
+            }
         case kc::kFxEcho:
             switch (k) {
                 case 0: return "Time between the repeats.";
@@ -163,7 +177,7 @@ const char* param_help(int t, int k) {
 
 const char* lfo_shape_names[] = {"Sine", "Triangle", "Saw up", "Saw down", "Square", "Random steps", "Drift"};
 const char* env_source_names[] = {"Input", "Sidechain", "Output"};
-const char* mod_source_names[] = {"-", "LFO 1", "LFO 2", "Env 1", "Env 2", "Macro 1", "Macro 2", "Macro 3", "Macro 4"};
+const char* mod_source_names[] = {"-", "LFO 1", "LFO 2", "Env 1", "Env 2", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Steps"};
 
 // Stage k of its type (which curve / map it uses).
 int ordinal(const kc::FxSettings& s, int idx) {
@@ -236,6 +250,7 @@ void Painter::draw_rack_window() {
         tip("Leaves out the pages and pedals that a simple board does not need. Nothing is switched off.");
 
     }
+    draw_scenes();
     // One undo step per click or drag that changes the board.
     const kc::FxSettings before = s;
     const unsigned undo_rev = m_.revision();
@@ -295,13 +310,15 @@ void Painter::draw_rack_chain() {
     }
     const float all = ImGui::GetContentRegionAvail().y;
     const float details = std::clamp(all - 430.0f, std::min(0.35f * all, 190.0f), 260.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
     ImGui::BeginChild("board", ImVec2(0, all - details - ImGui::GetStyle().ItemSpacing.y), ImGuiChildFlags_None);
+    ImGui::PopStyleColor();
     board_.draw(m_.fx, message);
     ImGui::EndChild();
     ImGui::BeginChild("stageedit", ImVec2(0, 0), ImGuiChildFlags_Borders);
     const int sel = board_.selected();
     if (sel == kc::kFxSlots) {
-        section("FEEDBACK LOOP");
+        section("Feedback loop");
         hint("Sends the output back to the input: the sound repeats and builds on itself. Above 1 it plays on its own.");
         draw_rack_params(s.feedback, kc::kFxSlots);
     } else if (sel >= 0 && sel < s.n) {
@@ -381,23 +398,23 @@ void Painter::draw_rack_stage(int i) {
     const int k = ordinal(s, i);
     switch (sl.type) {
         case kc::kFxResponse:
-            hint("Its sound is set on the Home and Edit sound pages.");
+            hint("Its sound is set in the main window.");
             break;
         case kc::kFxShaper:
             if (k < 3) {
-                section("CURVE");
+                section("Curve");
                 draw_curve_editor(s.curve[k]);
             }
             break;
         case kc::kFxSpectral:
             if (k < 2) {
-                section("GAIN MAP  (time across, pitch up)");
+                section("Gain map (time across, pitch up)");
                 draw_map_editor(s.map[k]);
             }
             break;
         case kc::kFxMorph:
         case kc::kFxHarmonic: {
-            section("SOUNDS IN USE");
+            section("Sounds in use");
             const int first = sl.type == kc::kFxHarmonic ? (int)fx_get(sl, 5) - 1 : 0;
             const int count = sl.type == kc::kFxHarmonic ? kc::kFxHarmonics : kc::kFxFrames;
             for (int f = first; f < first + count && f < kc::kFxFrames; ++f) {
@@ -469,16 +486,16 @@ bool Painter::draw_curve_editor(float* c) {
     ImGui::InvisibleButton("##curve", ImVec2(side, side));
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + side, p0.y + side);
-    dl->AddRectFilled(p0, p1, IM_COL32(18, 20, 24, 255), 4.0f);
-    dl->AddLine(ImVec2(p0.x, p0.y + side / 2), ImVec2(p1.x, p0.y + side / 2), IM_COL32(255, 255, 255, 30));
-    dl->AddLine(ImVec2(p0.x + side / 2, p0.y), ImVec2(p0.x + side / 2, p1.y), IM_COL32(255, 255, 255, 30));
-    dl->AddLine(ImVec2(p0.x, p0.y + side), ImVec2(p0.x + side, p0.y), IM_COL32(255, 255, 255, 22));
+    dl->AddRectFilled(p0, p1, col::kFilm, col::kRound);
+    dl->AddLine(ImVec2(p0.x, p0.y + side / 2), ImVec2(p1.x, p0.y + side / 2), col::kFilmLine);
+    dl->AddLine(ImVec2(p0.x + side / 2, p0.y), ImVec2(p0.x + side / 2, p1.y), col::kFilmLine);
+    dl->AddLine(ImVec2(p0.x, p0.y + side), ImVec2(p0.x + side, p0.y), col::kFilmLine);
     auto to_scr = [&](float x, float y) {
         return ImVec2(p0.x + (x + 1.0f) * 0.5f * side, p0.y + (1.0f - (std::clamp(y, -1.5f, 1.5f) + 1.0f) * 0.5f) * side);
     };
     for (int i = 1; i < N; ++i) {
         const float x0 = -1.0f + 2.0f * (i - 1) / (N - 1), x1 = -1.0f + 2.0f * i / (N - 1);
-        dl->AddLine(to_scr(x0, c[i - 1]), to_scr(x1, c[i]), col::kAccent, 2.0f);
+        dl->AddLine(to_scr(x0, c[i - 1]), to_scr(x1, c[i]), col::kTrace, 2.0f);
     }
     if (ImGui::IsItemActive()) {
         const ImVec2 m = ImGui::GetIO().MousePos;
@@ -562,12 +579,12 @@ bool Painter::draw_map_editor(float* map) {
         for (int b = 0; b < F; ++b) {
             const float v = map[t * F + b];
             const float a = std::clamp((v + 60.0f) / 72.0f, 0.0f, 1.0f);
-            const ImU32 c = v > 0.0f ? IM_COL32(255, (int)(160 + 60 * a), 64, 255)
-                                     : IM_COL32((int)(20 + 36 * a), (int)(22 + 187 * a), (int)(26 + 198 * a), 255);
+            const ImU32 c = v > 0.0f ? col::mix(col::kTrace, col::kFilmHot, std::min(1.0f, v / 12.0f))
+                                     : col::mix(IM_COL32(24, 27, 32, 255), col::kTrace, a * a);
             const ImVec2 a0(p0.x + t * cw, p0.y + (F - 1 - b) * ch);
             dl->AddRectFilled(a0, ImVec2(a0.x + cw - 1.0f, a0.y + ch - 1.0f), c);
         }
-    for (int t = 0; t <= T; t += 8) dl->AddLine(ImVec2(p0.x + t * cw, p0.y), ImVec2(p0.x + t * cw, p0.y + h), IM_COL32(255, 255, 255, 50));
+    for (int t = 0; t <= T; t += 8) dl->AddLine(ImVec2(p0.x + t * cw, p0.y), ImVec2(p0.x + t * cw, p0.y + h), col::kFilmLine);
     if (ImGui::IsItemHovered() || ImGui::IsItemActive()) {
         const ImVec2 m = ImGui::GetIO().MousePos;
         const int t = std::clamp((int)((m.x - p0.x) / cw), 0, T - 1);
@@ -588,8 +605,12 @@ bool Painter::draw_map_editor(float* map) {
 // ---------------------------------------------------------------- modulation
 void Painter::draw_mod_source(int src) {
     kc::FxSettings& s = m_.fx.s;
+    if (src == kc::kModSteps) {
+        draw_steps();
+        return;
+    }
     if (src >= kc::kModMacro1) {
-        section("MACRO");
+        section("Macro");
         KnobOpt o;
         o.def = 0.0f;
         knob("Value", &s.macro[std::min(src - kc::kModMacro1, kc::kFxMacros - 1)], 0.0f, 1.0f, "%.2f", o);
@@ -597,7 +618,7 @@ void Painter::draw_mod_source(int src) {
         return;
     }
     if (src >= kc::kModEnv1) {
-        section("ENVELOPE");
+        section("Envelope");
         hint("Follows how loud you play and moves the knobs it is plugged into.");
         kc::FxEnv& e = s.env[std::min(src - kc::kModEnv1, kc::kFxEnvs - 1)];
         ImGui::SetNextItemWidth(140.0f);
@@ -628,6 +649,9 @@ void Painter::draw_mod_source(int src) {
     ImGui::SameLine();
     ImGui::Checkbox("Sync", &l.sync);
     tip("Follow the song's tempo.");
+    ImGui::SameLine();
+    ImGui::Checkbox("Restart on notes", &l.retrig);
+    tip("Every note you play starts the wave again: a clear pick attack, or a MIDI note.");
     KnobOpt o;
     o.log = true;
     o.def = l.sync ? 4.0f : 0.5f;
@@ -639,6 +663,125 @@ void Painter::draw_mod_source(int src) {
     off.def = 0.0f;
     knob("Offset", &l.offset, -1.0f, 1.0f, "%+.2f", off);
     tip("Shifts the whole wave. 0: it swings both ways around the knob. +1: only upwards. -1: only downwards.");
+}
+
+void Painter::draw_steps() {
+    kc::FxSteps& q = m_.fx.s.steps;
+    section("Steps");
+    hint("A pattern that moves the knobs it is plugged into, in time with the song. Drag across the bars to draw it.");
+    const float now = rack_ && rack_->ready() ? rack_->mod_value(kc::kModSteps) : 0.0f;
+    const float h = 84.0f, w = std::min(ImGui::GetContentRegionAvail().x - 250.0f, 480.0f);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##steps", ImVec2(std::max(160.0f, w), h), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    const float cw = std::max(160.0f, w) / (float)q.n;
+    if (ImGui::IsItemActive()) {
+        const ImVec2 m = ImGui::GetIO().MousePos;
+        const int i = std::clamp((int)((m.x - p0.x) / cw), 0, q.n - 1);
+        q.v[i] = ImGui::IsMouseDown(ImGuiMouseButton_Right) ? 0.0f : std::clamp(1.0f - 2.0f * (m.y - p0.y) / h, -1.0f, 1.0f);
+        ImGui::SetTooltip("step %d: %+.2f", i + 1, q.v[i]);
+    } else {
+        tip("Drag: set a step. Right-click: back to the middle.");
+    }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p1(p0.x + cw * (float)q.n, p0.y + h);
+    dl->AddRectFilled(p0, p1, col::kFilm, col::kRound);
+    const float mid = p0.y + 0.5f * h;
+    for (int i = 0; i < q.n; ++i) {
+        const float x = p0.x + cw * (float)i, y = mid - 0.5f * h * q.v[i];
+        dl->AddRectFilled(ImVec2(x + 2.0f, std::min(y, mid) - 1.0f), ImVec2(x + cw - 2.0f, std::max(y, mid) + 1.0f), col::kTrace);
+    }
+    dl->AddLine(ImVec2(p0.x, mid), ImVec2(p1.x, mid), col::kFilmLine);
+    dl->AddLine(ImVec2(p0.x, mid - 0.5f * h * now), ImVec2(p1.x, mid - 0.5f * h * now), IM_COL32(255, 255, 255, 110));
+    ImGui::SameLine();
+    KnobOpt o;
+    o.integer = true;
+    o.def = 8.0f;
+    float n = (float)q.n;
+    if (knob("Steps", &n, 1.0f, (float)kc::kFxSteps, "%d", o)) q.n = std::clamp((int)std::lround(n), 1, kc::kFxSteps);
+    tip("How many steps before it starts over.");
+    ImGui::SameLine();
+    KnobOpt b;
+    b.log = true;
+    b.def = 0.25f;
+    knob("Beats", &q.beats, 1.0f / 16.0f, 8.0f, "%.3g", b);
+    tip("Length of one step in beats: 0.25 is a sixteenth note.");
+    ImGui::SameLine();
+    KnobOpt g;
+    g.def = 0.0f;
+    knob("Glide", &q.glide, 0.0f, 1.0f, "%.2f", g);
+    tip("0: jumps from step to step. 1: slides all the way.");
+}
+
+// Scenes, stereo and the limiter, above the board.
+void Painter::draw_scenes() {
+    kc::FxSettings& s = m_.fx.s;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("Scenes");
+    tip("Four snapshots of all knobs, lamps and cables. Store one, change the board, store another, then glide between them.");
+    int used = 0;
+    for (int k = 0; k < kc::kFxScenes; ++k) {
+        ImGui::SameLine();
+        ImGui::PushID(k);
+        kc::FxScene& c = s.scene[k];
+        used += c.used;
+        char t[16];
+        std::snprintf(t, sizeof t, "%d##scene", k + 1);
+        if (!c.used) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.55f * ImGui::GetStyle().Alpha);
+        if (ImGui::Button(t, ImVec2(30.0f, 0.0f))) {
+            if (c.used) {
+                m_.push_undo_all();
+                go_scene(k);
+            } else {
+                m_.push_undo_all();
+                kc::fx_scene_store(s, c);
+                s.scene_pos = kc::fx_scene_position(s.scene, k);
+                message = "Stored scene " + std::to_string(k + 1);
+            }
+        }
+        if (!c.used) ImGui::PopStyleVar();
+        tip("%s", c.used ? "Go to this scene. Right-click: store the board here, or clear it." : "Empty. Click to store the board as it is now.");
+        if (ImGui::BeginPopupContextItem("##scenemenu")) {
+            if (ImGui::MenuItem("Store the board here")) {
+                m_.push_undo_all();
+                kc::fx_scene_store(s, c);
+                s.scene_pos = kc::fx_scene_position(s.scene, k);
+            }
+            if (ImGui::MenuItem("Clear", nullptr, false, c.used)) {
+                m_.push_undo_all();
+                c = kc::FxScene();
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(used < 2);
+    ImGui::SetNextItemWidth(130.0f);
+    float pos = s.scene_pos;
+    if (ImGui::SliderFloat("##scenepos", &pos, 0.0f, 1.0f, "blend %.2f")) {
+        scene_glide_.stop();
+        kc::fx_auto_set(s, kc::kAutoScene, pos);
+    }
+    ImGui::EndDisabled();
+    tip("Blends through the stored scenes in order. Your DAW can automate it (Scene), and a pedal can move it (MIDI: Rack > Scene knob).");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(70.0f);
+    ImGui::DragFloat("##sceneglide", &m_.fx.scene_glide_s, 0.01f, 0.0f, 10.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+    tip("How long the scene buttons take to get there.");
+    ImGui::SameLine(0.0f, 24.0f);
+    ImGui::Checkbox("Stereo", &m_.fx.stereo);
+    tip("Left and right each get their own reverb and pedals. Costs about twice the CPU. Instant live mode and mono "
+        "outputs always play in mono.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!m_.fx.stereo);
+    ImGui::SetNextItemWidth(110.0f);
+    float wd = 100.0f * s.width;
+    if (ImGui::SliderFloat("##width", &wd, 0.0f, 100.0f, "width %.0f%%")) s.width = std::clamp(wd / 100.0f, 0.0f, 1.0f);
+    ImGui::EndDisabled();
+    tip("Spreads the reverb and chorus to the sides, also for a mono guitar. 0: the sides differ only as your input does.");
+    ImGui::SameLine(0.0f, 24.0f);
+    ImGui::Checkbox("Limiter", &m_.fx.limiter);
+    tip("Holds the output at 0 dB, so runaway feedback cannot get dangerously loud. Below that it changes nothing.");
 }
 
 void Painter::draw_rack_mod() {
@@ -659,6 +802,9 @@ void Painter::draw_rack_mod() {
         ImGui::SameLine();
         ImGui::Checkbox("Sync", &l.sync);
         tip("Follow the tempo (the host's, or the canvas tempo): one cycle every Beats.");
+        ImGui::SameLine();
+        ImGui::Checkbox("Restart", &l.retrig);
+        tip("Every note (a clear attack, or a MIDI note) starts the wave again.");
         KnobOpt o;
         o.log = true;
         if (l.sync) {
@@ -715,7 +861,7 @@ void Painter::draw_rack_mod() {
         ImGui::SameLine(0.0f, 18.0f);
     }
     ImGui::NewLine();
-    section("MACROS");
+    section("Macros");
     for (int k = 0; k < kc::kFxMacros; ++k) {
         ImGui::PushID(20 + k);
         char t[16];
@@ -730,10 +876,10 @@ void Painter::draw_rack_mod() {
     }
     ImGui::NewLine();
     ImGui::EndChild();
-    section("ROUTING  (source -> stage parameter)");
+    section("Cables (source to knob)");
     hint("Each row adds source x Amount + Offset to a parameter, as a share of the knob's travel. From and To are "
          "the same thing in the knob's own units: where it goes at the source's lowest and highest. Rows add up.");
-    if (ImGui::BeginTable("mods", 8, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
+    if (ImGui::BeginTable("mods", 9, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
         ImGui::TableSetupColumn("Source", 0, 100.0f);
         ImGui::TableSetupColumn("Stage", 0, 130.0f);
         ImGui::TableSetupColumn("Parameter", 0, 130.0f);
@@ -741,6 +887,7 @@ void Painter::draw_rack_mod() {
         ImGui::TableSetupColumn("Offset", 0, 80.0f);
         ImGui::TableSetupColumn("From", 0, 105.0f);
         ImGui::TableSetupColumn("To", 0, 105.0f);
+        ImGui::TableSetupColumn("Smooth", 0, 70.0f);
         ImGui::TableSetupColumn("Now", 0, 50.0f);
         ImGui::TableHeadersRow();
         for (int r = 0; r < kc::kFxModSlots; ++r) {
@@ -795,6 +942,10 @@ void Painter::draw_rack_mod() {
                 else ImGui::TextDisabled("-");
             }
             ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-1);
+            ImGui::DragFloat("##smooth", &m.smooth_ms, 1.0f, 0.0f, 2000.0f, "%.0f ms", ImGuiSliderFlags_AlwaysClamp);
+            tip("Slows this cable's movement down: steps become slides, a nervous envelope calms down.");
+            ImGui::TableNextColumn();
             if (m.src != kc::kModNone) ImGui::Text("%+.2f", meter_of(m.src) * m.amount + m.offset);
             else ImGui::TextDisabled("off");
             tip("What this row adds now (source x amount + offset).");
@@ -848,7 +999,7 @@ void Painter::draw_rack_frames() {
         ImGui::SameLine();
         ImGui::TextDisabled("applies when the audio restarts");
     }
-    section("FILL FROM THE CANVAS");
+    section("Fill from the canvas");
     ImGui::SetNextItemWidth(180.0f);
     static const char* modes[kFxStripModes];
     for (int k = 0; k < kFxStripModes; ++k) modes[k] = fx_strip_mode_name(k);
@@ -865,7 +1016,7 @@ void Painter::draw_rack_frames() {
         message = "Frames filled from the canvas";
     }
     tip("Builds eight responses from the canvas now (they do not follow later edits; fill again to update).");
-    section("FRAMES");
+    section("Frames");
     for (int k = 0; k < kc::kFxFrames; ++k) {
         ImGui::PushID(k);
         ImGui::BeginGroup();
@@ -880,7 +1031,7 @@ void Painter::draw_rack_frames() {
         ImGui::SameLine();
         if (ImGui::SmallButton("File")) {
             pending_drop_ = k + 1;
-            want_open_ = true;
+            want_open_ = 1;
         }
         tip("Choose an audio file for this frame (its first 2 s).");
         ImGui::SameLine();
@@ -910,7 +1061,7 @@ void Painter::draw_rack_capture() {
          "response). 1) Save the sweep. 2) Play it through the effect and record the result from its very "
          "first sample (in a DAW: put the sweep on a track with the effect and bounce / render it). "
          "3) Load the recording here. The model lands in four frames and a Harmonic stage.");
-    section("1  THE SWEEP");
+    section("1. The sweep");
     KnobOpt o;
     o.log = true;
     o.def = 20.0f;
@@ -956,7 +1107,7 @@ void Painter::draw_rack_capture() {
         }
     }
     tip("Writes the sweep file. Keep these settings until you load the recording.");
-    section("2  LOAD THE RECORDING");
+    section("2. Load the recording");
     ImGui::Checkbox("Find the start", &cap_align_);
     tip("Off: the recording starts exactly where the sweep file starts (an offline bounce does), and the "
         "effect's own delay is kept. On: start at the strongest peak (for recordings that were not lined up, "
@@ -968,7 +1119,7 @@ void Painter::draw_rack_capture() {
     ImGui::SameLine();
     if (ImGui::Button("Choose recording...")) {
         pending_drop_ = 100;
-        want_open_ = true;
+        want_open_ = 1;
     }
     tip("Pick the recorded file (wav, mp3, flac).");
     ImGui::SameLine();
@@ -980,7 +1131,7 @@ void Painter::draw_rack_capture() {
     ImGui::SetNextItemWidth(-1);
     ImGui::InputTextWithHint("##recpath", "path of the recording, for 'Load path'", drop_path_, sizeof drop_path_);
     if (!cap_msg_.empty()) {
-        section("RESULT");
+        section("Result");
         ImGui::TextWrapped("%s", cap_msg_.c_str());
         for (int k = 0; k < kc::kFxHarmonics; ++k) {
             const FxFrame* fr = m_.fx.frame[cap_first_ - 1 + k].get();
@@ -1002,7 +1153,7 @@ void Painter::draw_rack_kernel() {
          "to the output. Diagonal entries are squares (rectifier-like, octave-up), off-diagonal entries are "
          "products of different moments (intermodulation with memory). The rack runs it as a sum of "
          "squared filters, so any picture works.");
-    section("FROM THE CANVAS PICTURE");
+    section("From the canvas picture");
     ImGui::SetNextItemWidth(120.0f);
     ImGui::SliderInt("Size", &f.kernel_size, 4, kc::kFxKernelN);
     tip("n x n: the picture is shrunk to this many taps each way (more = longer memory, more CPU).");
@@ -1016,7 +1167,7 @@ void Painter::draw_rack_kernel() {
         message = "Kernel from the canvas picture";
     }
     tip("Takes the decoded picture now (the kernel does not follow later edits).");
-    section("OR A SHAPE");
+    section("Or a shape");
     ImGui::SetNextItemWidth(140.0f);
     static const char* shapes[kFxKernelShapes];
     for (int k = 0; k < kFxKernelShapes; ++k) shapes[k] = fx_kernel_shape_name(k);
@@ -1030,7 +1181,7 @@ void Painter::draw_rack_kernel() {
     ImGui::SameLine();
     if (ImGui::Button("Make")) fx_kernel_shape(kernel_shape_, f.kernel_size, (unsigned)kernel_seed_, f);
     if (f.s.kernel_n > 0) {
-        section("THE KERNEL NOW");
+        section("The kernel now");
         std::vector<float> K;
         fx_kernel_matrix(f.s, K);
         const int n = f.s.kernel_n;
@@ -1044,8 +1195,7 @@ void Painter::draw_rack_kernel() {
         for (int i = 0; i < n; ++i)
             for (int j = 0; j < n; ++j) {
                 const float v = K[(size_t)i * n + j] / pk;
-                const int a = (int)(255 * std::min(1.0f, std::fabs(v)));
-                const ImU32 col = v >= 0 ? IM_COL32(a / 4, (a * 209) / 255, (a * 224) / 255, 255) : IM_COL32(a, (a * 120) / 255, a / 5, 255);
+                const ImU32 col = col::mix(col::kFilm, v >= 0 ? col::kTrace : col::kFilmHot, std::min(1.0f, std::fabs(v)));
                 dl->AddRectFilled(ImVec2(p0.x + j * c, p0.y + i * c), ImVec2(p0.x + (j + 1) * c, p0.y + (i + 1) * c), col);
             }
         ImGui::SameLine();

@@ -14,7 +14,7 @@ void SoundPanel::draw(CanvasModel& m, const Host& h, std::string& message) {
     (void)message;
     Params& p = m.prm;
     ImGui::PushID("sound");
-    section("THE SOUND");
+    section("The sound");
     {
         FontScope f(true, 1.25f);
         ImGui::TextWrapped("%s", sound_name(m).c_str());

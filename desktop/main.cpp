@@ -89,9 +89,10 @@ int main() {
         std::lock_guard<std::mutex> l(eng_mu);
         if (!eng.running()) return true;
         if (live && live->enabled()) return true;  // live mode: resent when it ends
-        kcui::LiveRunner::canvas_fade(eng.switcher(), (float)eng.sample_rate(), Engine::kConvBlock,
+        auto both = eng.both_sides();
+        kcui::LiveRunner::canvas_fade(both, (float)eng.sample_rate(), Engine::kConvBlock,
                                       self ? self->worker().fade_ms() : 15.0f);
-        return eng.try_load_ir(h, n);
+        return eng.try_load_ir(h, n, self ? self->worker().right_ir() : nullptr);
     });
     self = &painter;
     // Live mode: the second sound (a capture channel or the audio file) as
@@ -99,7 +100,8 @@ int main() {
     auto runner = std::make_unique<kcui::LiveRunner>(
         [&](kcui::LiveRunner& r) {
             std::lock_guard<std::mutex> l(eng_mu);
-            if (eng.running()) r.step(eng.live_ir(), eng.switcher(), (float)eng.sample_rate(), Engine::kConvBlock);
+            auto both = eng.both_sides();
+            if (eng.running()) r.step(eng.live_ir(), both, (float)eng.sample_rate(), Engine::kConvBlock);
         },
         [&] { painter.worker().resend(); });
     {
@@ -110,7 +112,8 @@ int main() {
                      {"Interface channel (see Audio)", "Audio file (see Audio)", "Own output (self-convolution)"},
                      [&] { return eng.side_peak.load(); });
     // Effects rack: settings and frames from the UI thread.
-    kcui::FxFeeder feeder;
+    kcui::FxFeeder feeder, feeder_r;
+    kcui::fx_new_instance(painter.model().fx);
     painter.set_rack(&eng.rack(), [&](bool) {
         std::lock_guard<std::mutex> l(eng_mu);
         if (!eng.running()) {
@@ -118,7 +121,29 @@ int main() {
             return;
         }
         const kcui::CanvasModel& m = painter.model();
-        feeder.feed(m.fx, kcui::effective_bpm(m.prm, 0.0f), eng.rack(), (float)eng.sample_rate(), eng.rack_max_frame());
+        const float bpm = kcui::effective_bpm(m.prm, 0.0f), fs = (float)eng.sample_rate();
+        auto& right = eng.right();
+        eng.limiter = m.fx.limiter;
+        if (!(m.fx.stereo && eng.can_stereo())) {
+            if (right.on()) right.stop();
+        } else if (!right.on() && right.idle()) {
+            int ir_fs = painter.worker().last_fs();
+            std::vector<float> ir = painter.worker().last_ir(true);
+            if (live && live->enabled()) {
+                int lf = 0;
+                std::vector<float> snap = live->snapshot(&lf);
+                if (!snap.empty()) {
+                    ir = std::move(snap);
+                    ir_fs = lf;
+                }
+            }
+            if (ir_fs != eng.sample_rate()) ir.clear();
+            feeder_r.invalidate();
+            right.prepare(ir.data(), (int)ir.size(), false,
+                          [&] { return feeder_r.feed(m.fx, bpm, right.rack, fs, eng.rack_max_frame()); });
+        }
+        feeder.feed(m.fx, bpm, eng.rack(), fs, eng.rack_max_frame());
+        if (right.on()) feeder_r.feed(m.fx, bpm, right.rack, fs, eng.rack_max_frame());
     });
     painter.set_mix_handler([&](int which, float v) { (which == 0 ? eng.wet : eng.dry) = v; });
     painter.has_audio_window = true;
@@ -146,7 +171,10 @@ int main() {
                 m.stamped = true;
                 m.live_pos = eng.live_ir().position();
                 painter.play_midi(m, eng.key_synth(), 0);
-                if ((m.status & 0xF0) == 0x90 && m.d2 > 0) key_hit = true;
+                if ((m.status & 0xF0) == 0x90 && m.d2 > 0) {
+                    key_hit = true;
+                    eng.rack().note_on();
+                }
                 painter.midi_queue().push(m);
             })) {
             midi_msg = midi_devs[idx] + " is in use by another program, such as your DAW. Close that program or switch "
@@ -262,6 +290,8 @@ int main() {
             if (is_kspace(p) || kcui::is_image_file(p) || is_preset(p) ||
                 (kcui::is_audio_file(p) && painter.model().prm.ir_source == 1 && !painter.model().prm.live_on)) {
                 painter.handle_drop(p);
+            } else if (!kcui::is_audio_file(p)) {
+                painter.handle_drop(p);  // says that it cannot be used
             } else {
                 std::snprintf(file_in, sizeof file_in, "%s", p.c_str());
                 audio_msg = "audio file set; choose File input and Start";
@@ -398,8 +428,8 @@ int main() {
                 tip("%s", help);
                 ImGui::SameLine();
             };
-            vmeter("IN", eng.in_peak.load(), "Level coming in. Green is healthy, red is very hot.");
-            vmeter("OUT", eng.out_peak.load(), "Level going out. Keep it out of the red.");
+            vmeter("In", eng.in_peak.load(), "Level coming in. Green is healthy, red is very hot.");
+            vmeter("Out", eng.out_peak.load(), "Level going out. Keep it out of the red.");
             auto level = [&](const char* label, std::atomic<float>& a, float lo_db, float hi_db, float def_db, const char* help) {
                 KnobOpt o;
                 o.def = def_db;
@@ -430,22 +460,26 @@ int main() {
             ImGui::BeginGroup();
             ImGui::Dummy(ImVec2(0.0f, 0.5f * (kh - 34.0f) - 2.0f));
             bool b = eng.bypass.load();
-            if (toggle_button("BYPASS", &b, ImVec2(100.0f, 34.0f), col::kHot)) eng.bypass = b;
+            if (toggle_button("Bypass", &b, ImVec2(100.0f, 34.0f), col::kHot)) eng.bypass = b;
             tip("Hear your instrument without the effect, for comparison.");
             ImGui::EndGroup();
+            char info[96];
+            if (eng.running()) std::snprintf(info, sizeof info, "%.1f kHz, zero latency", eng.sample_rate() / 1000.0f);
+            else std::snprintf(info, sizeof info, "Audio is off");
+            nameplate(info, ImGui::GetCursorStartPos().y, kh);
         });
 
         ImGui::Render();
         int w, h;
         glfwGetFramebufferSize(win, &w, &h);
         glViewport(0, 0, w, h);
-        glClearColor(0.05f, 0.06f, 0.07f, 1.0f);
+        glClearColor(0.106f, 0.114f, 0.129f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(win);
-        if (painter.take_open_request()) {
+        if (const int kind = painter.take_open_request()) {
             std::string path;
-            if (kcui::open_audio_file_dialog(nullptr, path)) painter.handle_drop(path);
+            if (kcui::open_file_dialog(nullptr, path, kind)) painter.handle_drop(path);
         }
     }
 

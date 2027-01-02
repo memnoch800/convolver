@@ -186,7 +186,7 @@ long long KspaceEditor::handle_message(void* hwnd, unsigned msg, unsigned long l
         }
         case kMsgOpenFile: {
             std::string path;
-            if (kcui::open_audio_file_dialog(hwnd, path)) {
+            if (kcui::open_file_dialog(hwnd, path, (int)wp)) {
                 std::lock_guard<std::recursive_mutex> ul(plugin_->ui_mutex());
                 plugin_->painter().handle_drop(path);
             }
@@ -225,13 +225,13 @@ void KspaceEditor::render() {
     RECT rc;
     GetClientRect(hwnd, &rc);
     glViewport(0, 0, rc.right - rc.left, rc.bottom - rc.top);
-    glClearColor(0.05f, 0.06f, 0.07f, 1.0f);
+    glClearColor(0.106f, 0.114f, 0.129f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     SwapBuffers((HDC)hdc_);
     // "Choose audio file": the modal dialog runs from the message loop,
     // outside this frame (its own loop keeps sending WM_TIMER).
-    if (plugin_->painter().take_open_request()) PostMessageW(hwnd, kMsgOpenFile, 0, 0);
+    if (const int kind = plugin_->painter().take_open_request()) PostMessageW(hwnd, kMsgOpenFile, (WPARAM)kind, 0);
 }
 
 #elif !defined(__APPLE__)  // no editor on other platforms (macOS: kc_editor_mac.mm)
@@ -260,10 +260,10 @@ void KspaceEditor::draw() {
             meter(name, v, ImVec2(14.0f, kh - lh));
             ImGui::EndGroup();
         };
-        vmeter("IN", plugin_->meter_in());
+        vmeter("In", plugin_->meter_in());
         kcui::tip("Input level (your guitar, bass or track). Green is healthy; red means it is very hot.");
         ImGui::SameLine();
-        vmeter("OUT", plugin_->meter_out());
+        vmeter("Out", plugin_->meter_out());
         kcui::tip("Output level after the effect. Keep it out of the red; turn Output down if needed.");
         ImGui::SameLine(0.0f, 22.0f);
         // ---- mix knobs: each is a host parameter (begin / perform / end edits for automation).
@@ -303,7 +303,7 @@ void KspaceEditor::draw() {
         bool byp = plugin_->param_plain(kBypass) >= 0.5;
         {
             FontScope f(true);
-            if (toggle_button("BYPASS", &byp, ImVec2(100.0f, 34.0f), col::kHot)) {
+            if (toggle_button("Bypass", &byp, ImVec2(100.0f, 34.0f), col::kHot)) {
                 plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 0);
                 plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 1);
                 plugin_->edit_param(kBypass, byp ? 1.0 : 0.0, 2);
@@ -312,26 +312,9 @@ void KspaceEditor::draw() {
         kcui::tip("Pass your sound straight through, unprocessed, for a quick before / after comparison.");
         ImGui::EndGroup();
         // ---- name and engine info, right-aligned
-        const char* title = "K-SPACE CONVOLVER";
         char info[96];
-        std::snprintf(info, sizeof info, "%.1f kHz  \xc2\xb7  zero latency", fs / 1000.0f);
-        float tw;
-        {
-            FontScope f(true, 1.15f);
-            tw = ImGui::CalcTextSize(title).x;
-        }
-        const float iw = ImGui::CalcTextSize(info).x;
-        const float right = ImGui::GetWindowContentRegionMax().x;
-        ImGui::SameLine();
-        const float x = std::max(ImGui::GetCursorPosX() + 20.0f, right - std::max(tw, iw));
-        ImGui::SetCursorPos(ImVec2(x, row_y + 0.5f * kh - lh));
-        ImGui::BeginGroup();
-        {
-            FontScope f(true, 1.15f);
-            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col::kAccent), "%s", title);
-        }
-        ImGui::TextDisabled("%s", info);
-        ImGui::EndGroup();
+        std::snprintf(info, sizeof info, "%.1f kHz, zero latency", fs / 1000.0f);
+        nameplate(info, row_y, kh);
         kcui::tip("No added delay: the effect is computed so that nothing you play is late, which "
                   "matters when you monitor through it live.");
     });

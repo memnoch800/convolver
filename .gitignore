@@ -1,6 +1,8 @@
 build*/
 data/
+!tests/data/
 *.ini
 *.pgm
 test_image.bmp
 dist/
+__pycache__/

@@ -16,6 +16,7 @@
 #include "../../core/kspace_ir.h"
 #include "../../core/fx.h"
 #include "../../core/live_ir.h"
+#include "shape.h"
 
 namespace kcui {
 
@@ -63,7 +64,7 @@ struct Params {
     bool midi_on = false;
     // v7: the response from an audio file (Canvas::clip) instead of the
     // canvas. live_on still takes priority over both.
-    int ir_source = 0;            // 0 canvas, 1 audio file
+    int ir_source = 0;            // 0 canvas, 1 audio file, 2 shape (its knobs: fx.s.shape)
     float file_start_s = 0.0f;    // where in the file the response starts
     float file_len_s = 3.0f;      // how much of it is used
     bool file_reverse = false;    // play that part backwards
@@ -81,6 +82,9 @@ struct Params {
     int art_seed = 1;          // random choices of motion and spike
     // Saved after the rack (optional, see serialize): brightness of the response.
     float tone = 0.0f;         // -1 dark .. 0 as made .. 1 bright
+    ShapeChoice shape;         // the shape source
+    // The moment to build, from shape_now(): not saved, not compared.
+    ShapeNow shape_at;
     bool artefacts_on() const;
     bool operator==(const Params& o) const;
     bool operator!=(const Params& o) const { return !(*this == o); }
@@ -105,6 +109,8 @@ struct Canvas {
     Layer bg;     // loaded k-space or phantom
     Layer paint;  // everything the brushes do
     std::shared_ptr<const AudioClip> clip;  // audio-file response (may be empty)
+    std::shared_ptr<const ShapeMesh> mesh;  // the shapes "Your 3D file" and "Your film"
+    std::shared_ptr<const ShapeFilm> film;
     float peak = 1.0f;  // 0 dB reference, fixed when the background is loaded
     void set_peak();     // from the background
     // Where the background came from, so a preset can refer to it instead of
@@ -233,6 +239,11 @@ struct FxState {
     bool kernel_zero_mean = true;
     // kc::FxRack::Config::fast_frames; applied when the host makes the rack.
     bool fast_frames = true;
+    // Off in projects from before 0.15, which keep their sound; a new
+    // instance starts with both on (fx_new_instance).
+    bool stereo = false;    // both channels processed on their own
+    bool limiter = false;   // kc::Limiter at the output
+    float scene_glide_s = 0.5f;  // how long a scene button takes
 };
 // Rack blob ("FX01", appended to the state from version 9). Frames are
 // written as 16-bit samples unless with_frames is false (text presets).
@@ -351,7 +362,8 @@ private:
 };
 
 // Impulse response for the canvas: returns the length written to out.
+// ear: 1 = the right one, which hears a shape from a little further round (else the same).
 int build_ir(const Canvas& c, const Params& p, float fs, std::vector<float>& out,
-             float host_bpm = 0.0f);
+             float host_bpm = 0.0f, int ear = 0);
 
 }  // namespace kcui

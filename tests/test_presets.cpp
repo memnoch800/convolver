@@ -180,7 +180,16 @@ static void pasted() {
         const CanvasModel& want = v ? old : a;
         auto good = [&](const char* what, const std::string& s) {
             const ParsedPreset p = parse(s);
-            CHECK(equal_all(want, p.model, 1e-3), "%s, KSC%d", what, v ? 1 : 2);
+#ifdef __GLIBCXX__
+            const bool same = equal_all(want, p.model, 1e-3);
+#else
+            // The old sample holds noise drawn with GCC's std::normal_distribution,
+            // which other libraries draw in another order: everything else must match.
+            const bool same = v ? want.prm == p.model.prm && want.midi == p.model.midi && same_rack(want.fx, p.model.fx, false) &&
+                                      same_layer(want.cv.paint, p.model.cv.paint, 1e-3)
+                                : equal_all(want, p.model, 1e-3);
+#endif
+            CHECK(same, "%s, KSC%d", what, v ? 1 : 2);
         };
         auto ins = [&](const std::string& x) { return t.substr(0, 99) + x + t.substr(99, 700) + x + t.substr(799) + x; };
         good("plain", t);
@@ -221,7 +230,7 @@ static void pasted() {
             if (b == t) continue;
             ParsedPreset p;
             // The old format's zero runs: some changes unpack to the very same data, which is no damage.
-            CHECK(!parse_preset_text(b, p, e) || (v && equal_all(want, p.model, 0)), "changed character %zu noticed, KSC%d", at, v ? 1 : 2);
+            CHECK(!parse_preset_text(b, p, e) || (v && equal_all(parse(t).model, p.model, 0)), "changed character %zu noticed, KSC%d", at, v ? 1 : 2);
         }
     }
     std::string e;

@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "chord_ear.h"
 #include "canvas_model.h"
 #include "fx_model.h"
 #include "live_runner.h"
@@ -41,7 +42,10 @@ public:
     explicit IrWorker(Sink sink);
     ~IrWorker();
     void post(const Canvas& c, const Params& p, float fs);
-    std::vector<float> last_ir();
+    std::vector<float> last_ir(bool right = false);
+    // Worker thread, inside the sink: the right side's response, as long as the left one
+    // that the sink was given; null when both are the same.
+    const float* right_ir() const { return right_; }
     int last_fs();
     // Resend the last response to the sink (e.g. after an audio restart).
     void resend();
@@ -50,6 +54,8 @@ public:
     void set_host_bpm(float bpm) { host_bpm_.store(bpm, std::memory_order_relaxed); }
     // Change smoothing (ms) of the response being handed to the sink, so
     // the sink can set the crossfade before loading it.
+    // Milliseconds the last response took to compute and hand over.
+    float build_ms() const { return build_ms_.load(std::memory_order_relaxed); }
     float fade_ms() const { return fade_ms_.load(std::memory_order_relaxed); }
     float host_bpm() const { return host_bpm_.load(std::memory_order_relaxed); }
 
@@ -63,10 +69,11 @@ private:
     Canvas job_c_;
     Params job_p_;
     float job_fs_ = 48000.0f;
-    std::vector<float> ir_;
+    std::vector<float> ir_, ir_r_;  // ir_r_ empty: as ir_
+    const float* right_ = nullptr;
     int ir_fs_ = 48000;
     std::atomic<float> host_bpm_{0.0f};
-    std::atomic<float> fade_ms_{15.0f};
+    std::atomic<float> fade_ms_{15.0f}, build_ms_{0.0f};
 };
 
 // Right-hand panel width for a window of the given width (300..420 px).
@@ -99,11 +106,11 @@ public:
     // (.wav/.mp3/.flac: becomes the response, Audio file mode).
     void handle_drop(const std::string& path);
     // True once after "Choose audio file" was pressed: the host then runs
-    // open_audio_file_dialog (audio_clip.h) outside the ImGui frame and
+    // open_file_dialog (audio_clip.h) outside the ImGui frame and
     // passes the result to handle_drop.
-    bool take_open_request() {
-        const bool r = want_open_;
-        want_open_ = false;
+    int take_open_request() {  // 0 none, 1 a sound, 2 a picture, 3 a 3D file, 4 a film
+        const int r = want_open_;
+        want_open_ = 0;
         return r;
     }
 
@@ -168,6 +175,15 @@ public:
     };
     void set_home(HomeHost h) { home_ = std::move(h); }
     void service(float fs);
+    // Audio thread: the song's position in beats while the host plays.
+    void set_song(double beats, bool playing) {
+        song_beats_.store(beats, std::memory_order_relaxed);
+        song_on_.store(playing, std::memory_order_relaxed);
+    }
+    // A scene button: glides the board there. False when it is not stored.
+    bool go_scene(int k);
+    // True while a scene button moves the knobs.
+    bool scene_moving() const { return scene_glide_.running(); }
     const MidiMapper& midi_mapper() const { return mapper_; }
     // The floating mapping window (drawn by draw_main).
     bool show_midi_window = false;
@@ -191,6 +207,26 @@ private:
     void draw_paint_column(float fs);
     void draw_live_screen(float fs);
     void draw_file_screen(float fs);
+    // The shape source (shape_ui.cpp).
+    void draw_shape_screen(float fs);
+    void draw_shape_view(float w, float h);
+    bool shape_knob_ui(int k, const char* fmt);
+    bool load_shape_file(const std::string& path);
+    void tick_shape();
+    void shape_edit();  // one undo step per gesture, before the first change
+    double shape_turns_ = 0.0;
+    std::chrono::steady_clock::time_point shape_time_;
+    std::atomic<double> song_beats_{0.0};
+    std::atomic<bool> song_on_{false};
+    ChordEar shape_ear_;
+    int shape_note_ = -1;          // the last key
+    bool shape_moved_ = false, shape_gesture_ = false, shape_note_new_ = false;
+    int shape_drag_ = 0;           // 1 turning, 2 strike point, 3 listening point
+    ShapeWire shape_wire_[2];
+    int shape_wire_of_[2] = {-1, -1};
+    float shape_wire_dim_[2] = {};
+    const void* shape_wire_mesh_ = nullptr;
+    std::vector<float> shape_xyz_;
     bool load_audio_path(const std::string& path);
     void draw_response(float fs, float height, bool live);
     void draw_preset_menu();
@@ -225,6 +261,11 @@ private:
     bool rack_drop(const std::string& path);
     void draw_mod_source(int src);  // details of an LFO, envelope or macro
     RackBoard board_;
+    FxSceneGlide scene_glide_;
+    std::chrono::steady_clock::time_point scene_time_;
+    void tick_scenes();
+    void draw_scenes();
+    void draw_steps();
     bool rack_gesture_ = false;  // an undo step was made for the drag or click in progress
     SoundPanel sound_;
     HomeHost home_;
@@ -244,6 +285,8 @@ private:
 
     CanvasModel m_;
     Params posted_prm_;
+    std::shared_ptr<const ShapeMesh> posted_mesh_;
+    std::shared_ptr<const ShapeFilm> posted_film_;
     LiveRunner* live_ = nullptr;
     std::vector<std::string> live_sources_;
     std::function<float()> live_meter_;
@@ -269,7 +312,7 @@ private:
     bool force_post_ = true, view_dirty_ = true, auto_apply_ = true;
     std::chrono::steady_clock::time_point last_post_, last_key_;
 
-    bool want_open_ = false;     // "Choose audio file" pressed (take_open_request)
+    int want_open_ = 0;     // "Choose audio file" pressed (take_open_request)
     // Waveform of the loaded clip, min/max per bin (rebuilt when it changes).
     const AudioClip* peaks_of_ = nullptr;
     std::vector<float> peaks_;

@@ -1868,13 +1868,23 @@ void apply_preset(CanvasModel& m, const ParsedPreset& p, const PresetParts& part
             for (int k = 0; k < kc::kFxFrames; ++k) fx.frame[k] = m.fx.frame[k];
         }
         fx.fast_frames = m.fx.fast_frames;
+        // How the plugin is set up, not part of a sound.
+        fx.stereo = m.fx.stereo;
+        fx.limiter = m.fx.limiter;
+        fx.s.width = m.fx.s.width;
+        fx.scene_glide_s = m.fx.scene_glide_s;
+        std::copy_n(m.fx.s.shape, kc::kShapeKnobs, fx.s.shape);  // these belong to the settings
         m.fx = std::move(fx);
     }
+    if (parts.settings) std::copy_n(p.model.fx.s.shape, kc::kShapeKnobs, m.fx.s.shape);
     if (parts.canvas) {
         const Layer old_bg = m.cv.bg;
         const int old_bg_tag = m.cv.bg_tag;
         const std::shared_ptr<const AudioClip> old_clip = m.cv.clip;
+        const Canvas old = m.cv;
         m.cv = p.model.cv;
+        if (!m.cv.mesh) m.cv.mesh = old.mesh;  // preset text leaves these out
+        if (!m.cv.film) m.cv.film = old.film;
         if (p.background_missing) {
             m.cv.bg = old_bg;
             m.cv.bg_tag = old_bg_tag;
@@ -2099,6 +2109,10 @@ std::string preset_to_text(const CanvasModel& m, const PresetMeta& meta, bool in
         warnings.push_back("The audio clip \"" + clip_name +
                            "\" is not included in preset text; the receiver's clip will be kept.");
     }
+    for (int kind : {(int)kShMesh, (int)kShFilm})
+        if (m.prm.ir_source == 2 && (m.prm.shape.a == kind || m.prm.shape.b == kind))
+            warnings.push_back(std::string(kind == kShMesh ? "The 3D file" : "The film") +
+                               " is not included in preset text; the receiver's own will be used.");
     int frame_count = 0;
     for (int k = 0; k < kc::kFxFrames; ++k)
         if (m.fx.frame[k]) ++frame_count;

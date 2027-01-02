@@ -1,5 +1,7 @@
 #include "fx_model.h"
 
+#include "../../core/fx_scenes.h"
+
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -158,7 +160,40 @@ int fx_add_stage(kc::FxSettings& s, int type) {
     int order[kc::kFxSlots];
     for (int j = 0; j < kc::kFxSlots; ++j) order[j] = j < old_n ? j : -1;
     follow_tables(s, old, old_n, order);
+    for (auto& c : s.scene) kc::fx_scene_reorder(c, order, s.n);
     return i;
+}
+
+void fx_new_instance(FxState& f) {
+    f.stereo = true;
+    f.limiter = true;
+    f.s.width = 0.5f;
+}
+
+bool FxSceneGlide::start(const FxState& f, int k) {
+    if (k < 0 || k >= kc::kFxScenes || !f.s.scene[k].used) return false;
+    kc::fx_scene_store(f.s, from_);
+    to_ = k;
+    t_ = 0.0f;
+    return true;
+}
+
+bool FxSceneGlide::tick(FxState& f, float dt_s) {
+    if (to_ < 0) return false;
+    kc::FxSettings& s = f.s;
+    bool same = from_.n == s.n;
+    for (int i = 0; same && i < s.n && i < kc::kFxSlots; ++i) same = from_.slot[i].type == s.slot[i].type;
+    if (!s.scene[to_].used || !same) {  // the board changed meanwhile
+        to_ = -1;
+        return false;
+    }
+    t_ = f.scene_glide_s > 1e-3f ? t_ + std::max(0.0f, dt_s) / f.scene_glide_s : 1.0f;
+    kc::fx_scene_blend(from_, s.scene[to_], t_, s);
+    if (t_ >= 1.0f) {
+        s.scene_pos = kc::fx_scene_position(s.scene, to_);
+        to_ = -1;
+    }
+    return true;
 }
 
 void fx_remove_stage(kc::FxSettings& s, int idx) {
@@ -172,6 +207,7 @@ void fx_remove_stage(kc::FxSettings& s, int idx) {
     s.slot[s.n] = kc::FxSlot();
     for (int j = 0; j < kc::kFxSlots; ++j) order[j] = j < idx ? j : j + 1;
     follow_tables(s, old, old_n, order);
+    for (auto& c : s.scene) kc::fx_scene_reorder(c, order, s.n);
     for (kc::FxMod& m : s.mod) {
         if (m.slot == kc::kFxSlots) continue;
         if (m.slot == idx) m = kc::FxMod();
@@ -194,6 +230,7 @@ void fx_move_stage(kc::FxSettings& s, int from, int to) {
     order[to] = moved;
     for (int j = 0; j < s.n; ++j) s.slot[j] = old[order[j]];
     follow_tables(s, old, s.n, order);
+    for (auto& c : s.scene) kc::fx_scene_reorder(c, order, s.n);
     int where[kc::kFxSlots];
     for (int j = 0; j < s.n; ++j) where[order[j]] = j;
     for (kc::FxMod& m : s.mod)
@@ -210,6 +247,8 @@ void source_range(const kc::FxSettings& s, int src, float& lo, float& hi) {
         const float o = s.lfo[src - kc::kModLfo1].offset;
         lo = o - 1.0f;
         hi = o + 1.0f;
+    } else if (src == kc::kModSteps) {
+        lo = -1.0f;
     }
 }
 float knob_norm(const kc::FxSettings& s, const kc::FxMod& m) {
@@ -265,6 +304,10 @@ const RackPreset kRacks[] = {
     {"Echo into reverb", "Quarter-note echoes that melt into the reverb: ambient and spacious."},
     {"Overdrive into reverb", "A warm drive before the reverb, like an overdrive pedal into a hall."},
     {"Chorus reverb", "A shimmering chorus before the reverb: wide, eighties clean tones."},
+    {"Ducking reverb", "The reverb steps back while you play and blooms in the gaps. Sense of Envelope 1 sets how much."},
+    {"Talkbox", "Your playing opens and closes the talkbox like a mouth: harder notes, more open vowels."},
+    {"Talking steps", "The talkbox speaks a pattern of vowels in time with the song (the Steps card)."},
+    {"Talk through a mic", "A voice on the sidechain shapes your guitar, as with a tube in the mouth. No delay."},
 };
 
 void reset_chain(kc::FxSettings& s) {
@@ -276,6 +319,9 @@ void reset_chain(kc::FxSettings& s) {
     for (int k = 0; k < kc::kFxEnvs; ++k) s.env[k] = d.env[k];
     for (auto& m : s.mod) m = kc::FxMod();
     for (float& m : s.macro) m = 0.0f;
+    s.steps = kc::FxSteps();
+    for (auto& c : s.scene) c = kc::FxScene();
+    s.scene_pos = 0.0f;
 }
 void mod(kc::FxSettings& s, int k, int src, int slot, int param, float amount) {
     s.mod[k].src = src;
@@ -472,6 +518,40 @@ void fx_rack_preset(int k, FxState& f) {
             add(kFxResponse);
             break;
         }
+        case 23: {
+            FxSlot& r = add(kFxResponse);
+            r.mix = 1.0f;
+            s.env[0].source = kEnvInput; s.env[0].attack_ms = 8.0f; s.env[0].release_ms = 350.0f; s.env[0].gain_db = 14.0f;
+            mod(s, 0, kModEnv1, 0, 0, -0.35f);
+            break;
+        }
+        case 24: {
+            FxSlot& t = add(kFxTalkbox);
+            fx_set(t, 0, 20.0f); fx_set(t, 1, 1.0f); fx_set(t, 2, 0.6f);
+            s.env[0].source = kEnvInput; s.env[0].attack_ms = 15.0f; s.env[0].release_ms = 250.0f; s.env[0].gain_db = 12.0f;
+            mod(s, 0, kModEnv1, 0, 1, -1.0f);
+            s.mod[0].smooth_ms = 30.0f;
+            add(kFxResponse).mix = 0.3f;
+            break;
+        }
+        case 25: {
+            FxSlot& t = add(kFxTalkbox);
+            fx_set(t, 0, 20.0f); fx_set(t, 1, 0.5f); fx_set(t, 2, 0.65f);
+            s.steps.n = 8; s.steps.beats = 0.5f; s.steps.glide = 0.4f;
+            {
+                const float v[8] = {-1.0f, 0.0f, 0.5f, 0.0f, -1.0f, -0.5f, 0.0f, 1.0f};
+                std::copy(v, v + 8, s.steps.v);
+            }
+            mod(s, 0, kModSteps, 0, 1, 0.5f);
+            add(kFxResponse).mix = 0.3f;
+            break;
+        }
+        case 26: {
+            FxSlot& t = add(kFxTalkbox);
+            fx_set(t, 0, 24.0f); fx_set(t, 4, 1.0f);
+            add(kFxResponse).mix = 0.25f;
+            break;
+        }
     }
 }
 
@@ -496,7 +576,7 @@ std::shared_ptr<const FxFrame> fx_make_frame(const float* h, int n, int fs, cons
 std::shared_ptr<const FxFrame> fx_frame_from_response(const Canvas& c, const Params& p, float fs, float host_bpm) {
     std::vector<float> h;
     const int n = build_ir(c, p, fs, h, host_bpm);
-    return fx_make_frame(h.data(), n, (int)std::lround(fs), p.ir_source == 1 && c.clip ? c.clip->name : "canvas");
+    return fx_make_frame(h.data(), n, (int)std::lround(fs), p.ir_source == 2 ? shape_name(p.shape.a) : p.ir_source == 1 && c.clip ? c.clip->name : "canvas");
 }
 
 const char* fx_strip_mode_name(int mode) {
@@ -901,16 +981,18 @@ void FxFeeder::invalidate() {
     for (auto& m : harm_) m.reset();
 }
 
-bool FxFeeder::feed(const FxState& f, float bpm, kc::FxRack& rack, float fs, int max_frame) {
+bool FxFeeder::feed(const FxState& f, float bpm, kc::FxRack& rack, float fs, int max_frame,
+                    std::uint32_t seq) {
     if (fs != fs_) {
         invalidate();
         fs_ = fs;
     }
     scratch_.clear();
     serialize_fx(f, scratch_, false);
-    if (scratch_ != last_ || bpm != last_bpm_) {
+    if (scratch_ != last_ || bpm != last_bpm_ || seq != last_seq_) {
         pub_ = f.s;
         pub_.bpm = bpm > 0.0f ? bpm : 120.0f;
+        pub_.auto_seq = last_seq_ = seq;
         rack.mailbox().publish(pub_);
         last_.swap(scratch_);
         last_bpm_ = bpm;

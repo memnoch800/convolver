@@ -34,7 +34,7 @@ int key_mode(const MidiMap& m) {
 void KeyboardPanel::draw(CanvasModel& m, MidiMapper& k, const Host& h, std::string& message) {
     Params& p = m.prm;
     ImGui::PushID("keyboard");
-    section("MIDI KEYBOARD");
+    section("MIDI keyboard");
     const float full = ImGui::GetContentRegionAvail().x;
     auto warn = [](const char* t) {
         ImGui::PushStyleColor(ImGuiCol_Text, col::kWarn);
@@ -133,14 +133,14 @@ void KeyboardPanel::keys(CanvasModel& m, const MidiMapper& k, const Host& h) {
         const int n = first + 12 * (i / 7) + kWhite[i % 7];
         const ImVec2 a(o.x + (float)i * ww, o.y), b(a.x + ww - 1.0f, o.y + ht);
         if (mp.x >= a.x && mp.x < a.x + ww) over = n;
-        dl->AddRectFilled(a, b, lit(n) ? col::kAccent : IM_COL32(205, 209, 214, 255), 2.0f);
+        dl->AddRectFilled(a, b, lit(n) ? col::kAccent : IM_COL32(196, 200, 207, 255), 3.0f, ImDrawFlags_RoundCornersBottom);
     }
     for (int oct = 0; oct < octaves; ++oct)
         for (int j : kBlack) {
             const int n = first + 12 * oct + kWhite[j] + 1;
             const float x = o.x + (float)(7 * oct + j + 1) * ww, bw = 0.3f * ww;
             if (mp.x >= x - bw && mp.x < x + bw && mp.y < o.y + 0.6f * ht) over = n;
-            dl->AddRectFilled(ImVec2(x - bw, o.y), ImVec2(x + bw, o.y + 0.6f * ht), lit(n) ? col::kAccent : IM_COL32(24, 27, 32, 255), 2.0f);
+            dl->AddRectFilled(ImVec2(x - bw, o.y), ImVec2(x + bw, o.y + 0.6f * ht), lit(n) ? col::kAccent : col::kFilm, 3.0f, ImDrawFlags_RoundCornersBottom);
         }
     const int want = ImGui::IsItemActive() ? (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ? over : -1) : -1;
     if (want != pressed_) {

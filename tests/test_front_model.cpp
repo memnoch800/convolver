@@ -34,7 +34,7 @@ int main() {
       float nan = NAN; std::memcpy(&b[b.size() - 4], &nan, 4); CHECK(c.deserialize(b.data(), b.size()) && c.prm.tone == 0, "NaN"); load_factory_preset(a, 2); CHECK(a.prm.tone == 0, "library: tone 0");
       a.prm.tone = 0.7f; ParsedPreset q; std::string e; CHECK(parse_preset_text(preset_to_text(a, {}, false), q, e) && std::fabs(q.model.prm.tone - 0.7f) < 1e-6f, "tone in a shared text"); }
     // Rack presets.
-    const int n = fx_rack_preset_count(); CHECK(n == 23 && std::string(fx_rack_preset_name(0)) == "Reverb only" && std::string(fx_rack_preset_name(18)) == "Reverb + slapback" && std::string(fx_rack_preset_name(22)) == "Chorus reverb", "list %d", n);
+    const int n = fx_rack_preset_count(); CHECK(n == 27 && std::string(fx_rack_preset_name(23)) == "Ducking reverb" && std::string(fx_rack_preset_name(0)) == "Reverb only" && std::string(fx_rack_preset_name(18)) == "Reverb + slapback" && std::string(fx_rack_preset_name(22)) == "Chorus reverb", "list %d", n);
     for (int k = 0; k < n; ++k) { std::string t = std::string(fx_rack_preset_name(k)) + " " + fx_rack_preset_info(k); for (auto& c : t) c = (char)std::tolower((unsigned char)c); for (const char* w : {"convol", "response", "spectr", "chebyshev", "volterra", "kernel"}) CHECK(t.find(w) == std::string::npos, "preset %d says %s", k, w); }
     auto types = [](int k) { FxState f; fx_rack_preset(k, f); std::string s; for (int i = 0; i < f.s.n; ++i) s += (char)('0' + f.s.slot[i].type); return s; };
     CHECK(types(18) == "19" && types(19) == "19" && types(20) == "91" && types(21) == "21" && types(22) == "31" && types(1) == "13", "chains %s %s %s %s %s", types(18).c_str(), types(19).c_str(), types(20).c_str(), types(21).c_str(), types(22).c_str());
